@@ -5,27 +5,37 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.auth import get_current_user_id
 from app.config import Settings, get_settings
+from app.db.demo_seed import DEMO_BOOK_ID, DEMO_CHAPTER_ID, is_shared_demo_book, seed_demo_book
 from app.db.models import Book, Chapter, Character, Job, PronunciationRule, ScriptLine, Voice
 from app.db.session import get_db_session
 from app.schemas.api import (
     BookCastResponse,
+    BookCostEstimateRequest,
+    BookCostEstimateResponse,
     BookPresignRequest,
     BookResponse,
     ChapterScriptResponse,
     ChapterSummaryResponse,
     CharacterCastItemResponse,
     CreateBookRequest,
+    DailyUsageResponse,
     PresignUploadResponse,
     PronunciationRuleRequest,
     PronunciationRuleResponse,
     ScriptLineResponse,
     UpdateCharacterVoiceRequest,
+)
+from app.services.guardrails import (
+    enforce_daily_gpu_limit,
+    enforce_daily_token_limit,
+    estimate_book_cost,
+    get_daily_user_usage,
 )
 from app.services.storage import StorageBackend, upload_source_key
 from app.services.tts import TTSProvider
@@ -120,6 +130,15 @@ async def create_book(
             detail=f"Source document not found at key: {body.source_r2_key}",
         )
 
+    source_bytes = storage.get_bytes(body.source_r2_key)
+    approx_tokens = max(200, len(source_bytes) // 4)
+    await enforce_daily_token_limit(
+        session,
+        user_id,
+        settings,
+        requested_tokens=approx_tokens,
+    )
+
     book_id = body.id or uuid.uuid4()
     book = Book(
         id=book_id,
@@ -163,15 +182,68 @@ async def list_books(
     user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+    tts_provider: TTSProvider = Depends(get_tts_provider_dep),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> list[BookResponse]:
+    if settings.auto_seed_demo:
+        demo_book = await session.get(Book, DEMO_BOOK_ID)
+        demo_chapter = await session.get(Chapter, DEMO_CHAPTER_ID)
+        needs_demo = (
+            demo_book is None
+            or demo_book.status != "ready"
+            or demo_chapter is None
+            or not demo_chapter.audio_r2_key
+            or not demo_chapter.sync_json_r2_key
+            or not storage.object_exists(demo_chapter.audio_r2_key)
+            or not storage.object_exists(demo_chapter.sync_json_r2_key)
+        )
+        if needs_demo:
+            await seed_demo_book(
+                session,
+                storage=storage,
+                tts_provider=tts_provider,
+                settings=settings,
+                owner_user_id=user_id,
+            )
+            await session.commit()
+
     stmt = (
         select(Book)
-        .where(Book.user_id == user_id)
+        .where(
+            or_(Book.user_id == user_id, Book.id == DEMO_BOOK_ID)
+            if settings.auto_seed_demo
+            else Book.user_id == user_id
+        )
         .options(selectinload(Book.chapters))
         .order_by(Book.created_at.desc())
     )
     books = list((await session.execute(stmt)).scalars())
     return [_serialize_book(book, storage) for book in books]
+
+
+@router.post("/estimate", response_model=BookCostEstimateResponse)
+async def estimate_book_processing_cost(
+    body: BookCostEstimateRequest,
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> BookCostEstimateResponse:
+    estimate = estimate_book_cost(
+        char_count=body.char_count,
+        line_count=body.line_count,
+        chapter_count=body.chapter_count,
+        mode=body.mode,
+        max_cost_usd=settings.max_book_estimated_cost_usd,
+    )
+    return BookCostEstimateResponse(**estimate.model_dump())
+
+
+@router.get("/usage/daily", response_model=DailyUsageResponse)
+async def get_my_daily_usage(
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> DailyUsageResponse:
+    usage = await get_daily_user_usage(session, user_id, settings)
+    return DailyUsageResponse(**usage.model_dump())
 
 
 @router.get("/{book_id}", response_model=BookResponse)
@@ -188,7 +260,7 @@ async def get_book(
     ).scalar_one_or_none()
     if book is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
-    if book.user_id != user_id:
+    if book.user_id != user_id and not is_shared_demo_book(book):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
     return _serialize_book(book, storage)
 
@@ -202,7 +274,7 @@ async def get_book_cast(
     book = await session.get(Book, book_id)
     if book is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
-    if book.user_id != user_id:
+    if book.user_id != user_id and not is_shared_demo_book(book):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
     chars = list(
@@ -303,7 +375,7 @@ async def get_chapter_script(
     book = await session.get(Book, book_id)
     if book is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
-    if book.user_id != user_id:
+    if book.user_id != user_id and not is_shared_demo_book(book):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
     chapter = await session.get(Chapter, chapter_id)
@@ -364,6 +436,19 @@ async def render_book(
     if book.user_id != user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
+    line_count = int(
+        (
+            await session.execute(
+                select(func.count(ScriptLine.id))
+                .join(Chapter, ScriptLine.chapter_id == Chapter.id)
+                .where(Chapter.book_id == book_id)
+            )
+        ).scalar_one()
+        or 0
+    )
+    est_gpu_s = max(1.0, line_count * 3.5 / 15.0)
+    await enforce_daily_gpu_limit(session, user_id, settings, requested_gpu_seconds=est_gpu_s)
+
     job = Job(user_id=user_id, job_type="chapter_render", target_id=book_id, status="queued")
     session.add(job)
     await session.flush()
@@ -395,7 +480,7 @@ async def list_pronunciation_rules(
     book = await session.get(Book, book_id)
     if book is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
-    if book.user_id != user_id:
+    if book.user_id != user_id and not is_shared_demo_book(book):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
     rules = list(

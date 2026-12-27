@@ -1,0 +1,40 @@
+# Fly.io production deployment config for Audiobook Studio API + ARQ worker (T7.3)
+# Default region: hkg (Hong Kong). Alternative nearby region: sin (Singapore).
+
+app = "audiobook-studio-api"
+primary_region = "hkg"
+
+[build]
+  dockerfile = "services/api/Dockerfile"
+
+[env]
+  APP_ENV = "production"
+  API_HOST = "0.0.0.0"
+  API_PORT = "8000"
+  STORAGE_MODE = "r2"
+  MAX_BOOK_ESTIMATED_COST_USD = "3.00"
+  DAILY_USER_TOKEN_LIMIT = "2000000"
+  DAILY_USER_GPU_SECONDS_LIMIT = "3600"
+
+[processes]
+  app = "uvicorn app.main:app --host 0.0.0.0 --port 8000"
+  worker = "arq app.worker.WorkerSettings"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "15s"
+    method = "GET"
+    path = "/health"
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "2048mb"

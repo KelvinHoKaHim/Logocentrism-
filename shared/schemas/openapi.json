@@ -856,6 +856,112 @@
         }
       }
     },
+    "/v1/books/estimate": {
+      "post": {
+        "tags": [
+          "books"
+        ],
+        "summary": "Estimate Book Processing Cost",
+        "operationId": "estimate_book_processing_cost_v1_books_estimate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BookCostEstimateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookCostEstimateResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/books/usage/daily": {
+      "get": {
+        "tags": [
+          "books"
+        ],
+        "summary": "Get My Daily Usage",
+        "operationId": "get_my_daily_usage_v1_books_usage_daily_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-user-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-User-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DailyUsageResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/books/{book_id}": {
       "get": {
         "tags": [
@@ -1843,6 +1949,131 @@
         ],
         "title": "BookCastResponse"
       },
+      "BookCostEstimateRequest": {
+        "properties": {
+          "char_count": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Char Count"
+          },
+          "line_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Count"
+          },
+          "chapter_count": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Chapter Count",
+            "default": 1
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "fiction",
+              "nonfiction"
+            ],
+            "title": "Mode",
+            "default": "fiction"
+          }
+        },
+        "type": "object",
+        "required": [
+          "char_count"
+        ],
+        "title": "BookCostEstimateRequest"
+      },
+      "BookCostEstimateResponse": {
+        "properties": {
+          "char_count": {
+            "type": "integer",
+            "title": "Char Count"
+          },
+          "line_count": {
+            "type": "integer",
+            "title": "Line Count"
+          },
+          "chapter_count": {
+            "type": "integer",
+            "title": "Chapter Count"
+          },
+          "estimated_input_tokens": {
+            "type": "integer",
+            "title": "Estimated Input Tokens"
+          },
+          "estimated_output_tokens": {
+            "type": "integer",
+            "title": "Estimated Output Tokens"
+          },
+          "estimated_tokens": {
+            "type": "integer",
+            "title": "Estimated Tokens"
+          },
+          "estimated_audio_seconds": {
+            "type": "number",
+            "title": "Estimated Audio Seconds"
+          },
+          "estimated_gpu_seconds": {
+            "type": "number",
+            "title": "Estimated Gpu Seconds"
+          },
+          "estimated_llm_cost_usd": {
+            "type": "number",
+            "title": "Estimated Llm Cost Usd"
+          },
+          "estimated_gpu_cost_usd": {
+            "type": "number",
+            "title": "Estimated Gpu Cost Usd"
+          },
+          "estimated_total_cost_usd": {
+            "type": "number",
+            "title": "Estimated Total Cost Usd"
+          },
+          "max_cost_threshold_usd": {
+            "type": "number",
+            "title": "Max Cost Threshold Usd"
+          },
+          "cost_alert": {
+            "type": "boolean",
+            "title": "Cost Alert"
+          },
+          "alert_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alert Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "char_count",
+          "line_count",
+          "chapter_count",
+          "estimated_input_tokens",
+          "estimated_output_tokens",
+          "estimated_tokens",
+          "estimated_audio_seconds",
+          "estimated_gpu_seconds",
+          "estimated_llm_cost_usd",
+          "estimated_gpu_cost_usd",
+          "estimated_total_cost_usd",
+          "max_cost_threshold_usd",
+          "cost_alert"
+        ],
+        "title": "BookCostEstimateResponse"
+      },
       "BookPresignRequest": {
         "properties": {
           "book_id": {
@@ -2459,6 +2690,45 @@
           "raw_r2_key"
         ],
         "title": "CreateVoiceRequest"
+      },
+      "DailyUsageResponse": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "User Id"
+          },
+          "date_utc": {
+            "type": "string",
+            "title": "Date Utc"
+          },
+          "tokens_used": {
+            "type": "integer",
+            "title": "Tokens Used"
+          },
+          "token_limit": {
+            "type": "integer",
+            "title": "Token Limit"
+          },
+          "gpu_seconds_used": {
+            "type": "number",
+            "title": "Gpu Seconds Used"
+          },
+          "gpu_seconds_limit": {
+            "type": "number",
+            "title": "Gpu Seconds Limit"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "date_utc",
+          "tokens_used",
+          "token_limit",
+          "gpu_seconds_used",
+          "gpu_seconds_limit"
+        ],
+        "title": "DailyUsageResponse"
       },
       "EmotionClipResponse": {
         "properties": {

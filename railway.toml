@@ -1,0 +1,14 @@
+# Railway production deployment config for Audiobook Studio API (T7.3)
+# Region: asia-southeast1 (Singapore, low-latency to HK & DashScope intl)
+
+[build]
+  builder = "DOCKERFILE"
+  dockerfilePath = "services/api/Dockerfile"
+
+[deploy]
+  startCommand = "uvicorn app.main:app --host 0.0.0.0 --port 8000"
+  healthcheckPath = "/health"
+  healthcheckTimeout = 30
+  restartPolicyType = "ON_FAILURE"
+  restartPolicyMaxRetries = 5
+  region = "asia-southeast1"

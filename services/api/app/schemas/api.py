@@ -248,6 +248,39 @@ class PronunciationRuleResponse(BaseModel):
     lang: LangHint
 
 
+class BookCostEstimateRequest(BaseModel):
+    char_count: int = Field(gt=0)
+    line_count: int | None = Field(default=None, ge=0)
+    chapter_count: int = Field(default=1, ge=1)
+    mode: BookMode = "fiction"
+
+
+class BookCostEstimateResponse(BaseModel):
+    char_count: int
+    line_count: int
+    chapter_count: int
+    estimated_input_tokens: int
+    estimated_output_tokens: int
+    estimated_tokens: int
+    estimated_audio_seconds: float
+    estimated_gpu_seconds: float
+    estimated_llm_cost_usd: float
+    estimated_gpu_cost_usd: float
+    estimated_total_cost_usd: float
+    max_cost_threshold_usd: float
+    cost_alert: bool
+    alert_message: str | None = None
+
+
+class DailyUsageResponse(BaseModel):
+    user_id: uuid.UUID
+    date_utc: str
+    tokens_used: int
+    token_limit: int
+    gpu_seconds_used: float
+    gpu_seconds_limit: float
+
+
 # ---------------------------------------------------------------------------
 # Playback, Line Regeneration, M4B Export & Webhooks
 # ---------------------------------------------------------------------------

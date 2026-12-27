@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 
 from app.auth import get_current_user_id
 from app.config import Settings, get_settings
+from app.db.demo_seed import seed_starter_voice_assets
 from app.db.models import Job, Voice, VoiceEmotionClip
 from app.db.session import get_db_session
 from app.schemas.api import (
@@ -23,6 +24,11 @@ from app.schemas.api import (
     UpsertEmotionClipRequest,
     VoicePresignRequest,
     VoiceResponse,
+)
+from app.services.guardrails import (
+    enforce_daily_gpu_limit,
+    enforce_daily_token_limit,
+    record_user_usage,
 )
 from app.services.storage import StorageBackend, voice_emotion_key, voice_raw_clip_key
 from app.services.tts import TTSProvider
@@ -88,7 +94,33 @@ async def list_voices(
     user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+    tts_provider: TTSProvider = Depends(get_tts_provider_dep),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> list[VoiceResponse]:
+    if settings.auto_seed_demo:
+        starter_rows = list(
+            (
+                await session.execute(
+                    select(Voice)
+                    .where(Voice.is_starter.is_(True))
+                    .options(selectinload(Voice.emotion_clips))
+                )
+            ).scalars()
+        )
+        needs_seed = len(starter_rows) < 6 or any(
+            not storage.object_exists(clip.r2_wav_key)
+            for v in starter_rows
+            for clip in v.emotion_clips
+        )
+        if needs_seed:
+            await seed_starter_voice_assets(
+                session,
+                storage=storage,
+                tts_provider=tts_provider,
+                settings=settings,
+            )
+            await session.commit()
+
     stmt = (
         select(Voice)
         .where(
@@ -155,6 +187,8 @@ async def create_voice(
             detail=f"Uploaded raw audio not found at key: {body.raw_r2_key}",
         )
 
+    await enforce_daily_token_limit(session, user_id, settings, requested_tokens=1500)
+
     voice_id = body.id or uuid.uuid4()
     voice = Voice(
         id=voice_id,
@@ -186,6 +220,7 @@ async def create_voice(
         settings=settings,
         job_id=job.id,
     )
+    record_user_usage(user_id, tokens=1500)
     await session.commit()
 
     refreshed = (
@@ -312,11 +347,14 @@ async def train_voice(
     if not voice.is_starter and voice.user_id != user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
+    await enforce_daily_gpu_limit(session, user_id, settings, requested_gpu_seconds=600.0)
+
     job = Job(user_id=user_id, job_type="voice_train", target_id=voice_id, status="queued")
     session.add(job)
     await session.flush()
 
     await run_voice_train_job(session, voice_id=voice_id, settings=settings, job_id=job.id)
+    record_user_usage(user_id, gpu_seconds=600.0)
     await session.commit()
     await session.refresh(voice)
     return _serialize_voice(voice, storage)

@@ -10,6 +10,30 @@ export interface BookCastResponse {
   characters?: Array<CharacterCastItemResponse>;
 }
 
+export interface BookCostEstimateRequest {
+  char_count: number;
+  line_count?: number | null;
+  chapter_count?: number;
+  mode?: "fiction" | "nonfiction";
+}
+
+export interface BookCostEstimateResponse {
+  char_count: number;
+  line_count: number;
+  chapter_count: number;
+  estimated_input_tokens: number;
+  estimated_output_tokens: number;
+  estimated_tokens: number;
+  estimated_audio_seconds: number;
+  estimated_gpu_seconds: number;
+  estimated_llm_cost_usd: number;
+  estimated_gpu_cost_usd: number;
+  estimated_total_cost_usd: number;
+  max_cost_threshold_usd: number;
+  cost_alert: boolean;
+  alert_message?: string | null;
+}
+
 export interface BookPresignRequest {
   book_id?: string | null;
   source_format: "pdf" | "epub";
@@ -99,6 +123,15 @@ export interface CreateVoiceRequest {
   lang_hint?: "en" | "zh" | "yue";
   ref_text?: string;
   model_type?: "zero_shot" | "finetuned_v2pro";
+}
+
+export interface DailyUsageResponse {
+  user_id: string;
+  date_utc: string;
+  tokens_used: number;
+  token_limit: number;
+  gpu_seconds_used: number;
+  gpu_seconds_limit: number;
 }
 
 export interface EmotionClipResponse {

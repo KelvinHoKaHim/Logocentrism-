@@ -153,7 +153,7 @@
 
 ## Phase 7: Hardening, Native Audio QA & Production Launch
 
-- [ ] **T7.1 — Pre-Seed Demo Chapter & Starter Voice Pack**
+- [x] **T7.1 — Pre-Seed Demo Chapter & Starter Voice Pack**
   - **Scope:** Generate 6–8 starter voices and 1 pre-synced 60-second demo chapter in R2 so new users immediately experience the Synced Player on first launch.
   - **Verification:** Fresh account login shows starter voices in Tab 1 and playable demo in Tab 3.
 

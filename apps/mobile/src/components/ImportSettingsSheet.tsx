@@ -65,8 +65,10 @@ export function ImportSettingsSheet({
   }
 
   const sizeMb = Math.max(0.2, (file.sizeBytes ?? 850_000) / (1024 * 1024));
-  const estChapters = Math.max(1, Math.min(30, Math.round(sizeMb * 6)));
-  const estCostUsd = Math.min(2.85, 0.12 + estChapters * 0.08).toFixed(2);
+  const estChapters = Math.max(1, Math.min(80, Math.round(sizeMb * 6)));
+  const estCostNum = +(0.12 + estChapters * 0.08).toFixed(2);
+  const estCostUsd = estCostNum.toFixed(2);
+  const exceedsCostAlert = estCostNum > 3.0;
   const estMinutes = Math.max(2, Math.round(estChapters * 1.4));
 
   const handleAnalyze = async () => {
@@ -336,12 +338,27 @@ export function ImportSettingsSheet({
               />
             </Pressable>
 
-            <View style={[styles.estimateCard, { backgroundColor: colors.canvas, borderColor: colors.border }]}>
+            <View
+              style={[
+                styles.estimateCard,
+                {
+                  backgroundColor: colors.canvas,
+                  borderColor: exceedsCostAlert ? colors.brandAccent : colors.border,
+                },
+              ]}
+            >
               <Text style={[styles.estimateTitle, { color: colors.primaryInk }]}>
-                Estimated Processing
+                {exceedsCostAlert ? 'Estimated Processing · Cost Alert' : 'Estimated Processing'}
               </Text>
-              <Text style={[styles.estimateMeta, { color: colors.mutedInk }]}>
-                ~{estChapters} chapters · ~{estMinutes} min directing & rendering · Est. \${estCostUsd} USD (under \$3.00 alert guardrail)
+              <Text
+                style={[
+                  styles.estimateMeta,
+                  { color: exceedsCostAlert ? colors.brandAccent : colors.mutedInk },
+                ]}
+              >
+                {exceedsCostAlert
+                  ? `~${estChapters} chapters · ~${estMinutes} min · Est. $${estCostUsd} USD (exceeds $3.00 alert guardrail)`
+                  : `~${estChapters} chapters · ~${estMinutes} min directing & rendering · Est. $${estCostUsd} USD (under $3.00 alert guardrail)`}
               </Text>
             </View>
 

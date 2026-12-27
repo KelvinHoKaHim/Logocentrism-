@@ -28,8 +28,21 @@ ruff check services/api services/tts-worker
 services/api/.venv/bin/pytest services/api/tests
 
 # Mobile TypeScript check
-cd apps/mobile && npx tsc --noEmit
+npx tsc --noEmit  # run with cwd apps/mobile
+
+# First-run demo pack seeding
+services/api/.venv/bin/python -m scripts.seed_demo_assets
+
+# Cloudflare R2 temp-upload lifecycle rules (run with cwd services/api)
+.venv/bin/python -m scripts.configure_r2_lifecycle --dry-run
+.venv/bin/python -m scripts.configure_r2_lifecycle
 ```
+
+## Production Deployment (HK / Singapore)
+
+- **Fly.io (Hong Kong `hkg`):** `fly.toml` builds `services/api/Dockerfile` with separate `app` (FastAPI) and `worker` (ARQ) process groups and `/health` check. Deploy via `fly deploy` after setting Supabase, Redis, R2, DashScope, and RunPod secrets with `fly secrets set`.
+- **Railway (Singapore `asia-southeast1`):** `railway.toml` builds `services/api/Dockerfile` with `/health` health check. Deploy via `railway up`.
+- **R2 Lifecycle:** `infra/r2-lifecycle.json` expires `uploads/` after 7 days and aborts incomplete multipart uploads after 1 day while preserving `books/`, `voices/`, and `clips/`.
 
 ## Local Mock Modes
 

@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 
 from app.auth import get_current_user_id
 from app.config import Settings, get_settings
+from app.db.demo_seed import is_shared_demo_book
 from app.db.models import Book, Chapter, Character, Job, ScriptLine
 from app.db.session import get_db_session
 from app.schemas.api import (
@@ -21,6 +22,7 @@ from app.schemas.api import (
     ScriptLineResponse,
 )
 from app.services.audio_master import ChapterSyncManifest
+from app.services.guardrails import enforce_daily_gpu_limit, record_user_usage
 from app.services.storage import StorageBackend
 from app.services.tts import TTSProvider
 from app.tasks.pipeline import (
@@ -47,7 +49,7 @@ async def get_chapter_playback(
     book = await session.get(Book, book_id)
     if book is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
-    if book.user_id != user_id:
+    if book.user_id != user_id and not is_shared_demo_book(book):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
     chapter = await session.get(Chapter, chapter_id)
@@ -111,6 +113,7 @@ async def regenerate_line(
     if body.pronunciation_override is not None:
         sl.pronunciation_override = body.pronunciation_override or None
 
+    await enforce_daily_gpu_limit(session, user_id, settings, requested_gpu_seconds=1.0)
     await session.flush()
     updated_line, manifest = await run_line_regen_job(
         session,
@@ -119,6 +122,7 @@ async def regenerate_line(
         tts_provider=tts_provider,
         settings=settings,
     )
+    record_user_usage(user_id, gpu_seconds=1.0)
     await session.commit()
 
     chapter = await session.get(Chapter, updated_line.chapter_id)
@@ -166,7 +170,7 @@ async def export_book_m4b(
     book = await session.get(Book, book_id)
     if book is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
-    if book.user_id != user_id:
+    if book.user_id != user_id and not is_shared_demo_book(book):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
     job = Job(user_id=user_id, job_type="m4b_export", target_id=book_id, status="queued")

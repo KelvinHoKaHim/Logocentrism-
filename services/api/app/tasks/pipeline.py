@@ -25,6 +25,7 @@ from app.services.audio_master import ChapterSyncManifest, export_m4b, re_stitch
 from app.services.director.casting import auto_cast_book, extract_co_occurring_pairs
 from app.services.director.fiction import direct_fiction_book
 from app.services.director.nonfiction import direct_nonfiction_chapter
+from app.services.guardrails import estimate_book_cost
 from app.services.parsers.epub_parser import parse_epub
 from app.services.parsers.pdf_parser import parse_pdf
 from app.services.qwen_client import QwenClient
@@ -417,11 +418,28 @@ async def run_book_direct_job(
                 char_obj.assigned_voice_id = a.assigned_voice_id
                 char_obj.match_reason = a.match_reason
 
+        total_chars = sum(
+            len(ln.display_text) for lines in presplit_by_idx.values() for ln in lines
+        )
+        total_split_lines = sum(len(lines) for lines in presplit_by_idx.values())
+        estimate = estimate_book_cost(
+            char_count=total_chars,
+            line_count=total_split_lines,
+            chapter_count=max(1, total_chapters),
+            mode="nonfiction" if book.mode == "nonfiction" else "fiction",
+            max_cost_usd=settings.max_book_estimated_cost_usd,
+        )
+
         book.status = "awaiting_cast_review"
         book.progress_json = {
             "stage": "awaiting_cast_review",
             "chapters_done": total_chapters,
             "chapters_total": total_chapters,
+            "tokens_used": estimate.estimated_tokens,
+            "estimated_cost_usd": estimate.estimated_total_cost_usd,
+            "estimated_gpu_seconds": estimate.estimated_gpu_seconds,
+            "cost_alert": estimate.cost_alert,
+            "cost_alert_message": estimate.alert_message,
         }
         if job is not None:
             job.status = "succeeded"
@@ -516,6 +534,18 @@ async def run_book_render_job(
     if job is not None:
         job.status = "running"
 
+    prior_meta = {
+        k: book.progress_json[k]
+        for k in (
+            "tokens_used",
+            "estimated_cost_usd",
+            "estimated_gpu_seconds",
+            "cost_alert",
+            "cost_alert_message",
+        )
+        if k in (book.progress_json or {})
+    }
+
     try:
         book.status = "rendering"
         chapters = list(
@@ -528,26 +558,41 @@ async def run_book_render_job(
             ).scalars()
         )
         total = len(chapters)
-        book.progress_json = {"stage": "rendering", "chapters_done": 0, "chapters_total": total}
+        book.progress_json = {
+            **prior_meta,
+            "stage": "rendering",
+            "chapters_done": 0,
+            "chapters_total": total,
+        }
         await session.flush()
 
+        total_duration_ms = 0
         for idx, ch in enumerate(chapters):
-            await run_chapter_render_job(
+            manifest = await run_chapter_render_job(
                 session,
                 chapter_id=ch.id,
                 storage=storage,
                 tts_provider=tts_provider,
                 settings=settings,
             )
+            total_duration_ms += manifest.duration_ms
             book.progress_json = {
+                **prior_meta,
                 "stage": "rendering",
                 "chapters_done": idx + 1,
                 "chapters_total": total,
             }
             await session.flush()
 
+        gpu_seconds_used = round(max(0.5, total_duration_ms / 1000.0 / 15.0), 3)
         book.status = "ready"
-        book.progress_json = {"stage": "ready", "chapters_done": total, "chapters_total": total}
+        book.progress_json = {
+            **prior_meta,
+            "stage": "ready",
+            "chapters_done": total,
+            "chapters_total": total,
+            "gpu_seconds_used": gpu_seconds_used,
+        }
         if job is not None:
             job.status = "succeeded"
         await session.flush()

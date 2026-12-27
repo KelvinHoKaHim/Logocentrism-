@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     llm_mode: Literal["mock", "qwen"] = "mock"
     tts_provider: Literal["mock", "runpod", "runpod_gptsovits"] = "mock"
     tts_model_version: str = "gptsovits-v2pro-1.0"
+    auto_seed_demo: bool = True
 
     # Supabase Postgres & Auth
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:54322/postgres"
