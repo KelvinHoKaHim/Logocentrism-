@@ -24,7 +24,6 @@ from sqlalchemy.orm import selectinload
 from app.config import Settings
 from app.db.models import Book, Chapter, Character, ScriptLine, Voice
 from app.db.seed import seed_starter_voices
-from app.services.audio_master import MASTER_SAMPLE_RATE, generate_room_tone_samples
 from app.services.storage import StorageBackend, upload_source_key
 from app.services.tts import EmotionClipConfig, TTSProvider, VoiceConfig
 
@@ -166,6 +165,8 @@ def is_shared_demo_book(book: Book) -> bool:
 
 def _pad_or_fit_wav_duration(wav_bytes: bytes, target_duration_ms: int) -> bytes:
     """Ensure starter emotion clip WAV matches its declared duration_ms cleanly."""
+    from app.services.audio_master import MASTER_SAMPLE_RATE, generate_room_tone_samples
+
     raw, src_sr = sf.read(io.BytesIO(wav_bytes), dtype="float32", always_2d=True)
     mono = raw.mean(axis=1).astype(np.float32)
     target_sr = MASTER_SAMPLE_RATE
