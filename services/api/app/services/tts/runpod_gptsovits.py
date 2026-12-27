@@ -1,0 +1,279 @@
+"""RunPod Serverless GPT-SoVITS v2Pro provider and On-Demand Pod training launcher (T6.2)."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import uuid
+from collections.abc import Sequence
+from typing import Any
+
+import httpx
+
+from app.config import Settings, get_settings
+from app.services.storage import (
+    StorageBackend,
+    voice_emotion_key,
+    voice_gpt_weights_key,
+    voice_sovits_weights_key,
+)
+from app.services.tts.base import (
+    EmotionClipConfig,
+    TTSProvider,
+    VoiceConfig,
+    compute_clip_hash,
+)
+
+_RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
+RUNPOD_API_BASE = "https://api.runpod.ai/v2"
+RUNPOD_GRAPHQL_URL = "https://api.runpod.io/graphql"
+
+
+class RunPodDispatchError(RuntimeError):
+    """Raised when RunPod Serverless or GraphQL requests fail after retries."""
+
+
+def format_line_payload(
+    *,
+    line_id: uuid.UUID | str,
+    text: str,
+    lang: str,
+    voice_config: VoiceConfig,
+    emotion_clip: EmotionClipConfig | None,
+    speed_factor: float,
+) -> dict[str, Any]:
+    """Format a single pre-chunked sentence with explicit (voice_id, emotion_ref_wav) pair."""
+    slot = emotion_clip.slot if emotion_clip is not None else "neutral"
+    return {
+        "line_id": str(line_id),
+        "text": text.strip(),
+        "lang": lang,
+        "voice_id": str(voice_config.voice_id),
+        "emotion_slot": slot,
+        "speed_factor": speed_factor,
+        "emotion_r2_wav_key": (
+            emotion_clip.r2_wav_key
+            if emotion_clip is not None
+            else voice_emotion_key(voice_config.voice_id, slot)
+        ),
+        "ref_text": emotion_clip.ref_text if emotion_clip is not None else "",
+        "ref_lang": emotion_clip.ref_lang if emotion_clip is not None else lang,
+        "gpt_ckpt_r2_key": voice_config.gpt_ckpt_r2_key,
+        "sovits_pth_r2_key": voice_config.sovits_pth_r2_key,
+    }
+
+
+class RunPodGPTSoVITSProvider(TTSProvider):
+    """TTSProvider dispatching single lines or chapter batches to RunPod Serverless."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        endpoint_id: str,
+        storage: StorageBackend | None = None,
+        model_version: str = "gptsovits-v2pro-1.0",
+        webhook_base_url: str = "",
+        http_client: httpx.AsyncClient | None = None,
+        max_retries: int = 3,
+        retry_backoff_seconds: float = 0.05,
+    ) -> None:
+        self.api_key = api_key
+        self.endpoint_id = endpoint_id
+        self.storage = storage
+        self.model_version = model_version
+        self.webhook_base_url = webhook_base_url.rstrip("/")
+        self._http_client = http_client
+        self.max_retries = max_retries
+        self.retry_backoff_seconds = retry_backoff_seconds
+
+    @property
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+
+    async def _post_with_retry(self, url: str, payload: dict[str, Any]) -> dict[str, Any]:
+        last_error: Exception | None = None
+        owns_client = self._http_client is None
+        client = self._http_client or httpx.AsyncClient(timeout=120.0)
+        try:
+            for attempt in range(self.max_retries + 1):
+                try:
+                    resp = await client.post(url, json=payload, headers=self._headers)
+                    if resp.status_code in _RETRYABLE_STATUS_CODES:
+                        last_error = RunPodDispatchError(
+                            f"Transient RunPod error {resp.status_code}: {resp.text}"
+                        )
+                        if attempt < self.max_retries:
+                            await asyncio.sleep(self.retry_backoff_seconds * (2**attempt))
+                            continue
+                        raise last_error
+                    resp.raise_for_status()
+                    return dict(resp.json())
+                except httpx.TransportError as exc:
+                    last_error = exc
+                    if attempt < self.max_retries:
+                        await asyncio.sleep(self.retry_backoff_seconds * (2**attempt))
+                        continue
+                    raise RunPodDispatchError(
+                        f"RunPod transport error after retries: {exc}"
+                    ) from exc
+        finally:
+            if owns_client:
+                await client.aclose()
+        raise RunPodDispatchError(f"RunPod request failed: {last_error}")
+
+    async def synthesize_line(
+        self,
+        text: str,
+        lang: str,
+        voice_config: VoiceConfig,
+        emotion_clip: EmotionClipConfig | None,
+        speed_factor: float,
+    ) -> bytes:
+        line_payload = format_line_payload(
+            line_id=uuid.uuid4(),
+            text=text,
+            lang=lang,
+            voice_config=voice_config,
+            emotion_clip=emotion_clip,
+            speed_factor=speed_factor,
+        )
+        request_body = {
+            "input": {
+                "model_version": voice_config.model_version or self.model_version,
+                "lines": [line_payload],
+            }
+        }
+        url = f"{RUNPOD_API_BASE}/{self.endpoint_id}/runsync"
+        data = await self._post_with_retry(url, request_body)
+        output = data.get("output") or {}
+        results = list(output.get("results") or [])
+
+        if results:
+            first = results[0]
+            if first.get("audio_b64"):
+                return base64.b64decode(str(first["audio_b64"]))
+            r2_key = str(first.get("clip_r2_key") or "")
+            if r2_key and self.storage is not None and self.storage.object_exists(r2_key):
+                return self.storage.get_bytes(r2_key)
+
+        expected_hash = compute_clip_hash(
+            normalized_text=text,
+            voice_id=voice_config.voice_id,
+            emotion_slot=emotion_clip.slot if emotion_clip else "neutral",
+            speed_factor=speed_factor,
+            model_version=voice_config.model_version or self.model_version,
+        )
+        fallback_key = f"clips/{expected_hash}.wav"
+        if self.storage is not None and self.storage.object_exists(fallback_key):
+            return self.storage.get_bytes(fallback_key)
+
+        raise RunPodDispatchError("RunPod runsync succeeded but no synthesized WAV was returned.")
+
+    async def dispatch_chapter_batch(
+        self,
+        *,
+        job_id: uuid.UUID | str,
+        chapter_id: uuid.UUID | str,
+        lines: Sequence[dict[str, Any]],
+        webhook_url: str | None = None,
+    ) -> dict[str, Any]:
+        callback = webhook_url or (
+            f"{self.webhook_base_url}/v1/webhooks/runpod" if self.webhook_base_url else None
+        )
+        payload: dict[str, Any] = {
+            "input": {
+                "job_id": str(job_id),
+                "chapter_id": str(chapter_id),
+                "model_version": self.model_version,
+                "lines": list(lines),
+            }
+        }
+        if callback:
+            payload["input"]["webhook_url"] = callback
+        url = f"{RUNPOD_API_BASE}/{self.endpoint_id}/run"
+        return await self._post_with_retry(url, payload)
+
+
+def build_training_pod_command(
+    *,
+    voice_id: uuid.UUID | str,
+    job_id: uuid.UUID | str,
+    webhook_url: str,
+) -> str:
+    """Build stateless self-terminating training script uploading weights to R2."""
+    gpt_key = voice_gpt_weights_key(voice_id)
+    sovits_key = voice_sovits_weights_key(voice_id)
+    return (
+        "bash -lc '"
+        "set -euo pipefail; "
+        "trap \"runpodctl remove pod \\\"$RUNPOD_POD_ID\\\"\" EXIT; "
+        f"python3 /app/train_gptsovits.py --voice-id {voice_id} "
+        f"--raw-prefix voices/{voice_id}/raw/ "
+        f"--out-gpt {gpt_key} --out-sovits {sovits_key} "
+        f"--job-id {job_id} --webhook-url {webhook_url}"
+        "'"
+    )
+
+
+async def launch_ondemand_training_pod(
+    *,
+    voice_id: uuid.UUID | str,
+    job_id: uuid.UUID | str,
+    settings: Settings | None = None,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Launch an auto-terminating RunPod On-Demand GPU Pod to fine-tune GPT-SoVITS v2Pro."""
+    cfg = settings or get_settings()
+    webhook_url = (
+        f"{cfg.public_webhook_base_url.rstrip('/')}/v1/webhooks/runpod"
+        if cfg.public_webhook_base_url
+        else ""
+    )
+    docker_args = build_training_pod_command(
+        voice_id=voice_id,
+        job_id=job_id,
+        webhook_url=webhook_url,
+    )
+    mutation = """
+    mutation PodFindAndDeployOnDemand($input: PodFindAndDeployOnDemandInput!) {
+      podFindAndDeployOnDemand(input: $input) {
+        id
+        desiredStatus
+        machineId
+      }
+    }
+    """
+    variables = {
+        "input": {
+            "cloudType": "SECURE",
+            "gpuCount": 1,
+            "gpuTypeId": cfg.runpod_training_gpu_type,
+            "name": f"audiobook-train-{str(voice_id)[:8]}",
+            "imageName": cfg.runpod_training_image or "ghcr.io/audiobook-studio/tts-worker:latest",
+            "dockerArgs": docker_args,
+            "env": [
+                {"key": "R2_ENDPOINT_URL", "value": cfg.r2_endpoint_url},
+                {"key": "R2_BUCKET_NAME", "value": cfg.r2_bucket_name},
+                {"key": "R2_ACCESS_KEY_ID", "value": cfg.r2_access_key_id},
+                {"key": "R2_SECRET_ACCESS_KEY", "value": cfg.r2_secret_access_key},
+                {"key": "RUNPOD_WEBHOOK_SECRET", "value": cfg.runpod_webhook_secret},
+            ],
+        }
+    }
+    owns_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=30.0)
+    try:
+        resp = await client.post(
+            RUNPOD_GRAPHQL_URL,
+            params={"api_key": cfg.runpod_api_key},
+            json={"query": mutation, "variables": variables},
+        )
+        resp.raise_for_status()
+        return dict(resp.json())
+    finally:
+        if owns_client:
+            await client.aclose()

@@ -1,0 +1,357 @@
+"""Voice sandbox and trainer REST endpoints (docs/APP_SPEC.md Section 8)."""
+
+from __future__ import annotations
+
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.auth import get_current_user_id
+from app.config import Settings, get_settings
+from app.db.models import Job, Voice, VoiceEmotionClip
+from app.db.session import get_db_session
+from app.schemas.api import (
+    CreateVoiceRequest,
+    EmotionClipResponse,
+    PresignUploadResponse,
+    PreviewVoiceRequest,
+    PreviewVoiceResponse,
+    UpdateVoiceRequest,
+    UpsertEmotionClipRequest,
+    VoicePresignRequest,
+    VoiceResponse,
+)
+from app.services.storage import StorageBackend, voice_emotion_key, voice_raw_clip_key
+from app.services.tts import TTSProvider
+from app.tasks.pipeline import (
+    build_voice_config,
+    get_qwen_client_dep,
+    get_storage_dep,
+    get_tts_provider_dep,
+    pick_emotion_clip,
+    run_voice_tag_job,
+    run_voice_train_job,
+)
+
+router = APIRouter(prefix="/v1/voices", tags=["voices"])
+
+
+def _serialize_voice(voice: Voice, storage: StorageBackend) -> VoiceResponse:
+    clips = [
+        EmotionClipResponse(
+            id=clip.id,
+            voice_id=clip.voice_id,
+            slot=clip.slot,  # type: ignore[arg-type]
+            r2_wav_key=clip.r2_wav_key,
+            audio_url=(
+                storage.generate_presigned_get_url(clip.r2_wav_key)
+                if storage.object_exists(clip.r2_wav_key)
+                else None
+            ),
+            ref_text=clip.ref_text,
+            ref_lang=clip.ref_lang,  # type: ignore[arg-type]
+            duration_ms=clip.duration_ms,
+        )
+        for clip in sorted(voice.emotion_clips, key=lambda c: c.slot)
+    ]
+    sample_url = next((c.audio_url for c in clips if c.slot == "neutral" and c.audio_url), None)
+    if sample_url is None and clips:
+        sample_url = clips[0].audio_url
+
+    return VoiceResponse(
+        id=voice.id,
+        user_id=voice.user_id,
+        name=voice.name,
+        is_starter=voice.is_starter,
+        model_type=voice.model_type,  # type: ignore[arg-type]
+        training_status=voice.training_status,  # type: ignore[arg-type]
+        gpt_ckpt_r2_key=voice.gpt_ckpt_r2_key,
+        sovits_pth_r2_key=voice.sovits_pth_r2_key,
+        profile_json=voice.profile_json,
+        emotion_clips=clips,
+        sample_url=sample_url,
+        created_at=voice.created_at,
+    )
+
+
+@router.get("", response_model=list[VoiceResponse])
+async def list_voices(
+    lang: str | None = Query(default=None),
+    gender: str | None = Query(default=None),
+    age_group: str | None = Query(default=None),
+    model_type: str | None = Query(default=None),
+    mine_only: bool = Query(default=False),
+    trained_only: bool = Query(default=False),
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+) -> list[VoiceResponse]:
+    stmt = (
+        select(Voice)
+        .where(
+            Voice.user_id == user_id
+            if mine_only
+            else or_(Voice.is_starter.is_(True), Voice.user_id == user_id)
+        )
+        .options(selectinload(Voice.emotion_clips))
+        .order_by(Voice.is_starter.desc(), Voice.created_at.desc())
+    )
+    if model_type:
+        stmt = stmt.where(Voice.model_type == model_type)
+    elif trained_only:
+        stmt = stmt.where(Voice.model_type == "finetuned_v2pro")
+
+    voices = list((await session.execute(stmt)).scalars())
+    filtered: list[VoiceResponse] = []
+    for voice in voices:
+        profile = voice.profile_json or {}
+        if lang and lang not in (profile.get("languages_detected") or []):
+            continue
+        if gender and str(profile.get("gender") or "").lower() != gender.lower():
+            continue
+        if age_group and str(profile.get("age_group") or "").lower() != age_group.lower():
+            continue
+        filtered.append(_serialize_voice(voice, storage))
+    return filtered
+
+
+@router.post("/presign-upload", response_model=PresignUploadResponse)
+async def presign_voice_upload(
+    body: VoicePresignRequest,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+) -> PresignUploadResponse:
+    del user_id
+    voice_id = body.voice_id or uuid.uuid4()
+    clip_id = uuid.uuid4()
+    key = voice_raw_clip_key(voice_id, clip_id)
+    upload_url = storage.generate_presigned_put_url(
+        key,
+        content_type=body.content_type,
+        expires_in=900,
+    )
+    return PresignUploadResponse(
+        upload_url=upload_url,
+        r2_key=key,
+        expires_in=900,
+        resource_id=voice_id,
+    )
+
+
+@router.post("", response_model=VoiceResponse, status_code=status.HTTP_201_CREATED)
+async def create_voice(
+    body: CreateVoiceRequest,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> VoiceResponse:
+    if not storage.object_exists(body.raw_r2_key):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Uploaded raw audio not found at key: {body.raw_r2_key}",
+        )
+
+    voice_id = body.id or uuid.uuid4()
+    voice = Voice(
+        id=voice_id,
+        user_id=user_id,
+        name=body.name,
+        is_starter=False,
+        model_type=body.model_type,
+        training_status="ready",
+        profile_json={},
+    )
+    job = Job(
+        user_id=user_id,
+        job_type="voice_tag",
+        target_id=voice_id,
+        status="queued",
+    )
+    session.add_all([voice, job])
+    await session.flush()
+
+    qwen_client = get_qwen_client_dep(settings)
+    await run_voice_tag_job(
+        session,
+        voice_id=voice_id,
+        raw_r2_key=body.raw_r2_key,
+        lang_hint=body.lang_hint,
+        ref_text=body.ref_text,
+        storage=storage,
+        qwen_client=qwen_client,
+        settings=settings,
+        job_id=job.id,
+    )
+    await session.commit()
+
+    refreshed = (
+        await session.execute(
+            select(Voice).where(Voice.id == voice_id).options(selectinload(Voice.emotion_clips))
+        )
+    ).scalar_one()
+    return _serialize_voice(refreshed, storage)
+
+
+@router.patch("/{voice_id}", response_model=VoiceResponse)
+async def update_voice(
+    voice_id: uuid.UUID,
+    body: UpdateVoiceRequest,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+) -> VoiceResponse:
+    voice = (
+        await session.execute(
+            select(Voice).where(Voice.id == voice_id).options(selectinload(Voice.emotion_clips))
+        )
+    ).scalar_one_or_none()
+    if voice is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
+    if not voice.is_starter and voice.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+
+    if body.name is not None:
+        voice.name = body.name
+    if body.profile_json is not None:
+        if hasattr(body.profile_json, "model_dump"):
+            voice.profile_json = body.profile_json.model_dump()  # type: ignore[union-attr]
+        else:
+            voice.profile_json = dict(body.profile_json)
+    await session.commit()
+    await session.refresh(voice)
+    return _serialize_voice(voice, storage)
+
+
+@router.put("/{voice_id}/emotions/{slot}", response_model=EmotionClipResponse)
+async def upsert_emotion_clip(
+    voice_id: uuid.UUID,
+    slot: str,
+    body: UpsertEmotionClipRequest,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+) -> EmotionClipResponse:
+    try:
+        canonical_key = voice_emotion_key(voice_id, slot)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    voice = await session.get(Voice, voice_id)
+    if voice is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
+    if not voice.is_starter and voice.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+
+    wav_key = body.r2_wav_key
+    if wav_key != canonical_key and storage.object_exists(wav_key):
+        storage.put_bytes(canonical_key, storage.get_bytes(wav_key), content_type="audio/wav")
+        wav_key = canonical_key
+
+    existing = (
+        await session.execute(
+            select(VoiceEmotionClip).where(
+                VoiceEmotionClip.voice_id == voice_id,
+                VoiceEmotionClip.slot == slot,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is None:
+        clip = VoiceEmotionClip(
+            voice_id=voice_id,
+            slot=slot,
+            r2_wav_key=wav_key,
+            ref_text=body.ref_text,
+            ref_lang=body.ref_lang,
+            duration_ms=body.duration_ms,
+        )
+        session.add(clip)
+    else:
+        clip = existing
+        clip.r2_wav_key = wav_key
+        clip.ref_text = body.ref_text
+        clip.ref_lang = body.ref_lang
+        clip.duration_ms = body.duration_ms
+
+    await session.commit()
+    await session.refresh(clip)
+    return EmotionClipResponse(
+        id=clip.id,
+        voice_id=clip.voice_id,
+        slot=clip.slot,  # type: ignore[arg-type]
+        r2_wav_key=clip.r2_wav_key,
+        audio_url=(
+            storage.generate_presigned_get_url(clip.r2_wav_key)
+            if storage.object_exists(clip.r2_wav_key)
+            else None
+        ),
+        ref_text=clip.ref_text,
+        ref_lang=clip.ref_lang,  # type: ignore[arg-type]
+        duration_ms=clip.duration_ms,
+    )
+
+
+@router.post("/{voice_id}/train", response_model=VoiceResponse)
+async def train_voice(
+    voice_id: uuid.UUID,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> VoiceResponse:
+    voice = (
+        await session.execute(
+            select(Voice).where(Voice.id == voice_id).options(selectinload(Voice.emotion_clips))
+        )
+    ).scalar_one_or_none()
+    if voice is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
+    if not voice.is_starter and voice.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+
+    job = Job(user_id=user_id, job_type="voice_train", target_id=voice_id, status="queued")
+    session.add(job)
+    await session.flush()
+
+    await run_voice_train_job(session, voice_id=voice_id, settings=settings, job_id=job.id)
+    await session.commit()
+    await session.refresh(voice)
+    return _serialize_voice(voice, storage)
+
+
+@router.post("/{voice_id}/preview", response_model=PreviewVoiceResponse)
+async def preview_voice(
+    voice_id: uuid.UUID,
+    body: PreviewVoiceRequest,
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+    tts_provider: TTSProvider = Depends(get_tts_provider_dep),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> PreviewVoiceResponse:
+    voice = (
+        await session.execute(
+            select(Voice).where(Voice.id == voice_id).options(selectinload(Voice.emotion_clips))
+        )
+    ).scalar_one_or_none()
+    if voice is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
+
+    voice_cfg = build_voice_config(voice, settings)
+    emotion_cfg = pick_emotion_clip(voice, body.emotion_slot)
+    result = await tts_provider.synthesize_cached(
+        text=body.text,
+        lang=body.lang,
+        voice_config=voice_cfg,
+        emotion_clip=emotion_cfg,
+        speed_factor=body.speed_factor,
+        storage=storage,
+    )
+    return PreviewVoiceResponse(
+        voice_id=voice.id,
+        clip_hash=result.clip_hash,
+        audio_url=storage.generate_presigned_get_url(result.r2_key),
+        cache_hit=result.cache_hit,
+    )

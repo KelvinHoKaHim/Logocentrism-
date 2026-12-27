@@ -1,0 +1,261 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+
+import { apiClient } from '@/api/client';
+import { DEMO_BOOKS, DEMO_SYNC_MANIFEST } from '@/api/demoData';
+import type { BookResponse, ChapterSyncManifest } from '@/api/generated';
+import { ensurePlayerReady, getTrackPlayer } from '@/audio/trackPlayerService';
+import { findActiveLineIndex } from '@/utils/syncSearch';
+
+export type SleepTimerMinutes = null | 15 | 30 | 60;
+
+interface AudioPlayerContextValue {
+  activeBook: BookResponse | null;
+  activeChapterIndex: number;
+  activeChapterId: string | null;
+  manifest: ChapterSyncManifest;
+  activeLineIndex: number;
+  isPlaying: boolean;
+  positionMs: number;
+  durationMs: number;
+  playbackRate: number;
+  sleepTimerMinutes: SleepTimerMinutes;
+  loadChapter: (book: BookResponse, chapterIndex: number) => Promise<void>;
+  refreshManifest: (manifest: ChapterSyncManifest, audioUrl?: string) => Promise<void>;
+  togglePlayPause: () => Promise<void>;
+  seekToMs: (ms: number) => Promise<void>;
+  skipByMs: (deltaMs: number) => Promise<void>;
+  setPlaybackRate: (rate: number) => Promise<void>;
+  setSleepTimer: (minutes: SleepTimerMinutes) => void;
+}
+
+const AudioPlayerContext = createContext<AudioPlayerContextValue | null>(null);
+
+export function AudioPlayerProvider({ children }: { children: React.ReactNode }) {
+  const [activeBook, setActiveBook] = useState<BookResponse | null>(DEMO_BOOKS[0]);
+  const [activeChapterIndex, setActiveChapterIndex] = useState<number>(0);
+  const [activeChapterId, setActiveChapterId] = useState<string | null>(
+    DEMO_BOOKS[0]?.chapters?.[0]?.id ?? null,
+  );
+  const [manifest, setManifest] = useState<ChapterSyncManifest>(DEMO_SYNC_MANIFEST);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [positionMs, setPositionMs] = useState<number>(0);
+  const [playbackRate, setPlaybackRateState] = useState<number>(1.0);
+  const [sleepTimerMinutes, setSleepTimerMinutes] = useState<SleepTimerMinutes>(null);
+  const nativeActiveRef = useRef<boolean>(false);
+
+  const durationMs = manifest.duration_ms || 60000;
+  const activeLineIndex = useMemo(
+    () => findActiveLineIndex(manifest.lines, positionMs),
+    [manifest.lines, positionMs],
+  );
+
+  // 200ms progress polling cadence matching useProgress(0.2)
+  useEffect(() => {
+    if (!isPlaying) return;
+    const interval = setInterval(async () => {
+      const TP = getTrackPlayer();
+      if (TP && nativeActiveRef.current) {
+        try {
+          const p = await TP.getProgress();
+          setPositionMs(Math.round(p.position * 1000));
+          return;
+        } catch {
+          // Fall through to simulated clock when running without native audio
+        }
+      }
+      setPositionMs((prev) => {
+        const next = prev + Math.round(200 * playbackRate);
+        if (next >= durationMs) {
+          setIsPlaying(false);
+          return durationMs;
+        }
+        return next;
+      });
+    }, 200);
+    return () => clearInterval(interval);
+  }, [isPlaying, playbackRate, durationMs]);
+
+  // Sleep timer
+  useEffect(() => {
+    if (!sleepTimerMinutes) return;
+    const timeout = setTimeout(() => {
+      setIsPlaying(false);
+      const TP = getTrackPlayer();
+      if (TP && nativeActiveRef.current) {
+        void TP.pause();
+      }
+      setSleepTimerMinutes(null);
+    }, sleepTimerMinutes * 60 * 1000);
+    return () => clearTimeout(timeout);
+  }, [sleepTimerMinutes]);
+
+  const loadChapter = useCallback(async (book: BookResponse, chapterIndex: number) => {
+    const ch = book.chapters?.[chapterIndex] ?? book.chapters?.[0];
+    setActiveBook(book);
+    setActiveChapterIndex(ch?.chapter_index ?? chapterIndex);
+    setActiveChapterId(ch?.id ?? null);
+    setPositionMs(0);
+
+    if (!ch) return;
+    const pb = await apiClient.getChapterPlayback(book.id, ch.id);
+    if (pb.sync_manifest) {
+      setManifest(pb.sync_manifest);
+    }
+    const ready = pb.audio_url ? await ensurePlayerReady() : false;
+    const TP = getTrackPlayer();
+    if (ready && TP && pb.audio_url) {
+      try {
+        await TP.reset();
+        await TP.add({
+          id: ch.id,
+          url: pb.audio_url,
+          title: ch.title,
+          artist: book.author ?? 'Audiobook Studio',
+          album: book.title,
+        });
+        nativeActiveRef.current = true;
+      } catch {
+        nativeActiveRef.current = false;
+      }
+    } else {
+      nativeActiveRef.current = false;
+    }
+  }, []);
+
+  const refreshManifest = useCallback(
+    async (nextManifest: ChapterSyncManifest, audioUrl?: string) => {
+      setManifest(nextManifest);
+      if (audioUrl && nativeActiveRef.current) {
+        const TP = getTrackPlayer();
+        if (TP && activeBook && activeChapterId) {
+          const prevSec = positionMs / 1000;
+          try {
+            await TP.reset();
+            await TP.add({
+              id: activeChapterId,
+              url: audioUrl,
+              title: activeBook.chapters?.[activeChapterIndex]?.title ?? 'Chapter',
+              artist: activeBook.author ?? 'Audiobook Studio',
+              album: activeBook.title,
+            });
+            await TP.seekTo(prevSec);
+          } catch {
+            // Keep UI synced with updated manifest
+          }
+        }
+      }
+    },
+    [activeBook, activeChapterId, activeChapterIndex, positionMs],
+  );
+
+  const togglePlayPause = useCallback(async () => {
+    const nextPlaying = !isPlaying;
+    setIsPlaying(nextPlaying);
+    const TP = getTrackPlayer();
+    if (TP && nativeActiveRef.current) {
+      try {
+        if (nextPlaying) {
+          await TP.play();
+        } else {
+          await TP.pause();
+        }
+      } catch {
+        // Fallback mock timer handles playback state
+      }
+    }
+  }, [isPlaying]);
+
+  const seekToMs = useCallback(
+    async (ms: number) => {
+      const clamped = Math.max(0, Math.min(durationMs, Math.round(ms)));
+      setPositionMs(clamped);
+      const TP = getTrackPlayer();
+      if (TP && nativeActiveRef.current) {
+        try {
+          await TP.seekTo(clamped / 1000);
+        } catch {
+          // Ignore on mock timer
+        }
+      }
+    },
+    [durationMs],
+  );
+
+  const skipByMs = useCallback(
+    async (deltaMs: number) => {
+      await seekToMs(positionMs + deltaMs);
+    },
+    [positionMs, seekToMs],
+  );
+
+  const setPlaybackRate = useCallback(async (rate: number) => {
+    const clamped = Math.max(0.75, Math.min(2.0, rate));
+    setPlaybackRateState(clamped);
+    const TP = getTrackPlayer();
+    if (TP && nativeActiveRef.current) {
+      try {
+        await TP.setRate(clamped);
+      } catch {
+        // Ignore on mock timer
+      }
+    }
+  }, []);
+
+  const value = useMemo<AudioPlayerContextValue>(
+    () => ({
+      activeBook,
+      activeChapterIndex,
+      activeChapterId,
+      manifest,
+      activeLineIndex,
+      isPlaying,
+      positionMs,
+      durationMs,
+      playbackRate,
+      sleepTimerMinutes,
+      loadChapter,
+      refreshManifest,
+      togglePlayPause,
+      seekToMs,
+      skipByMs,
+      setPlaybackRate,
+      setSleepTimer: setSleepTimerMinutes,
+    }),
+    [
+      activeBook,
+      activeChapterIndex,
+      activeChapterId,
+      manifest,
+      activeLineIndex,
+      isPlaying,
+      positionMs,
+      durationMs,
+      playbackRate,
+      sleepTimerMinutes,
+      loadChapter,
+      refreshManifest,
+      togglePlayPause,
+      seekToMs,
+      skipByMs,
+      setPlaybackRate,
+    ],
+  );
+
+  return <AudioPlayerContext.Provider value={value}>{children}</AudioPlayerContext.Provider>;
+}
+
+export function useAudioPlayer(): AudioPlayerContextValue {
+  const ctx = useContext(AudioPlayerContext);
+  if (!ctx) {
+    throw new Error('useAudioPlayer must be used inside AudioPlayerProvider');
+  }
+  return ctx;
+}

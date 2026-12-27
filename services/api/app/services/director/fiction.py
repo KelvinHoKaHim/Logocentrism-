@@ -1,0 +1,502 @@
+"""Fiction Director: 3-layer sliding window + whole-book alias reconciliation (T2.4)."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from collections.abc import Sequence
+from typing import Literal
+
+from app.services.director.schemas import (
+    EmotionSlot,
+    FictionBookDirectResult,
+    FictionChunkOutput,
+    FictionDirectedLine,
+    NewCharacterEntry,
+    ReconciledCharacterSpec,
+    SceneState,
+    WholeBookReconciliationOutput,
+)
+from app.services.qwen_client import QwenClient
+from app.services.splitter import PreSplitLine
+
+_FICTION_SYSTEM_PREFIX = """You are an expert audiobook director for multi-voice fiction.
+Direct each numbered sentence using ONLY its line_index.
+Rules:
+1. NEVER echo full book prose in JSON.
+2. Assign exact speaker names (use "Narrator" for prose/narration).
+3. Maintain speaker alternation on unattributed dialogue using the read-only trailing overlap.
+4. Set spoken_text_override to null for Narrator lines and whenever register != colloquial_yue.
+   Only when cantonese_register == "colloquial_dialogue_yue", adapt character dialogue lines
+   into natural Hong Kong spoken Cantonese in spoken_text_override while preserving English terms.
+5. Output one directive per target line_index and record newly introduced characters/aliases."""
+
+_RECONCILE_SYSTEM_PREFIX = """You are reconciling a full-book Character Bible across chapters.
+Identify any temporary descriptors/aliases (e.g. "the stranger") that refer to a canonical named
+character (e.g. "Julian Vance"), return alias_to_canonical mapping, and produce polished
+character bios and vocal_traits_json ({gender, age_group, timbre_tags, delivery_style})."""
+
+_QUOTE_LINE_RE = re.compile(r'^[“"「『].+[”"」』]$|^[“"「『].+')
+_ATTR_AFTER_RE = re.compile(
+    r'["”」』]\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?|the stranger)\s+'
+    r"(?:said|whispered|replied|asked|murmured|answered|shouted)",
+    re.IGNORECASE,
+)
+_ATTR_BEFORE_RE = re.compile(
+    r"^([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?|The stranger)\s+"
+    r"(?:said|whispered|replied|asked|murmured|answered|shouted|spoke)",
+    re.IGNORECASE,
+)
+_ALIAS_REVEAL_RE = re.compile(
+    r"(?:the stranger|the man|the woman)\s+(?:was|turned out to be|named|really)\s+"
+    r"([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)",
+    re.IGNORECASE,
+)
+_ZH_TO_COLLOQUIAL_YUE: tuple[tuple[str, str], ...] = (
+    ("不要再说", "唔使再講"),
+    ("不要", "唔好"),
+    ("没有", "冇"),
+    ("沒有", "冇"),
+    ("我们", "我哋"),
+    ("我們", "我哋"),
+    ("你们", "你哋"),
+    ("你們", "你哋"),
+    ("他们", "佢哋"),
+    ("他們", "佢哋"),
+    ("什么", "咩"),
+    ("什麼", "咩"),
+    ("这里", "呢度"),
+    ("這裏", "呢度"),
+    ("的是", "嘅係"),
+    ("的", "嘅"),
+    ("在", "喺"),
+    ("是", "係"),
+    ("不", "唔"),
+    ("他", "佢"),
+    ("她", "佢"),
+    ("说", "講"),
+    ("說", "講"),
+)
+
+
+def _adapt_colloquial_yue(text: str) -> str:
+    adapted = text.strip("「」『』“”\"")
+    for src, dst in _ZH_TO_COLLOQUIAL_YUE:
+        adapted = adapted.replace(src, dst)
+    return adapted
+
+
+def _guess_emotion(text: str) -> EmotionSlot:
+    lowered = text.lower()
+    if any(k in lowered for k in ("!", "！", "hurry", "run", "shouted", "deadline")):
+        return "excited"
+    if any(k in lowered for k in ("whisper", "danger", "locked", "careful", "gun", "pier", "dark")):
+        return "tense"
+    if any(k in lowered for k in ("tear", "cry", "missed", "goodbye", "lonely", "sorry")):
+        return "sad"
+    if any(k in lowered for k in ("smile", "warm", "welcome", "tea", "thank", "laugh")):
+        return "warm"
+    return "neutral"
+
+
+def _normalize_speaker_name(raw_name: str) -> str:
+    stripped = raw_name.strip()
+    if stripped.lower() == "the stranger":
+        return "the stranger"
+    if stripped.lower() == "narrator":
+        return "Narrator"
+    return stripped
+
+
+def _build_fiction_prefix(character_bible: list[NewCharacterEntry]) -> str:
+    bible_json = json.dumps([c.model_dump() for c in character_bible], ensure_ascii=False)
+    return f"{_FICTION_SYSTEM_PREFIX}\n\nCHARACTER BIBLE:\n{bible_json}"
+
+
+def _build_fiction_user_prompt(
+    chunk: Sequence[PreSplitLine],
+    *,
+    chapter_index: int,
+    chapter_title: str,
+    overlap: Sequence[tuple[int, str, EmotionSlot, str]],
+    scene_state: SceneState,
+    rolling_summary: str,
+    cantonese_register: Literal["literary_yue", "colloquial_dialogue_yue"],
+) -> str:
+    overlap_lines = "\n".join(
+        f"  [{idx}] [{speaker} | {emotion}] {text}" for idx, speaker, emotion, text in overlap
+    )
+    target_lines = "\n".join(f"[{ln.line_index}] {ln.display_text}" for ln in chunk)
+    return (
+        f"CHAPTER {chapter_index}: {chapter_title}\n"
+        f"CANTONESE REGISTER: {cantonese_register}\n"
+        f"LAYER 1 — ANNOTATED TRAILING OVERLAP (read-only, last {len(overlap)} lines):\n"
+        f"{overlap_lines or '  (start of chapter)'}\n\n"
+        f"LAYER 2 — ACTIVE SCENE STATE:\n{scene_state.model_dump_json()}\n\n"
+        f"LAYER 3 — ROLLING PLOT SUMMARY:\n{rolling_summary or 'Opening scene.'}\n\n"
+        f"TARGET LINES (output one directive per line_index):\n{target_lines}"
+    )
+
+
+def _mock_direct_fiction_chunk(
+    chunk: Sequence[PreSplitLine],
+    *,
+    overlap: Sequence[tuple[int, str, EmotionSlot, str]],
+    scene_state: SceneState,
+    known_characters: dict[str, NewCharacterEntry],
+    cantonese_register: Literal["literary_yue", "colloquial_dialogue_yue"],
+) -> FictionChunkOutput:
+    new_chars: list[NewCharacterEntry] = []
+    present = list(scene_state.characters_present)
+    last_dialogue_speaker: str | None = None
+    for _idx, spk, _emo, _txt in reversed(overlap):
+        if spk != "Narrator":
+            last_dialogue_speaker = spk
+            if spk not in present:
+                present.append(spk)
+            break
+
+    directed: list[FictionDirectedLine] = []
+    for line in chunk:
+        text = line.display_text.strip()
+        emotion = _guess_emotion(text)
+
+        reveal_match = _ALIAS_REVEAL_RE.search(text)
+        if reveal_match:
+            canonical = reveal_match.group(1).strip()
+            alias_match = re.search(r"(the stranger|the man|the woman)", text, re.IGNORECASE)
+            alias = alias_match.group(1).lower() if alias_match else "the stranger"
+            entry = NewCharacterEntry(
+                canonical_name=canonical,
+                aliases=[alias],
+                traits_observed="Revealed identity across chapters",
+            )
+            if canonical not in known_characters:
+                new_chars.append(entry)
+                known_characters[canonical] = entry
+            if canonical not in present:
+                present.append(canonical)
+
+        is_quote = bool(_QUOTE_LINE_RE.match(text))
+        speaker = "Narrator"
+
+        attr_after = _ATTR_AFTER_RE.search(text)
+        attr_before = _ATTR_BEFORE_RE.search(text)
+        if is_quote and attr_after:
+            speaker = _normalize_speaker_name(attr_after.group(1))
+        elif is_quote:
+            # Alternate cleanly between active non-narrator characters using trailing overlap
+            dialogue_cast = [c for c in present if c != "Narrator"]
+            if len(dialogue_cast) >= 2:
+                if last_dialogue_speaker == dialogue_cast[0]:
+                    speaker = dialogue_cast[1]
+                else:
+                    speaker = dialogue_cast[0]
+            elif len(dialogue_cast) == 1:
+                speaker = dialogue_cast[0]
+            else:
+                speaker = "the stranger"
+        elif attr_before:
+            # Narration line naming a speaker entering the scene
+            candidate = _normalize_speaker_name(attr_before.group(1))
+            if candidate not in present:
+                present.append(candidate)
+            if candidate not in known_characters:
+                entry = NewCharacterEntry(
+                    canonical_name=candidate,
+                    aliases=[],
+                    traits_observed="Observed in scene dialogue",
+                )
+                new_chars.append(entry)
+                known_characters[candidate] = entry
+            speaker = "Narrator"
+
+        if speaker != "Narrator":
+            last_dialogue_speaker = speaker
+            if speaker not in present:
+                present.append(speaker)
+            if speaker not in known_characters:
+                entry = NewCharacterEntry(
+                    canonical_name=speaker,
+                    aliases=[],
+                    traits_observed="Dialogue speaker",
+                )
+                new_chars.append(entry)
+                known_characters[speaker] = entry
+
+        override: str | None = None
+        if (
+            cantonese_register == "colloquial_dialogue_yue"
+            and speaker != "Narrator"
+            and line.lang_hint in {"zh", "yue", "mixed"}
+        ):
+            override = _adapt_colloquial_yue(text)
+
+        directed.append(
+            FictionDirectedLine(
+                line_index=line.line_index,
+                speaker=speaker,
+                emotion_slot=emotion,
+                speed_factor=0.95 if emotion == "tense" else 1.0,
+                pause_after_ms=650 if emotion == "tense" else 450,
+                spoken_text_override=override,
+            )
+        )
+
+    tension: Literal["low", "medium", "high"] = (
+        "high" if any(d.emotion_slot == "tense" for d in directed) else "low"
+    )
+    updated_state = SceneState(
+        location=scene_state.location,
+        pov_character=present[0] if present else "Narrator",
+        characters_present=present,
+        scene_tension=tension,
+    )
+    return FictionChunkOutput(
+        scene_state=updated_state,
+        new_characters=new_chars,
+        lines=directed,
+    )
+
+
+def _mock_reconcile(
+    known_characters: dict[str, NewCharacterEntry],
+    chapter_lines: dict[int, list[FictionDirectedLine]],
+) -> WholeBookReconciliationOutput:
+    alias_map: dict[str, str] = {}
+    canonical_entries: dict[str, ReconciledCharacterSpec] = {}
+
+    for entry in known_characters.values():
+        canonical = entry.canonical_name
+        for alias in entry.aliases:
+            if alias.lower() != canonical.lower():
+                alias_map[alias] = canonical
+                alias_map[alias.lower()] = canonical
+
+    for name, entry in known_characters.items():
+        if name.lower() in alias_map or name in alias_map:
+            continue
+        merged_aliases = sorted(
+            {
+                a
+                for a in entry.aliases
+                if a.lower() != name.lower()
+            }
+            | {
+                a
+                for a, target in alias_map.items()
+                if target == name and a != a.lower() or a in known_characters
+            }
+        )
+        # Keep readable unique alias forms
+        clean_aliases: list[str] = []
+        seen_lower: set[str] = {name.lower()}
+        for candidate in list(entry.aliases) + merged_aliases:
+            if candidate.lower() not in seen_lower:
+                clean_aliases.append(candidate)
+                seen_lower.add(candidate.lower())
+
+        canonical_entries[name] = ReconciledCharacterSpec(
+            canonical_name=name,
+            aliases=clean_aliases,
+            is_narrator=(name == "Narrator"),
+            bio_text=entry.traits_observed or f"Recurring character: {name}.",
+            vocal_traits_json={"gender": "neutral", "age_group": "middle_aged"},
+        )
+
+    # Ensure Narrator exists
+    if "Narrator" not in canonical_entries:
+        canonical_entries["Narrator"] = ReconciledCharacterSpec(
+            canonical_name="Narrator",
+            aliases=[],
+            is_narrator=True,
+            bio_text="Primary story narrator.",
+            vocal_traits_json={"delivery_style": "narrative"},
+        )
+
+    # Ensure any line speaker not yet registered is preserved
+    for lines in chapter_lines.values():
+        for line in lines:
+            resolved = alias_map.get(
+                line.speaker,
+                alias_map.get(line.speaker.lower(), line.speaker),
+            )
+            if resolved not in canonical_entries:
+                canonical_entries[resolved] = ReconciledCharacterSpec(
+                    canonical_name=resolved,
+                    aliases=[],
+                    is_narrator=(resolved == "Narrator"),
+                    bio_text=f"Story character: {resolved}.",
+                    vocal_traits_json={"gender": "neutral"},
+                )
+
+    return WholeBookReconciliationOutput(
+        characters=list(canonical_entries.values()),
+        alias_to_canonical=alias_map,
+    )
+
+
+async def direct_fiction_book(
+    chapters_lines: Sequence[tuple[int, str, Sequence[PreSplitLine]]],
+    *,
+    primary_lang: Literal["en", "zh", "yue"] = "en",
+    cantonese_register: Literal["literary_yue", "colloquial_dialogue_yue"] = "literary_yue",
+    qwen_client: QwenClient | None = None,
+    llm_mode: Literal["mock", "qwen"] = "mock",
+    chunk_size: int = 25,
+    overlap_size: int = 12,
+) -> FictionBookDirectResult:
+    """Run whole-book Fiction directing pass with sliding windows and alias reconciliation."""
+    del primary_lang
+    chapter_outputs: dict[int, list[FictionDirectedLine]] = {}
+    chapter_summaries: dict[int, str] = {}
+    known_characters: dict[str, NewCharacterEntry] = {}
+
+    for chapter_index, chapter_title, lines in chapters_lines:
+        if not lines:
+            chapter_outputs[chapter_index] = []
+            chapter_summaries[chapter_index] = ""
+            continue
+
+        directed_for_chapter: list[FictionDirectedLine] = []
+        overlap: list[tuple[int, str, EmotionSlot, str]] = []
+        scene_state = SceneState()
+        rolling_summary = f"Chapter {chapter_index}: {chapter_title}."
+
+        for start in range(0, len(lines), chunk_size):
+            chunk = lines[start : start + chunk_size]
+            expected_indices = [ln.line_index for ln in chunk]
+
+            if llm_mode == "mock" or qwen_client is None:
+                output = _mock_direct_fiction_chunk(
+                    chunk,
+                    overlap=overlap,
+                    scene_state=scene_state,
+                    known_characters=known_characters,
+                    cantonese_register=cantonese_register,
+                )
+            else:
+                static_prefix = _build_fiction_prefix(list(known_characters.values()))
+                user_prompt = _build_fiction_user_prompt(
+                    chunk,
+                    chapter_index=chapter_index,
+                    chapter_title=chapter_title,
+                    overlap=overlap,
+                    scene_state=scene_state,
+                    rolling_summary=rolling_summary,
+                    cantonese_register=cantonese_register,
+                )
+                output = await qwen_client.complete_json(
+                    FictionChunkOutput,
+                    static_system_prefix=static_prefix,
+                    dynamic_user_prompt=user_prompt,
+                    enable_thinking=False,
+                )
+                for char_entry in output.new_characters:
+                    if char_entry.canonical_name not in known_characters:
+                        known_characters[char_entry.canonical_name] = char_entry
+                    else:
+                        existing = known_characters[char_entry.canonical_name]
+                        merged = sorted(set(existing.aliases) | set(char_entry.aliases))
+                        known_characters[char_entry.canonical_name] = existing.model_copy(
+                            update={"aliases": merged}
+                        )
+
+            by_index = {d.line_index: d for d in output.lines}
+            missing = [idx for idx in expected_indices if idx not in by_index]
+            if missing:
+                raise ValueError(
+                    f"Fiction director omitted line indices in chapter {chapter_index}: {missing}"
+                )
+
+            line_text_by_idx = {ln.line_index: ln.display_text for ln in chunk}
+            for idx in expected_indices:
+                directive = by_index[idx]
+                if (
+                    directive.speaker == "Narrator"
+                    or cantonese_register != "colloquial_dialogue_yue"
+                ):
+                    directive = directive.model_copy(update={"spoken_text_override": None})
+                directed_for_chapter.append(directive)
+                overlap.append(
+                    (idx, directive.speaker, directive.emotion_slot, line_text_by_idx[idx])
+                )
+            overlap = overlap[-overlap_size:]
+            scene_state = output.scene_state
+            present_str = ", ".join(scene_state.characters_present) or "Narrator"
+            rolling_summary = (
+                f"Chapter {chapter_index} ({chapter_title}): active cast {present_str}, "
+                f"tension={scene_state.scene_tension}."
+            )
+
+        chapter_outputs[chapter_index] = directed_for_chapter
+        chapter_summaries[chapter_index] = rolling_summary
+
+    # Whole-book alias reconciliation pass (enable_thinking=True when calling Qwen)
+    if llm_mode == "mock" or qwen_client is None:
+        reconciliation = _mock_reconcile(known_characters, chapter_outputs)
+    else:
+        char_summary = json.dumps(
+            [c.model_dump() for c in known_characters.values()],
+            ensure_ascii=False,
+        )
+        chapters_summary = json.dumps(chapter_summaries, ensure_ascii=False)
+        reconciliation = await qwen_client.complete_json(
+            WholeBookReconciliationOutput,
+            static_system_prefix=_RECONCILE_SYSTEM_PREFIX,
+            dynamic_user_prompt=(
+                f"OBSERVED CHARACTERS:\n{char_summary}\n\n"
+                f"CHAPTER SUMMARIES:\n{chapters_summary}\n\n"
+                "Reconcile aliases into canonical names and generate final bios."
+            ),
+            enable_thinking=True,
+        )
+
+    lookup_map = {k.lower(): v for k, v in reconciliation.alias_to_canonical.items()}
+    line_counts: Counter[str] = Counter()
+    for ch_idx, directed_list in chapter_outputs.items():
+        rewritten: list[FictionDirectedLine] = []
+        for item in directed_list:
+            canonical = lookup_map.get(item.speaker.lower(), item.speaker)
+            rewritten.append(item.model_copy(update={"speaker": canonical}))
+            line_counts[canonical] += 1
+        chapter_outputs[ch_idx] = rewritten
+
+    spec_by_name: dict[str, ReconciledCharacterSpec] = {}
+    for spec in reconciliation.characters:
+        spec_by_name[spec.canonical_name] = spec.model_copy(
+            update={"line_count": line_counts.get(spec.canonical_name, 0)}
+        )
+
+    if "Narrator" not in spec_by_name:
+        spec_by_name["Narrator"] = ReconciledCharacterSpec(
+            canonical_name="Narrator",
+            aliases=[],
+            is_narrator=True,
+            bio_text="Primary story narrator.",
+            vocal_traits_json={"delivery_style": "narrative"},
+            line_count=line_counts.get("Narrator", 0),
+        )
+
+    for speaker_name, count in line_counts.items():
+        if speaker_name not in spec_by_name:
+            spec_by_name[speaker_name] = ReconciledCharacterSpec(
+                canonical_name=speaker_name,
+                aliases=[],
+                is_narrator=(speaker_name == "Narrator"),
+                bio_text=f"Story character: {speaker_name}.",
+                vocal_traits_json={},
+                line_count=count,
+            )
+
+    sorted_chars = sorted(
+        spec_by_name.values(),
+        key=lambda c: (not c.is_narrator, -c.line_count, c.canonical_name),
+    )
+
+    return FictionBookDirectResult(
+        chapter_lines=chapter_outputs,
+        chapter_summaries=chapter_summaries,
+        characters=sorted_chars,
+    )

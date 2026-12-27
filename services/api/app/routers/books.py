@@ -1,0 +1,465 @@
+"""Books, Studio directing, Cast & Script review, and Pronunciation Rules router (Section 8)."""
+
+from __future__ import annotations
+
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.auth import get_current_user_id
+from app.config import Settings, get_settings
+from app.db.models import Book, Chapter, Character, Job, PronunciationRule, ScriptLine, Voice
+from app.db.session import get_db_session
+from app.schemas.api import (
+    BookCastResponse,
+    BookPresignRequest,
+    BookResponse,
+    ChapterScriptResponse,
+    ChapterSummaryResponse,
+    CharacterCastItemResponse,
+    CreateBookRequest,
+    PresignUploadResponse,
+    PronunciationRuleRequest,
+    PronunciationRuleResponse,
+    ScriptLineResponse,
+    UpdateCharacterVoiceRequest,
+)
+from app.services.storage import StorageBackend, upload_source_key
+from app.services.tts import TTSProvider
+from app.tasks.pipeline import (
+    get_qwen_client_dep,
+    get_storage_dep,
+    get_tts_provider_dep,
+    run_book_direct_job,
+    run_book_render_job,
+)
+
+router = APIRouter(prefix="/v1/books", tags=["books"])
+
+
+def _serialize_book(book: Book, storage: StorageBackend) -> BookResponse:
+    chapters = [
+        ChapterSummaryResponse(
+            id=ch.id,
+            book_id=ch.book_id,
+            chapter_index=ch.chapter_index,
+            title=ch.title,
+            heading_path=ch.heading_path,
+            rolling_summary=ch.rolling_summary,
+            status=ch.status,  # type: ignore[arg-type]
+            audio_r2_key=ch.audio_r2_key,
+            sync_json_r2_key=ch.sync_json_r2_key,
+            duration_ms=ch.duration_ms,
+        )
+        for ch in sorted(book.chapters, key=lambda c: c.chapter_index)
+    ]
+    return BookResponse(
+        id=book.id,
+        user_id=book.user_id,
+        title=book.title,
+        author=book.author,
+        cover_r2_key=book.cover_r2_key,
+        cover_url=(
+            storage.generate_presigned_get_url(book.cover_r2_key)
+            if book.cover_r2_key and storage.object_exists(book.cover_r2_key)
+            else None
+        ),
+        source_r2_key=book.source_r2_key,
+        source_format=book.source_format,  # type: ignore[arg-type]
+        mode=book.mode,  # type: ignore[arg-type]
+        primary_lang=book.primary_lang,  # type: ignore[arg-type]
+        cantonese_register=book.cantonese_register,  # type: ignore[arg-type]
+        settings_json=book.settings_json,
+        status=book.status,  # type: ignore[arg-type]
+        progress_json=book.progress_json,
+        m4b_r2_key=book.m4b_r2_key,
+        m4b_url=(
+            storage.generate_presigned_get_url(book.m4b_r2_key)
+            if book.m4b_r2_key and storage.object_exists(book.m4b_r2_key)
+            else None
+        ),
+        chapters=chapters,
+        created_at=book.created_at,
+    )
+
+
+@router.post("/presign-upload", response_model=PresignUploadResponse)
+async def presign_book_upload(
+    body: BookPresignRequest,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+) -> PresignUploadResponse:
+    book_id = body.book_id or uuid.uuid4()
+    key = upload_source_key(user_id, book_id, body.source_format)
+    content_type = body.content_type or (
+        "application/epub+zip" if body.source_format == "epub" else "application/pdf"
+    )
+    upload_url = storage.generate_presigned_put_url(key, content_type=content_type, expires_in=900)
+    return PresignUploadResponse(
+        upload_url=upload_url,
+        r2_key=key,
+        expires_in=900,
+        resource_id=book_id,
+    )
+
+
+@router.post("", response_model=BookResponse, status_code=status.HTTP_201_CREATED)
+async def create_book(
+    body: CreateBookRequest,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> BookResponse:
+    if not storage.object_exists(body.source_r2_key):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Source document not found at key: {body.source_r2_key}",
+        )
+
+    book_id = body.id or uuid.uuid4()
+    book = Book(
+        id=book_id,
+        user_id=user_id,
+        title=body.title,
+        author=body.author,
+        source_r2_key=body.source_r2_key,
+        source_format=body.source_format,
+        mode=body.mode,
+        primary_lang=body.primary_lang,
+        cantonese_register=body.cantonese_register,
+        settings_json=body.settings_json,
+        status="uploaded",
+        progress_json={"stage": "uploaded"},
+    )
+    job = Job(user_id=user_id, job_type="book_direct", target_id=book_id, status="queued")
+    session.add_all([book, job])
+    await session.flush()
+
+    qwen_client = get_qwen_client_dep(settings)
+    await run_book_direct_job(
+        session,
+        book_id=book_id,
+        storage=storage,
+        qwen_client=qwen_client,
+        settings=settings,
+        job_id=job.id,
+    )
+    await session.commit()
+
+    refreshed = (
+        await session.execute(
+            select(Book).where(Book.id == book_id).options(selectinload(Book.chapters))
+        )
+    ).scalar_one()
+    return _serialize_book(refreshed, storage)
+
+
+@router.get("", response_model=list[BookResponse])
+async def list_books(
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+) -> list[BookResponse]:
+    stmt = (
+        select(Book)
+        .where(Book.user_id == user_id)
+        .options(selectinload(Book.chapters))
+        .order_by(Book.created_at.desc())
+    )
+    books = list((await session.execute(stmt)).scalars())
+    return [_serialize_book(book, storage) for book in books]
+
+
+@router.get("/{book_id}", response_model=BookResponse)
+async def get_book(
+    book_id: uuid.UUID,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+) -> BookResponse:
+    book = (
+        await session.execute(
+            select(Book).where(Book.id == book_id).options(selectinload(Book.chapters))
+        )
+    ).scalar_one_or_none()
+    if book is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
+    if book.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+    return _serialize_book(book, storage)
+
+
+@router.get("/{book_id}/cast", response_model=BookCastResponse)
+async def get_book_cast(
+    book_id: uuid.UUID,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+) -> BookCastResponse:
+    book = await session.get(Book, book_id)
+    if book is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
+    if book.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+
+    chars = list(
+        (
+            await session.execute(
+                select(Character)
+                .where(Character.book_id == book_id)
+                .options(selectinload(Character.assigned_voice))
+                .order_by(Character.is_narrator.desc(), Character.line_count.desc())
+            )
+        ).scalars()
+    )
+
+    narrator_item: CharacterCastItemResponse | None = None
+    cast_items: list[CharacterCastItemResponse] = []
+    next_accent = 1
+    for ch in chars:
+        color_idx = 0 if ch.is_narrator else ((next_accent - 1) % 5) + 1
+        if not ch.is_narrator:
+            next_accent += 1
+        item = CharacterCastItemResponse(
+            id=ch.id,
+            book_id=ch.book_id,
+            canonical_name=ch.canonical_name,
+            aliases=ch.aliases,
+            line_count=ch.line_count,
+            is_narrator=ch.is_narrator,
+            bio_text=ch.bio_text,
+            vocal_traits_json=ch.vocal_traits_json,
+            assigned_voice_id=ch.assigned_voice_id,
+            assigned_voice_name=ch.assigned_voice.name if ch.assigned_voice else None,
+            match_reason=ch.match_reason,
+            accent_color_idx=color_idx,
+        )
+        if ch.is_narrator:
+            narrator_item = item
+        else:
+            cast_items.append(item)
+
+    return BookCastResponse(
+        book_id=book.id,
+        status=book.status,  # type: ignore[arg-type]
+        narrator=narrator_item,
+        characters=cast_items,
+    )
+
+
+@router.patch("/{book_id}/characters/{char_id}", response_model=CharacterCastItemResponse)
+async def update_character_voice(
+    book_id: uuid.UUID,
+    char_id: uuid.UUID,
+    body: UpdateCharacterVoiceRequest,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+) -> CharacterCastItemResponse:
+    book = await session.get(Book, book_id)
+    if book is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
+    if book.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+
+    char = await session.get(Character, char_id)
+    if char is None or char.book_id != book_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Character not found.")
+
+    voice = await session.get(Voice, body.assigned_voice_id)
+    if voice is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
+
+    char.assigned_voice_id = voice.id
+    char.match_reason = body.match_reason or f"Manually assigned to {voice.name}."
+    await session.commit()
+    await session.refresh(char)
+
+    return CharacterCastItemResponse(
+        id=char.id,
+        book_id=char.book_id,
+        canonical_name=char.canonical_name,
+        aliases=char.aliases,
+        line_count=char.line_count,
+        is_narrator=char.is_narrator,
+        bio_text=char.bio_text,
+        vocal_traits_json=char.vocal_traits_json,
+        assigned_voice_id=char.assigned_voice_id,
+        assigned_voice_name=voice.name,
+        match_reason=char.match_reason,
+        accent_color_idx=0 if char.is_narrator else 1,
+    )
+
+
+@router.get("/{book_id}/chapters/{chapter_id}/script", response_model=ChapterScriptResponse)
+async def get_chapter_script(
+    book_id: uuid.UUID,
+    chapter_id: uuid.UUID,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+) -> ChapterScriptResponse:
+    book = await session.get(Book, book_id)
+    if book is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
+    if book.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+
+    chapter = await session.get(Chapter, chapter_id)
+    if chapter is None or chapter.book_id != book_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chapter not found.")
+
+    lines = list(
+        (
+            await session.execute(
+                select(ScriptLine)
+                .where(ScriptLine.chapter_id == chapter_id)
+                .options(selectinload(ScriptLine.character))
+                .order_by(ScriptLine.line_index.asc())
+            )
+        ).scalars()
+    )
+    return ChapterScriptResponse(
+        book_id=book_id,
+        chapter_id=chapter_id,
+        chapter_index=chapter.chapter_index,
+        title=chapter.title,
+        lines=[
+            ScriptLineResponse(
+                id=sl.id,
+                chapter_id=sl.chapter_id,
+                line_index=sl.line_index,
+                display_text=sl.display_text,
+                spoken_text=sl.spoken_text,
+                lang_hint=sl.lang_hint,  # type: ignore[arg-type]
+                character_id=sl.character_id,
+                speaker_name=sl.character.canonical_name if sl.character else "Narrator",
+                is_narrator=sl.character.is_narrator if sl.character else True,
+                emotion_slot=sl.emotion_slot,  # type: ignore[arg-type]
+                speed_factor=sl.speed_factor,
+                pause_after_ms=sl.pause_after_ms,
+                pronunciation_override=sl.pronunciation_override,
+                clip_hash=sl.clip_hash,
+                start_ms=sl.start_ms,
+                end_ms=sl.end_ms,
+            )
+            for sl in lines
+        ],
+    )
+
+
+@router.post("/{book_id}/render", response_model=BookResponse)
+async def render_book(
+    book_id: uuid.UUID,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+    tts_provider: TTSProvider = Depends(get_tts_provider_dep),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> BookResponse:
+    book = await session.get(Book, book_id)
+    if book is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
+    if book.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+
+    job = Job(user_id=user_id, job_type="chapter_render", target_id=book_id, status="queued")
+    session.add(job)
+    await session.flush()
+
+    await run_book_render_job(
+        session,
+        book_id=book_id,
+        storage=storage,
+        tts_provider=tts_provider,
+        settings=settings,
+        job_id=job.id,
+    )
+    await session.commit()
+
+    refreshed = (
+        await session.execute(
+            select(Book).where(Book.id == book_id).options(selectinload(Book.chapters))
+        )
+    ).scalar_one()
+    return _serialize_book(refreshed, storage)
+
+
+@router.get("/{book_id}/pronunciation-rules", response_model=list[PronunciationRuleResponse])
+async def list_pronunciation_rules(
+    book_id: uuid.UUID,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+) -> list[PronunciationRuleResponse]:
+    book = await session.get(Book, book_id)
+    if book is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
+    if book.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+
+    rules = list(
+        (
+            await session.execute(
+                select(PronunciationRule).where(PronunciationRule.book_id == book_id)
+            )
+        ).scalars()
+    )
+    return [
+        PronunciationRuleResponse(
+            id=r.id,
+            book_id=r.book_id,
+            source_term=r.source_term,
+            replacement_text=r.replacement_text,
+            lang=r.lang,  # type: ignore[arg-type]
+        )
+        for r in rules
+    ]
+
+
+@router.post(
+    "/{book_id}/pronunciation-rules",
+    response_model=PronunciationRuleResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upsert_pronunciation_rule(
+    book_id: uuid.UUID,
+    body: PronunciationRuleRequest,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+) -> PronunciationRuleResponse:
+    book = await session.get(Book, book_id)
+    if book is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
+    if book.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+
+    existing = (
+        await session.execute(
+            select(PronunciationRule).where(
+                PronunciationRule.book_id == book_id,
+                PronunciationRule.source_term == body.source_term,
+                PronunciationRule.lang == body.lang,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is None:
+        rule = PronunciationRule(
+            book_id=book_id,
+            source_term=body.source_term,
+            replacement_text=body.replacement_text,
+            lang=body.lang,
+        )
+        session.add(rule)
+    else:
+        rule = existing
+        rule.replacement_text = body.replacement_text
+    await session.commit()
+    await session.refresh(rule)
+    return PronunciationRuleResponse(
+        id=rule.id,
+        book_id=rule.book_id,
+        source_term=rule.source_term,
+        replacement_text=rule.replacement_text,
+        lang=rule.lang,  # type: ignore[arg-type]
+    )

@@ -1,0 +1,425 @@
+import { Ionicons } from '@expo/vector-icons';
+import { router } from 'expo-router';
+import React, { useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+
+import { apiClient } from '@/api/client';
+import { DEMO_SYNC_MANIFEST } from '@/api/demoData';
+import type {
+  BookCastResponse,
+  BookResponse,
+  CharacterCastItemResponse,
+  ScriptLineResponse,
+  VoiceResponse,
+} from '@/api/generated';
+import { useAudioPlayer } from '@/audio/AudioPlayerContext';
+import { VoicePickerSheet } from '@/components/VoicePickerSheet';
+import { useTheme } from '@/theme/ThemeProvider';
+import { getCharacterAccent } from '@/theme/tokens';
+
+export interface CastAndScriptSheetProps {
+  visible: boolean;
+  book: BookResponse | null;
+  onClose: () => void;
+  onRenderStarted: (book: BookResponse) => void;
+}
+
+export function CastAndScriptSheet({
+  visible,
+  book,
+  onClose,
+  onRenderStarted,
+}: CastAndScriptSheetProps) {
+  const { colors } = useTheme();
+  const { loadChapter } = useAudioPlayer();
+
+  const [tab, setTab] = useState<'cast' | 'script'>('cast');
+  const [cast, setCast] = useState<BookCastResponse | null>(null);
+  const [voices, setVoices] = useState<VoiceResponse[]>([]);
+  const [scriptLines, setScriptLines] = useState<ScriptLineResponse[]>([]);
+  const [minorExpanded, setMinorExpanded] = useState<boolean>(false);
+  const [pickingChar, setPickingChar] = useState<CharacterCastItemResponse | null>(null);
+  const [rendering, setRendering] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!visible || !book) return;
+    setTab('cast');
+    void Promise.all([apiClient.getBookCast(book.id), apiClient.listVoices()]).then(
+      ([castData, voiceList]) => {
+        setCast(castData);
+        setVoices(voiceList);
+      },
+    );
+    const ch0 = book.chapters?.[0];
+    if (ch0) {
+      void apiClient
+        .getChapterScript(book.id, ch0.id)
+        .then((res) => setScriptLines(res.lines ?? []))
+        .catch(() => {
+          setScriptLines(
+            DEMO_SYNC_MANIFEST.lines.map((ln) => ({
+              id: ln.line_id,
+              chapter_id: ch0.id,
+              line_index: ln.line_index,
+              display_text: ln.display_text,
+              spoken_text: ln.display_text,
+              lang_hint: 'mixed',
+              character_id: ln.character_id,
+              speaker_name: ln.speaker_name,
+              is_narrator: ln.is_narrator,
+              emotion_slot: (ln.emotion_slot as ScriptLineResponse['emotion_slot']) ?? 'neutral',
+              speed_factor: 1.0,
+              pause_after_ms: 450,
+              pronunciation_override: null,
+              clip_hash: null,
+              start_ms: ln.start_ms,
+              end_ms: ln.end_ms,
+            })),
+          );
+        });
+    }
+  }, [visible, book]);
+
+  if (!book) {
+    return null;
+  }
+
+  const allCharacters = cast?.characters ?? [];
+  const mainCharacters = allCharacters.filter((c, idx) => c.line_count > 2 || idx < 3);
+  const minorCharacters = allCharacters.filter((c, idx) => c.line_count <= 2 && idx >= 3);
+
+  const handleAssignVoice = async (char: CharacterCastItemResponse, voice: VoiceResponse) => {
+    setPickingChar(null);
+    try {
+      const updated = await apiClient.updateCharacterVoice(book.id, char.id, {
+        assigned_voice_id: voice.id,
+      });
+      setCast((prev) => {
+        if (!prev) return prev;
+        if (updated.is_narrator) {
+          return { ...prev, narrator: updated };
+        }
+        return {
+          ...prev,
+          characters: (prev.characters ?? []).map((c) => (c.id === updated.id ? updated : c)),
+        };
+      });
+    } catch {
+      const localUpdated: CharacterCastItemResponse = {
+        ...char,
+        assigned_voice_id: voice.id,
+        assigned_voice_name: voice.name,
+        match_reason: `Manually assigned to ${voice.name}.`,
+      };
+      setCast((prev) => {
+        if (!prev) return prev;
+        if (localUpdated.is_narrator) {
+          return { ...prev, narrator: localUpdated };
+        }
+        return {
+          ...prev,
+          characters: (prev.characters ?? []).map((c) =>
+            c.id === localUpdated.id ? localUpdated : c,
+          ),
+        };
+      });
+    }
+  };
+
+  const handleGenerate = async () => {
+    setRendering(true);
+    try {
+      const rendered = await apiClient.renderBook(book.id);
+      onRenderStarted(rendered);
+      await loadChapter(rendered, 0);
+      onClose();
+      router.push('/player');
+    } catch {
+      const fallbackReady: BookResponse = {
+        ...book,
+        status: 'rendering',
+        progress_json: { stage: 'rendering', chapters_done: 0, chapters_total: Math.max(1, book.chapters?.length ?? 1) },
+      };
+      onRenderStarted(fallbackReady);
+      onClose();
+    } finally {
+      setRendering(false);
+    }
+  };
+
+  const renderCharCard = (char: CharacterCastItemResponse, pinned?: boolean) => {
+    const accent = getCharacterAccent(colors, char.accent_color_idx ?? 0);
+    return (
+      <View
+        key={char.id}
+        style={[
+          styles.charCard,
+          {
+            backgroundColor: colors.canvas,
+            borderColor: pinned ? colors.brandAccent : colors.border,
+          },
+        ]}
+      >
+        <View style={styles.charTop}>
+          <View style={[styles.accentBar, { backgroundColor: pinned ? colors.brandAccent : accent }]} />
+          <View style={{ flex: 1 }}>
+            <View style={styles.nameRow}>
+              <Text style={[styles.charName, { color: colors.primaryInk }]}>
+                {char.canonical_name}
+              </Text>
+              {pinned && (
+                <Text style={[styles.pinBadge, { color: colors.brandAccent }]}>NARRATOR</Text>
+              )}
+              <Text style={[styles.lineCount, { color: colors.mutedInk }]}>
+                {char.line_count} lines
+              </Text>
+            </View>
+            {(char.aliases ?? []).length > 0 && (
+              <Text style={[styles.aliases, { color: colors.mutedInk }]}>
+                aka {char.aliases?.map((a) => `"${a}"`).join(', ')}
+              </Text>
+            )}
+            {char.bio_text ? (
+              <Text style={[styles.bio, { color: colors.primaryInk }]}>{char.bio_text}</Text>
+            ) : null}
+          </View>
+        </View>
+
+        <View style={[styles.voiceStrip, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.assignedName, { color: colors.primaryInk }]}>
+              {char.assigned_voice_name ?? 'Unassigned Voice'}
+            </Text>
+            {char.match_reason ? (
+              <Text style={[styles.matchReason, { color: colors.mutedInk }]} numberOfLines={2}>
+                {char.match_reason}
+              </Text>
+            ) : null}
+          </View>
+          <Pressable
+            onPress={() => setPickingChar(char)}
+            style={[styles.changeBtn, { backgroundColor: colors.chipBg }]}
+          >
+            <Text style={[styles.changeText, { color: colors.primaryInk }]}>Change</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <Pressable style={[styles.backdrop, { backgroundColor: colors.overlayBg }]} onPress={onClose}>
+        <Pressable
+          style={[styles.sheet, { backgroundColor: colors.surface, borderColor: colors.border }]}
+          onPress={(e) => e.stopPropagation()}
+        >
+          <View style={styles.handle} />
+          <View style={styles.header}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.eyebrow, { color: colors.brandAccent }]}>CAST & SCRIPT REVIEW</Text>
+              <Text style={[styles.title, { color: colors.primaryInk }]} numberOfLines={1}>
+                {book.title}
+              </Text>
+            </View>
+            <Pressable onPress={onClose} hitSlop={8}>
+              <Ionicons name="close" size={22} color={colors.mutedInk} />
+            </Pressable>
+          </View>
+
+          <View style={[styles.segmentRow, { backgroundColor: colors.chipBg }]}>
+            {(['cast', 'script'] as const).map((t) => (
+              <Pressable
+                key={t}
+                onPress={() => setTab(t)}
+                style={[styles.segPill, tab === t && { backgroundColor: colors.surface }]}
+              >
+                <Text
+                  style={[
+                    styles.segLabel,
+                    { color: tab === t ? colors.primaryInk : colors.mutedInk },
+                  ]}
+                >
+                  {t === 'cast' ? 'Cast' : 'Script Preview'}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 20 }} showsVerticalScrollIndicator={false}>
+            {tab === 'cast' ? (
+              <>
+                {cast?.narrator && renderCharCard(cast.narrator, true)}
+                {mainCharacters.map((c) => renderCharCard(c))}
+
+                {minorCharacters.length > 0 && (
+                  <View style={[styles.accordion, { borderColor: colors.border }]}>
+                    <Pressable
+                      onPress={() => setMinorExpanded((prev) => !prev)}
+                      style={styles.accordionHeader}
+                    >
+                      <Text style={[styles.accordionTitle, { color: colors.primaryInk }]}>
+                        Minor Characters ({minorCharacters.length})
+                      </Text>
+                      <Ionicons
+                        name={minorExpanded ? 'chevron-up' : 'chevron-down'}
+                        size={18}
+                        color={colors.mutedInk}
+                      />
+                    </Pressable>
+                    {minorExpanded && minorCharacters.map((c) => renderCharCard(c))}
+                  </View>
+                )}
+              </>
+            ) : (
+              scriptLines.map((ln) => (
+                <View
+                  key={ln.id}
+                  style={[styles.scriptRow, { borderBottomColor: colors.border }]}
+                >
+                  <View style={styles.scriptMeta}>
+                    <Text style={[styles.scriptSpeaker, { color: colors.brandAccent }]}>
+                      #{ln.line_index} · {ln.speaker_name}
+                    </Text>
+                    <Text style={[styles.scriptDetail, { color: colors.mutedInk }]}>
+                      {ln.emotion_slot} · {ln.speed_factor}× · {ln.pause_after_ms}ms
+                    </Text>
+                  </View>
+                  <Text style={[styles.scriptText, { color: colors.primaryInk }]}>
+                    {ln.display_text}
+                  </Text>
+                  {ln.spoken_text !== ln.display_text && (
+                    <Text style={[styles.overrideText, { color: colors.mutedInk }]}>
+                      Spoken: {ln.spoken_text}
+                    </Text>
+                  )}
+                </View>
+              ))
+            )}
+          </ScrollView>
+
+          <View style={[styles.footer, { borderTopColor: colors.border }]}>
+            <Pressable
+              onPress={() => void handleGenerate()}
+              disabled={rendering}
+              style={[styles.cta, { backgroundColor: colors.brandAccent }]}
+            >
+              {rendering ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.ctaText}>Generate Audiobook (Ch. 1 Priority)</Text>
+              )}
+            </Pressable>
+          </View>
+
+          <VoicePickerSheet
+            visible={pickingChar !== null}
+            characterName={pickingChar?.canonical_name ?? ''}
+            currentVoiceId={pickingChar?.assigned_voice_id ?? null}
+            voices={voices}
+            onSelectVoice={(voice) => {
+              if (pickingChar) void handleAssignVoice(pickingChar, voice);
+            }}
+            onClose={() => setPickingChar(null)}
+          />
+        </Pressable>
+      </Pressable>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  backdrop: { flex: 1, justifyContent: 'flex-end' },
+  sheet: {
+    height: '88%',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderWidth: 1,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+  },
+  handle: {
+    width: 40,
+    height: 4,
+    borderRadius: 999,
+    backgroundColor: 'rgba(128,128,128,0.35)',
+    alignSelf: 'center',
+    marginBottom: 12,
+  },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+    gap: 10,
+  },
+  eyebrow: { fontSize: 10, fontWeight: '700', letterSpacing: 1 },
+  title: { fontSize: 20, fontWeight: '700' },
+  segmentRow: {
+    flexDirection: 'row',
+    borderRadius: 12,
+    padding: 3,
+    marginBottom: 14,
+  },
+  segPill: { flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: 10 },
+  segLabel: { fontSize: 13, fontWeight: '600' },
+  charCard: {
+    borderWidth: 1,
+    borderRadius: 16,
+    padding: 13,
+    marginBottom: 10,
+    gap: 10,
+  },
+  charTop: { flexDirection: 'row', gap: 10 },
+  accentBar: { width: 3, borderRadius: 2 },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  charName: { fontSize: 16, fontWeight: '700' },
+  pinBadge: { fontSize: 10, fontWeight: '700', letterSpacing: 0.7 },
+  lineCount: { fontSize: 11, fontWeight: '600', marginLeft: 'auto' },
+  aliases: { fontSize: 11, fontStyle: 'italic', marginTop: 2 },
+  bio: { fontSize: 13, lineHeight: 19, marginTop: 4 },
+  voiceStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 10,
+  },
+  assignedName: { fontSize: 13, fontWeight: '700' },
+  matchReason: { fontSize: 11, marginTop: 2 },
+  changeBtn: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999 },
+  changeText: { fontSize: 12, fontWeight: '700' },
+  accordion: { borderWidth: 1, borderRadius: 14, padding: 12, marginTop: 4 },
+  accordionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  accordionTitle: { fontSize: 14, fontWeight: '700' },
+  scriptRow: {
+    paddingVertical: 11,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  scriptMeta: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 },
+  scriptSpeaker: { fontSize: 11, fontWeight: '700', textTransform: 'uppercase' },
+  scriptDetail: { fontSize: 11 },
+  scriptText: { fontSize: 14, lineHeight: 20 },
+  overrideText: { fontSize: 12, fontStyle: 'italic', marginTop: 3 },
+  footer: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 12,
+    paddingBottom: 28,
+  },
+  cta: { borderRadius: 14, paddingVertical: 14, alignItems: 'center' },
+  ctaText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
+});

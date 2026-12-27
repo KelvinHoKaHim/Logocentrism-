@@ -1,0 +1,649 @@
+"""Async pipeline jobs shared by FastAPI eager execution and ARQ Redis workers (T3.3)."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any, Literal
+
+from fastapi import Depends
+from sqlalchemy import delete, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.config import Settings, get_settings
+from app.db.models import (
+    Book,
+    Chapter,
+    Character,
+    Job,
+    PronunciationRule,
+    ScriptLine,
+    Voice,
+    VoiceEmotionClip,
+)
+from app.services.audio_master import ChapterSyncManifest, export_m4b, re_stitch_chapter
+from app.services.director.casting import auto_cast_book, extract_co_occurring_pairs
+from app.services.director.fiction import direct_fiction_book
+from app.services.director.nonfiction import direct_nonfiction_chapter
+from app.services.parsers.epub_parser import parse_epub
+from app.services.parsers.pdf_parser import parse_pdf
+from app.services.qwen_client import QwenClient
+from app.services.splitter import PreSplitLine, PronunciationRuleItem, split_chapter_into_lines
+from app.services.storage import (
+    StorageBackend,
+    get_storage_backend,
+    upload_cover_key,
+    voice_gpt_weights_key,
+    voice_sovits_weights_key,
+)
+from app.services.tts import (
+    EmotionClipConfig,
+    MockTTSProvider,
+    RunPodGPTSoVITSProvider,
+    TTSProvider,
+    VoiceConfig,
+)
+from app.services.voice_tagger import categorize_voice_sample
+
+
+def get_storage_dep() -> StorageBackend:
+    """Dependency returning configured StorageBackend."""
+    return get_storage_backend()
+
+
+def get_tts_provider_dep(
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> TTSProvider:
+    """Dependency returning configured TTSProvider (mock by default)."""
+    if settings.tts_provider == "mock":
+        return MockTTSProvider()
+    return RunPodGPTSoVITSProvider(
+        api_key=settings.runpod_api_key,
+        endpoint_id=settings.runpod_tts_endpoint_id,
+        storage=get_storage_backend(settings),
+        model_version=settings.tts_model_version,
+        webhook_base_url=settings.public_webhook_base_url,
+    )
+
+
+def get_qwen_client_dep(settings: Settings | None = None) -> QwenClient | None:
+    """Return QwenClient when LLM_MODE=qwen, else None for local mock mode."""
+    cfg = settings or get_settings()
+    if cfg.llm_mode == "qwen":
+        return QwenClient(settings=cfg)
+    return None
+
+
+def build_voice_config(voice: Voice, settings: Settings) -> VoiceConfig:
+    return VoiceConfig(
+        voice_id=voice.id,
+        name=voice.name,
+        model_type=voice.model_type,
+        gpt_ckpt_r2_key=voice.gpt_ckpt_r2_key,
+        sovits_pth_r2_key=voice.sovits_pth_r2_key,
+        model_version=settings.tts_model_version,
+    )
+
+
+def pick_emotion_clip(voice: Voice | None, emotion_slot: str) -> EmotionClipConfig | None:
+    if voice is None or not voice.emotion_clips:
+        return None
+    by_slot = {clip.slot: clip for clip in voice.emotion_clips}
+    chosen = by_slot.get(emotion_slot) or by_slot.get("neutral") or voice.emotion_clips[0]
+    return EmotionClipConfig(
+        slot=chosen.slot,
+        r2_wav_key=chosen.r2_wav_key,
+        ref_text=chosen.ref_text,
+        ref_lang=chosen.ref_lang,
+    )
+
+
+async def run_voice_tag_job(
+    session: AsyncSession,
+    *,
+    voice_id: uuid.UUID,
+    raw_r2_key: str,
+    lang_hint: Literal["en", "zh", "yue"],
+    ref_text: str,
+    storage: StorageBackend,
+    qwen_client: QwenClient | None,
+    settings: Settings,
+    job_id: uuid.UUID | None = None,
+) -> Voice:
+    voice = await session.get(Voice, voice_id)
+    if voice is None:
+        raise ValueError(f"Voice not found: {voice_id}")
+    job = await session.get(Job, job_id) if job_id else None
+    if job is not None:
+        job.status = "running"
+
+    try:
+        audio_bytes = storage.get_bytes(raw_r2_key)
+        profile = await categorize_voice_sample(
+            audio_bytes,
+            lang_hint=lang_hint,
+            qwen_client=qwen_client,
+            llm_mode=settings.llm_mode,
+        )
+        voice.profile_json = profile.model_dump()
+
+        # Ensure a neutral reference clip exists from the uploaded recording
+        existing_clip = (
+            await session.execute(
+                select(VoiceEmotionClip).where(
+                    VoiceEmotionClip.voice_id == voice.id,
+                    VoiceEmotionClip.slot == "neutral",
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_clip is None:
+            session.add(
+                VoiceEmotionClip(
+                    voice_id=voice.id,
+                    slot="neutral",
+                    r2_wav_key=raw_r2_key,
+                    ref_text=ref_text or "Neutral reference recording.",
+                    ref_lang=lang_hint,
+                    duration_ms=5000,
+                )
+            )
+
+        if job is not None:
+            job.status = "succeeded"
+        await session.flush()
+        return voice
+    except Exception as exc:
+        if job is not None:
+            job.status = "failed"
+            job.error_message = str(exc)
+            await session.flush()
+        raise
+
+
+async def run_voice_train_job(
+    session: AsyncSession,
+    *,
+    voice_id: uuid.UUID,
+    settings: Settings,
+    job_id: uuid.UUID | None = None,
+) -> Voice:
+    voice = await session.get(Voice, voice_id)
+    if voice is None:
+        raise ValueError(f"Voice not found: {voice_id}")
+    job = await session.get(Job, job_id) if job_id else None
+
+    if settings.tts_provider == "mock":
+        voice.model_type = "finetuned_v2pro"
+        voice.training_status = "ready"
+        voice.gpt_ckpt_r2_key = voice_gpt_weights_key(voice.id)
+        voice.sovits_pth_r2_key = voice_sovits_weights_key(voice.id)
+        if job is not None:
+            job.status = "succeeded"
+    else:
+        voice.training_status = "queued"
+        if job is not None:
+            job.status = "queued"
+
+    await session.flush()
+    return voice
+
+
+async def run_book_direct_job(
+    session: AsyncSession,
+    *,
+    book_id: uuid.UUID,
+    storage: StorageBackend,
+    qwen_client: QwenClient | None,
+    settings: Settings,
+    job_id: uuid.UUID | None = None,
+) -> Book:
+    book = await session.get(Book, book_id)
+    if book is None:
+        raise ValueError(f"Book not found: {book_id}")
+    job = await session.get(Job, job_id) if job_id else None
+    if job is not None:
+        job.status = "running"
+
+    try:
+        book.status = "parsing"
+        book.progress_json = {"stage": "parsing", "chapters_done": 0, "chapters_total": 0}
+        await session.flush()
+
+        source_bytes = storage.get_bytes(book.source_r2_key)
+        footnote_mode: Literal["skip", "inline"] = (
+            "inline" if book.settings_json.get("footnote_mode") == "inline" else "skip"
+        )
+        if book.source_format == "epub":
+            parsed = parse_epub(source_bytes, footnote_mode=footnote_mode)
+        else:
+            parsed = parse_pdf(source_bytes, footnote_mode=footnote_mode)
+
+        if parsed.cover_bytes:
+            cover_key = upload_cover_key(book.user_id, book.id)
+            storage.put_bytes(
+                cover_key,
+                parsed.cover_bytes,
+                content_type=parsed.cover_mime_type or "image/jpeg",
+            )
+            book.cover_r2_key = cover_key
+        if parsed.author and not book.author:
+            book.author = parsed.author
+
+        # Clear any prior directing output cleanly if re-run
+        await session.execute(delete(Chapter).where(Chapter.book_id == book.id))
+        await session.execute(delete(Character).where(Character.book_id == book.id))
+        await session.flush()
+
+        db_rules = list(
+            (
+                await session.execute(
+                    select(PronunciationRule).where(PronunciationRule.book_id == book.id)
+                )
+            ).scalars()
+        )
+        rule_items = [
+            PronunciationRuleItem(
+                source_term=r.source_term,
+                replacement_text=r.replacement_text,
+                lang=r.lang,  # type: ignore[arg-type]
+            )
+            for r in db_rules
+        ]
+
+        primary_lang: Literal["en", "zh", "yue"] = book.primary_lang  # type: ignore[assignment]
+        cantonese_reg: Literal["literary_yue", "colloquial_dialogue_yue"] = (
+            "colloquial_dialogue_yue"
+            if book.cantonese_register == "colloquial_dialogue_yue"
+            else "literary_yue"
+        )
+
+        chapters_by_idx: dict[int, Chapter] = {}
+        presplit_by_idx: dict[int, list[PreSplitLine]] = {}
+        for parsed_ch in parsed.chapters:
+            ch = Chapter(
+                book_id=book.id,
+                chapter_index=parsed_ch.chapter_index,
+                title=parsed_ch.title,
+                heading_path=parsed_ch.heading_path,
+                status="pending",
+            )
+            session.add(ch)
+            await session.flush()
+            chapters_by_idx[parsed_ch.chapter_index] = ch
+            presplit_by_idx[parsed_ch.chapter_index] = split_chapter_into_lines(
+                parsed_ch.paragraphs or parsed_ch.text,
+                primary_lang=primary_lang,
+                pronunciation_rules=rule_items,
+            )
+
+        total_chapters = len(chapters_by_idx)
+        book.status = "directing"
+        book.progress_json = {
+            "stage": "directing",
+            "chapters_done": 0,
+            "chapters_total": total_chapters,
+        }
+        await session.flush()
+
+        char_rows_by_name: dict[str, Character] = {}
+        co_seq_list: list[list[uuid.UUID]] = []
+
+        if book.mode == "nonfiction":
+            narrator = Character(
+                book_id=book.id,
+                canonical_name="Narrator",
+                aliases=[],
+                line_count=0,
+                is_narrator=True,
+                bio_text="Primary non-fiction narrator.",
+                vocal_traits_json={"delivery_style": "editorial_narrator"},
+            )
+            session.add(narrator)
+            await session.flush()
+            char_rows_by_name["Narrator"] = narrator
+
+            total_lines = 0
+            for idx, ch in sorted(chapters_by_idx.items()):
+                lines = presplit_by_idx[idx]
+                directed = await direct_nonfiction_chapter(
+                    lines,
+                    heading_breadcrumb=ch.heading_path or ch.title,
+                    footnote_mode=footnote_mode,
+                    qwen_client=qwen_client,
+                    llm_mode=settings.llm_mode,
+                )
+                line_by_idx = {ln.line_index: ln for ln in lines}
+                kept_index = 0
+                for d in directed:
+                    if footnote_mode == "skip" and d.skip_footnote:
+                        continue
+                    src = line_by_idx[d.line_index]
+                    session.add(
+                        ScriptLine(
+                            chapter_id=ch.id,
+                            line_index=kept_index,
+                            display_text=src.display_text,
+                            spoken_text=src.spoken_text,
+                            lang_hint=src.lang_hint,
+                            character_id=narrator.id,
+                            emotion_slot=d.emotion_slot,
+                            speed_factor=d.speed_factor,
+                            pause_after_ms=d.pause_after_ms,
+                        )
+                    )
+                    kept_index += 1
+                    total_lines += 1
+                ch.status = "directed"
+                book.progress_json = {
+                    "stage": "directing",
+                    "chapters_done": idx + 1,
+                    "chapters_total": total_chapters,
+                }
+            narrator.line_count = total_lines
+        else:
+            chapter_inputs = [
+                (idx, chapters_by_idx[idx].title, presplit_by_idx[idx])
+                for idx in sorted(chapters_by_idx)
+            ]
+            fic_result = await direct_fiction_book(
+                chapter_inputs,
+                primary_lang=primary_lang,
+                cantonese_register=cantonese_reg,
+                qwen_client=qwen_client,
+                llm_mode=settings.llm_mode,
+            )
+
+            for spec in fic_result.characters:
+                char_row = Character(
+                    book_id=book.id,
+                    canonical_name=spec.canonical_name,
+                    aliases=spec.aliases,
+                    line_count=spec.line_count,
+                    is_narrator=spec.is_narrator,
+                    bio_text=spec.bio_text,
+                    vocal_traits_json=spec.vocal_traits_json,
+                )
+                session.add(char_row)
+                await session.flush()
+                char_rows_by_name[spec.canonical_name] = char_row
+
+            for idx, ch in sorted(chapters_by_idx.items()):
+                ch.rolling_summary = fic_result.chapter_summaries.get(idx)
+                line_by_idx = {ln.line_index: ln for ln in presplit_by_idx[idx]}
+                ch_char_seq: list[uuid.UUID] = []
+                for d in fic_result.chapter_lines.get(idx, []):
+                    src = line_by_idx[d.line_index]
+                    char_row = char_rows_by_name.get(d.speaker) or char_rows_by_name["Narrator"]
+                    ch_char_seq.append(char_row.id)
+                    session.add(
+                        ScriptLine(
+                            chapter_id=ch.id,
+                            line_index=d.line_index,
+                            display_text=src.display_text,
+                            spoken_text=d.spoken_text_override or src.spoken_text,
+                            lang_hint=src.lang_hint,
+                            character_id=char_row.id,
+                            emotion_slot=d.emotion_slot,
+                            speed_factor=d.speed_factor,
+                            pause_after_ms=d.pause_after_ms,
+                        )
+                    )
+                co_seq_list.append(ch_char_seq)
+                ch.status = "directed"
+
+        await session.flush()
+
+        # Auto-cast against ready starter + user voices
+        voice_stmt = (
+            select(Voice)
+            .where(
+                Voice.training_status == "ready",
+                or_(Voice.is_starter.is_(True), Voice.user_id == book.user_id),
+            )
+            .options(selectinload(Voice.emotion_clips))
+        )
+        available_voices = list((await session.execute(voice_stmt)).scalars())
+        if available_voices and char_rows_by_name:
+            pairs = extract_co_occurring_pairs(co_seq_list) if co_seq_list else set()
+            assignments = auto_cast_book(
+                list(char_rows_by_name.values()),
+                available_voices,
+                primary_lang=primary_lang,
+                co_occurring_pairs=pairs,
+            )
+            char_by_id = {c.id: c for c in char_rows_by_name.values()}
+            for a in assignments:
+                char_obj = char_by_id[a.character_id]
+                char_obj.assigned_voice_id = a.assigned_voice_id
+                char_obj.match_reason = a.match_reason
+
+        book.status = "awaiting_cast_review"
+        book.progress_json = {
+            "stage": "awaiting_cast_review",
+            "chapters_done": total_chapters,
+            "chapters_total": total_chapters,
+        }
+        if job is not None:
+            job.status = "succeeded"
+        await session.flush()
+        return book
+    except Exception as exc:
+        book.status = "failed"
+        book.progress_json = {"stage": "failed", "error": str(exc)}
+        if job is not None:
+            job.status = "failed"
+            job.error_message = str(exc)
+        await session.flush()
+        raise
+
+
+async def run_chapter_render_job(
+    session: AsyncSession,
+    *,
+    chapter_id: uuid.UUID,
+    storage: StorageBackend,
+    tts_provider: TTSProvider,
+    settings: Settings,
+) -> ChapterSyncManifest:
+    chapter = await session.get(Chapter, chapter_id)
+    if chapter is None:
+        raise ValueError(f"Chapter not found: {chapter_id}")
+    chapter.status = "rendering"
+    await session.flush()
+
+    stmt = (
+        select(ScriptLine)
+        .where(ScriptLine.chapter_id == chapter_id)
+        .options(
+            selectinload(ScriptLine.character)
+            .selectinload(Character.assigned_voice)
+            .selectinload(Voice.emotion_clips)
+        )
+        .order_by(ScriptLine.line_index.asc())
+    )
+    script_lines = list((await session.execute(stmt)).scalars())
+
+    fallback_voice = (
+        await session.execute(
+            select(Voice)
+            .where(Voice.training_status == "ready")
+            .options(selectinload(Voice.emotion_clips))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if fallback_voice is None:
+        raise ValueError("No ready voices available to synthesize audio.")
+
+    for sl in script_lines:
+        voice = (
+            sl.character.assigned_voice
+            if sl.character is not None and sl.character.assigned_voice is not None
+            else fallback_voice
+        )
+        voice_cfg = build_voice_config(voice, settings)
+        emotion_cfg = pick_emotion_clip(voice, sl.emotion_slot)
+        text_to_speak = (sl.pronunciation_override or sl.spoken_text).strip()
+        lang_for_tts = sl.lang_hint if sl.lang_hint in {"en", "zh", "yue"} else "yue"
+
+        result = await tts_provider.synthesize_cached(
+            text=text_to_speak,
+            lang=lang_for_tts,
+            voice_config=voice_cfg,
+            emotion_clip=emotion_cfg,
+            speed_factor=sl.speed_factor,
+            storage=storage,
+        )
+        sl.clip_hash = result.clip_hash
+        sl.clip_r2_key = result.r2_key
+
+    await session.flush()
+    return await re_stitch_chapter(session, chapter_id, storage)
+
+
+async def run_book_render_job(
+    session: AsyncSession,
+    *,
+    book_id: uuid.UUID,
+    storage: StorageBackend,
+    tts_provider: TTSProvider,
+    settings: Settings,
+    job_id: uuid.UUID | None = None,
+) -> Book:
+    book = await session.get(Book, book_id)
+    if book is None:
+        raise ValueError(f"Book not found: {book_id}")
+    job = await session.get(Job, job_id) if job_id else None
+    if job is not None:
+        job.status = "running"
+
+    try:
+        book.status = "rendering"
+        chapters = list(
+            (
+                await session.execute(
+                    select(Chapter)
+                    .where(Chapter.book_id == book_id)
+                    .order_by(Chapter.chapter_index.asc())  # Chapter 1 priority
+                )
+            ).scalars()
+        )
+        total = len(chapters)
+        book.progress_json = {"stage": "rendering", "chapters_done": 0, "chapters_total": total}
+        await session.flush()
+
+        for idx, ch in enumerate(chapters):
+            await run_chapter_render_job(
+                session,
+                chapter_id=ch.id,
+                storage=storage,
+                tts_provider=tts_provider,
+                settings=settings,
+            )
+            book.progress_json = {
+                "stage": "rendering",
+                "chapters_done": idx + 1,
+                "chapters_total": total,
+            }
+            await session.flush()
+
+        book.status = "ready"
+        book.progress_json = {"stage": "ready", "chapters_done": total, "chapters_total": total}
+        if job is not None:
+            job.status = "succeeded"
+        await session.flush()
+        return book
+    except Exception as exc:
+        book.status = "failed"
+        book.progress_json = {"stage": "failed", "error": str(exc)}
+        if job is not None:
+            job.status = "failed"
+            job.error_message = str(exc)
+        await session.flush()
+        raise
+
+
+async def run_line_regen_job(
+    session: AsyncSession,
+    *,
+    line_id: uuid.UUID,
+    storage: StorageBackend,
+    tts_provider: TTSProvider,
+    settings: Settings,
+) -> tuple[ScriptLine, ChapterSyncManifest]:
+    sl = (
+        await session.execute(
+            select(ScriptLine)
+            .where(ScriptLine.id == line_id)
+            .options(
+                selectinload(ScriptLine.character)
+                .selectinload(Character.assigned_voice)
+                .selectinload(Voice.emotion_clips)
+            )
+        )
+    ).scalar_one_or_none()
+    if sl is None:
+        raise ValueError(f"ScriptLine not found: {line_id}")
+
+    voice = (
+        sl.character.assigned_voice
+        if sl.character is not None and sl.character.assigned_voice is not None
+        else None
+    )
+    if voice is None:
+        voice = (
+            await session.execute(
+                select(Voice)
+                .where(Voice.training_status == "ready")
+                .options(selectinload(Voice.emotion_clips))
+                .limit(1)
+            )
+        ).scalar_one()
+
+    voice_cfg = build_voice_config(voice, settings)
+    emotion_cfg = pick_emotion_clip(voice, sl.emotion_slot)
+    text_to_speak = (sl.pronunciation_override or sl.spoken_text).strip()
+    lang_for_tts = sl.lang_hint if sl.lang_hint in {"en", "zh", "yue"} else "yue"
+
+    result = await tts_provider.synthesize_cached(
+        text=text_to_speak,
+        lang=lang_for_tts,
+        voice_config=voice_cfg,
+        emotion_clip=emotion_cfg,
+        speed_factor=sl.speed_factor,
+        storage=storage,
+    )
+    sl.clip_hash = result.clip_hash
+    sl.clip_r2_key = result.r2_key
+    await session.flush()
+
+    manifest = await re_stitch_chapter(session, sl.chapter_id, storage)
+    await session.refresh(sl)
+    return sl, manifest
+
+
+async def run_m4b_export_job(
+    session: AsyncSession,
+    *,
+    book_id: uuid.UUID,
+    storage: StorageBackend,
+    job_id: uuid.UUID | None = None,
+) -> str:
+    job = await session.get(Job, job_id) if job_id else None
+    if job is not None:
+        job.status = "running"
+    try:
+        key = await export_m4b(session, book_id, storage)
+        if job is not None:
+            job.status = "succeeded"
+        await session.flush()
+        return key
+    except Exception as exc:
+        if job is not None:
+            job.status = "failed"
+            job.error_message = str(exc)
+            await session.flush()
+        raise
+
+
+def _stub_ctx(ctx: dict[str, Any]) -> Settings:
+    return ctx.get("settings") or get_settings()

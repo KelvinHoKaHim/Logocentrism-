@@ -1,0 +1,79 @@
+"""Async SQLAlchemy engine/session helpers and raw PostgreSQL migration runner."""
+
+from collections.abc import AsyncIterator
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import asyncpg
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+from app.config import get_settings
+
+DEFAULT_MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
+
+
+def _enable_sqlite_foreign_keys(dbapi_connection: Any, _connection_record: Any) -> None:
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
+def create_db_engine(database_url: str | None = None) -> AsyncEngine:
+    """Create an AsyncEngine with SQLite foreign-key enforcement when applicable."""
+    url = database_url or get_settings().database_url
+    engine = create_async_engine(url, pool_pre_ping=True)
+    if url.startswith("sqlite"):
+        event.listen(engine.sync_engine, "connect", _enable_sqlite_foreign_keys)
+    return engine
+
+
+@lru_cache
+def get_engine() -> AsyncEngine:
+    """Return cached AsyncEngine configured from application settings."""
+    return create_db_engine()
+
+
+def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    """Return an async session factory bound to the shared engine."""
+    return async_sessionmaker(get_engine(), expire_on_commit=False)
+
+
+async def get_db_session() -> AsyncIterator[AsyncSession]:
+    """FastAPI dependency yielding an AsyncSession."""
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        yield session
+
+
+def _normalize_asyncpg_dsn(database_url: str) -> str:
+    if database_url.startswith("postgresql+asyncpg://"):
+        return "postgresql://" + database_url.removeprefix("postgresql+asyncpg://")
+    return database_url
+
+
+async def run_postgres_migrations(
+    database_url: str,
+    migrations_dir: Path | None = None,
+) -> list[str]:
+    """Execute sorted raw SQL migration files via asyncpg simple query protocol."""
+    target_dir = migrations_dir or DEFAULT_MIGRATIONS_DIR
+    sql_files = sorted(target_dir.glob("*.sql"))
+    conn = await asyncpg.connect(_normalize_asyncpg_dsn(database_url))
+    applied: list[str] = []
+    try:
+        for sql_file in sql_files:
+            sql_text = sql_file.read_text(encoding="utf-8")
+            # Execute without bind parameters so asyncpg uses the simple query
+            # protocol, allowing multi-statement scripts and DO $$ blocks.
+            await conn.execute(sql_text)
+            applied.append(sql_file.name)
+    finally:
+        await conn.close()
+    return applied
