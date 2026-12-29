@@ -1,36 +1,38 @@
-# Fly.io production deployment config for Audiobook Studio API + ARQ worker (T7.3)
-# Default region: hkg (Hong Kong). Alternative nearby region: sin (Singapore).
+# fly.toml app configuration file generated for audiobook-studio on 2026-12-29T15:20:20Z
+#
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
+#
 
-app = "audiobook-studio"
-primary_region = "hkg"
+app = 'audiobook-studio'
+primary_region = 'sin'
 
 [build]
-  dockerfile = "services/api/Dockerfile"
+  dockerfile = 'services/api/Dockerfile'
 
 [env]
-  APP_ENV = "production"
-  API_HOST = "0.0.0.0"
-  API_PORT = "8000"
-  STORAGE_MODE = "r2"
-  JOB_EXECUTION_MODE = "inline"
-  MAX_BOOK_ESTIMATED_COST_USD = "3.00"
-  DAILY_USER_TOKEN_LIMIT = "2000000"
-  DAILY_USER_GPU_SECONDS_LIMIT = "3600"
+  API_HOST = '0.0.0.0'
+  API_PORT = '8000'
+  APP_ENV = 'production'
+  DAILY_USER_GPU_SECONDS_LIMIT = '3600'
+  DAILY_USER_TOKEN_LIMIT = '2000000'
+  JOB_EXECUTION_MODE = 'inline'
+  MAX_BOOK_ESTIMATED_COST_USD = '3.00'
+  STORAGE_MODE = 'r2'
 
 [http_service]
   internal_port = 8000
   force_https = true
-  auto_stop_machines = "stop"
+  auto_stop_machines = 'stop'
   auto_start_machines = true
   min_machines_running = 1
 
   [[http_service.checks]]
-    interval = "30s"
-    timeout = "5s"
-    grace_period = "15s"
-    method = "GET"
-    path = "/health"
+    interval = '30s'
+    timeout = '5s'
+    grace_period = '15s'
+    method = 'GET'
+    path = '/health'
 
 [[vm]]
-  size = "shared-cpu-2x"
-  memory = "2048mb"
+  size = 'shared-cpu-2x'
+  memory = '2048mb'
