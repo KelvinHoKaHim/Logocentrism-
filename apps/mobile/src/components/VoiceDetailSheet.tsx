@@ -1,9 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
-import { createAudioPlayer, type AudioPlayer } from 'expo-audio';
+import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -94,11 +96,18 @@ export function VoiceDetailSheet({
         speed_factor: 1.0,
       });
       playerRef.current?.remove();
+      await setAudioModeAsync({ playsInSilentMode: true }).catch(() => undefined);
       const player = createAudioPlayer(resp.audio_url);
       playerRef.current = player;
+      player.volume = 1;
       player.play();
-    } catch {
-      // Offline demo fallback
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (Platform.OS === 'web') {
+        window.alert(`Preview failed: ${msg}`);
+      } else {
+        Alert.alert('Preview failed', msg);
+      }
     } finally {
       setTimeout(() => setPreviewing(false), 1200);
     }
