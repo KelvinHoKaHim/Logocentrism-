@@ -44,6 +44,7 @@ async def _run_demo_seed(
     r2_endpoint: str,
     r2_access_key_id: str,
     r2_secret_access_key: str,
+    bootstrap_speech: bool = False,
 ) -> str:
     settings = Settings(
         database_url=database_url,
@@ -64,6 +65,18 @@ async def _run_demo_seed(
     try:
         async with AsyncSession(engine, expire_on_commit=False) as session:
             async with session.begin():
+                if bootstrap_speech:
+                    from app.services.starter_pack import (
+                        bootstrap_neural_starter_voices_and_demo,
+                    )
+
+                    result = await bootstrap_neural_starter_voices_and_demo(
+                        session,
+                        storage=storage,
+                        settings=settings,
+                        rerender_demo=True,
+                    )
+                    return str(result["demo_book_id"])
                 book = await seed_demo_book(
                     session,
                     storage=storage,
@@ -114,6 +127,11 @@ def main() -> int:
         "--skip-demo-seed",
         action="store_true",
         help="Skip seeding starter voice assets and the 60s demo chapter.",
+    )
+    parser.add_argument(
+        "--bootstrap-speech",
+        action="store_true",
+        help="Seed spoken EN/ZH/YUE neural starter WAVs and demo audio via edge-tts.",
     )
     args = parser.parse_args()
 
@@ -168,6 +186,7 @@ def main() -> int:
                 r2_endpoint=args.r2_endpoint,
                 r2_access_key_id=r2_access_key,
                 r2_secret_access_key=r2_secret_key,
+                bootstrap_speech=args.bootstrap_speech,
             )
         )
         demo_seeded = True

@@ -240,7 +240,7 @@ async def seed_starter_voice_assets(
     voices = list((await session.execute(stmt)).scalars())
 
     for voice in voices:
-        if voice.model_type == "finetuned_v2pro":
+        if voice.model_type == "finetuned_v2pro" and settings.tts_provider == "mock":
             if voice.gpt_ckpt_r2_key and not storage.object_exists(voice.gpt_ckpt_r2_key):
                 storage.put_bytes(
                     voice.gpt_ckpt_r2_key,

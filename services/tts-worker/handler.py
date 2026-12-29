@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -26,9 +27,37 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 MODEL_VERSION = os.environ.get("MODEL_VERSION", "gptsovits-v2pro-1.0")
-BASE_WEIGHTS_DIR = Path(os.environ.get("GPTSOVITS_BASE_DIR", "/opt/gptsovits/pretrained_models"))
+BASE_WEIGHTS_DIR = Path(
+    os.environ.get("GPTSOVITS_BASE_DIR", "/opt/gptsovits/GPT_SoVITS/pretrained_models")
+)
 DEFAULT_CACHE_DIR = Path(os.environ.get("R2_LOCAL_CACHE_DIR", "/tmp/r2_cache"))
 _NOT_FOUND_CODES = frozenset({"404", "NoSuchKey", "NotFound"})
+_MIN_REAL_WEIGHT_BYTES = 1024
+_SUPPORTED_GPTSOVITS_LANGS = frozenset(
+    {
+        "auto",
+        "auto_yue",
+        "en",
+        "zh",
+        "ja",
+        "yue",
+        "ko",
+        "all_zh",
+        "all_ja",
+        "all_yue",
+        "all_ko",
+    }
+)
+
+
+def normalize_gptsovits_lang(lang: str) -> str:
+    """Normalize app language hints (including 'mixed') to GPT-SoVITS v2Pro codes."""
+    normalized = (lang or "").strip().lower()
+    if normalized == "mixed":
+        return "auto_yue"
+    if normalized in _SUPPORTED_GPTSOVITS_LANGS:
+        return normalized
+    return "auto_yue"
 
 
 @dataclass
@@ -65,27 +94,60 @@ class InferenceEngine(Protocol):
         """Synthesize one pre-chunked line into WAV bytes without internal splitting."""
 
 
+def _resolve_weight_target(custom_path: Path | None, base_path: Path) -> Path | None:
+    """Pick custom checkpoint when valid, otherwise fall back/reset to base v2Pro weights."""
+    if custom_path is not None:
+        if (
+            custom_path.is_file()
+            and custom_path.stat().st_size < _MIN_REAL_WEIGHT_BYTES
+            and base_path.is_file()
+        ):
+            return base_path
+        return custom_path
+    return base_path
+
+
 class GPTSoVITSAdapter:
     """Production adapter calling local GPT-SoVITS v2Pro API/runtime inside CUDA container."""
 
     def __init__(self, endpoint_url: str = "http://127.0.0.1:9880") -> None:
         self.endpoint_url = endpoint_url.rstrip("/")
+        self.base_dir: Path = BASE_WEIGHTS_DIR
+        self.base_gpt_ckpt: Path = self.base_dir / "s1v3.ckpt"
+        self.base_sovits_pth: Path = self.base_dir / "v2Pro" / "s2Gv2Pro.pth"
 
     def load_base_weights(self, base_dir: Path) -> None:
-        # Base weights are loaded by the co-located GPT-SoVITS inference engine on startup.
-        del base_dir
+        # Base weights are loaded by the co-located GPT-SoVITS api_v2.py on startup.
+        self.base_dir = base_dir
+        self.base_gpt_ckpt = base_dir / "s1v3.ckpt"
+        self.base_sovits_pth = base_dir / "v2Pro" / "s2Gv2Pro.pth"
+        if os.environ.get("GPTSOVITS_WAIT_FOR_SERVER") == "1":
+            deadline = time.monotonic() + 60.0
+            while time.monotonic() < deadline:
+                try:
+                    resp = httpx.get(f"{self.endpoint_url}/docs", timeout=5.0)
+                    if resp.status_code < 500:
+                        return
+                except httpx.HTTPError:
+                    pass
+                time.sleep(0.5)
+            raise RuntimeError(
+                f"GPT-SoVITS api_v2.py did not respond at {self.endpoint_url}/docs within 60s."
+            )
 
     def set_voice_weights(self, gpt_ckpt_path: Path | None, sovits_pth_path: Path | None) -> None:
-        if gpt_ckpt_path is not None:
+        gpt_target = _resolve_weight_target(gpt_ckpt_path, self.base_gpt_ckpt)
+        if gpt_target is not None:
             httpx.get(
                 f"{self.endpoint_url}/set_gpt_weights",
-                params={"weights_path": str(gpt_ckpt_path)},
+                params={"weights_path": str(gpt_target)},
                 timeout=30.0,
             ).raise_for_status()
-        if sovits_pth_path is not None:
+        sovits_target = _resolve_weight_target(sovits_pth_path, self.base_sovits_pth)
+        if sovits_target is not None:
             httpx.get(
                 f"{self.endpoint_url}/set_sovits_weights",
-                params={"weights_path": str(sovits_pth_path)},
+                params={"weights_path": str(sovits_target)},
                 timeout=30.0,
             ).raise_for_status()
 
@@ -106,10 +168,10 @@ class GPTSoVITSAdapter:
             f"{self.endpoint_url}/tts",
             json={
                 "text": text,
-                "text_lang": lang,
+                "text_lang": normalize_gptsovits_lang(lang),
                 "ref_audio_path": str(ref_wav_path),
                 "prompt_text": ref_text,
-                "prompt_lang": ref_lang,
+                "prompt_lang": normalize_gptsovits_lang(ref_lang),
                 "speed_factor": speed_factor,
                 "text_split_method": "cut0",
                 "media_type": "wav",
@@ -148,6 +210,16 @@ class R2AssetCache:
         local_path.write_bytes(data)
         self.downloads.append(r2_key)
         return local_path, False
+
+    def ensure_local_optional(self, r2_key: str) -> tuple[Path | None, bool]:
+        """Download optional key from R2, returning (None, False) when absent (404/NoSuchKey)."""
+        try:
+            return self.ensure_local(r2_key)
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code in _NOT_FOUND_CODES:
+                return None, False
+            raise
 
     def object_exists(self, r2_key: str) -> bool:
         try:
@@ -264,9 +336,9 @@ def process_batch_request(
         gpt_path: Path | None = None
         sovits_path: Path | None = None
         if gpt_ckpt_key:
-            gpt_path, _ = r2_cache.ensure_local(str(gpt_ckpt_key))
+            gpt_path, _ = r2_cache.ensure_local_optional(str(gpt_ckpt_key))
         if sovits_pth_key:
-            sovits_path, _ = r2_cache.ensure_local(str(sovits_pth_key))
+            sovits_path, _ = r2_cache.ensure_local_optional(str(sovits_pth_key))
 
         if (gpt_path, sovits_path) != (state.active_gpt_ckpt, state.active_sovits_pth):
             engine.set_voice_weights(gpt_path, sovits_path)

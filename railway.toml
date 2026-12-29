@@ -1,5 +1,6 @@
 # Railway production deployment config for Audiobook Studio API (T7.3)
 # Region: asia-southeast1 (Singapore, low-latency to HK & DashScope intl)
+# Mirrors fly.toml runtime and cost-guardrail defaults.
 
 [build]
   builder = "DOCKERFILE"
@@ -12,3 +13,13 @@
   restartPolicyType = "ON_FAILURE"
   restartPolicyMaxRetries = 5
   region = "asia-southeast1"
+
+# Recommended Railway service variables (matches fly.toml [env]):
+# APP_ENV=production
+# API_HOST=0.0.0.0
+# API_PORT=8000
+# STORAGE_MODE=r2
+# JOB_EXECUTION_MODE=arq
+# MAX_BOOK_ESTIMATED_COST_USD=3.00
+# DAILY_USER_TOKEN_LIMIT=2000000
+# DAILY_USER_GPU_SECONDS_LIMIT=3600

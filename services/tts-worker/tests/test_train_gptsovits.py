@@ -149,3 +149,117 @@ def test_run_training_job_posts_signed_failure_webhook() -> None:
     expected_sig = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
     assert sig == expected_sig
     assert json.loads(body.decode("utf-8"))["status"] == "failed"
+
+
+def test_gptsovits_trainer_runs_all_six_stages(tmp_path: Path) -> None:
+    import numpy as np
+    import soundfile as sf
+    from train_gptsovits import GPTSoVITSTrainer
+
+    repo_dir = tmp_path / "gptsovits"
+    configs_dir = repo_dir / "GPT_SoVITS" / "configs"
+    configs_dir.mkdir(parents=True, exist_ok=True)
+    (configs_dir / "s2v2Pro.json").write_text(
+        json.dumps({"train": {}, "model": {}, "data": {}}),
+        encoding="utf-8",
+    )
+    (configs_dir / "s1longer-v2.yaml").write_text(
+        "train:\n  batch_size: 4\n  epochs: 5\n",
+        encoding="utf-8",
+    )
+
+    work_dir = tmp_path / "work"
+    raw_dir = work_dir / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    wav_path = raw_dir / "0000_sample.wav"
+    sr = 24000
+    sf.write(str(wav_path), np.zeros(sr * 2, dtype=np.float32), sr, format="WAV", subtype="PCM_16")
+    (raw_dir / "0000_sample.txt").write_text("測試粵語錄音。", encoding="utf-8")
+
+    invoked: list[tuple[list[str], dict[str, str]]] = []
+
+    def _fake_runner(cmd: list[str], *, cwd: str, env: dict[str, str], check: bool) -> None:
+        assert cwd == str(repo_dir)
+        assert check is True
+        invoked.append((cmd, dict(env)))
+        script = " ".join(cmd)
+        if "1-get-text.py" in script:
+            part = Path(env["opt_dir"]) / "2-name2text-0.txt"
+            part.write_text("sample_000.wav\tp\tw\tref\n", encoding="utf-8")
+        elif "3-get-semantic.py" in script:
+            part = Path(env["opt_dir"]) / "6-name2semantic-0.tsv"
+            part.write_text("sample_000.wav\t1 2 3\n", encoding="utf-8")
+        elif "s2_train.py" in script:
+            cfg_path = Path(cmd[cmd.index("--config") + 1])
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            assert cfg["model"]["version"] == "v2Pro"
+            out_dir = Path(cfg["save_weight_dir"])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "voice_e8.pth").write_bytes(b"sovits-bin")
+        elif "s1_train.py" in script:
+            import yaml
+
+            cfg_path = Path(cmd[cmd.index("--config_file") + 1])
+            cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+            assert env["hz"] == "25hz"
+            sem_text = Path(cfg["train_semantic_path"]).read_text(encoding="utf-8")
+            assert sem_text.startswith("item_name\tsemantic_audio\n")
+            out_dir = Path(cfg["train"]["half_weights_save_dir"])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "voice_e15.ckpt").write_bytes(b"gpt-bin")
+
+    trainer = GPTSoVITSTrainer(repo_dir=repo_dir, lang="yue", runner=_fake_runner)
+    gpt_ckpt, sovits_pth = trainer.train("00000000-0000-4000-8000-000000000909", [wav_path], work_dir)
+    assert gpt_ckpt.read_bytes() == b"gpt-bin"
+    assert sovits_pth.read_bytes() == b"sovits-bin"
+
+    cmd_strings = [" ".join(cmd) for cmd, _ in invoked]
+    assert len(cmd_strings) == 6
+    assert "1-get-text.py" in cmd_strings[0]
+    assert "2-get-hubert-wav32k.py" in cmd_strings[1]
+    assert "2-get-sv.py" in cmd_strings[2]
+    assert "3-get-semantic.py" in cmd_strings[3]
+    assert "s2_train.py --config" in cmd_strings[4]
+    assert "s1_train.py --config_file" in cmd_strings[5]
+
+
+def test_download_weights_generates_config_and_verifies(tmp_path: Path) -> None:
+    import zipfile
+
+    import download_weights
+
+    repo_dir = tmp_path / "repo"
+    fetched_urls: list[str] = []
+
+    def _fake_downloader(url: str, dest: Path) -> Path:
+        fetched_urls.append(url)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if url.endswith("G2PWModel.zip"):
+            with zipfile.ZipFile(dest, "w") as zf:
+                zf.writestr("G2PWModel/model.onnx", b"onnx-bytes")
+        else:
+            dest.write_bytes(b"weights-bytes")
+        return dest
+
+    summary = download_weights.download_weights(
+        repo_dir,
+        skip_nltk_openjtalk=True,
+        downloader=_fake_downloader,
+    )
+    assert len(fetched_urls) == len(download_weights.LJ1995_REQUIRED_FILES) + 1
+    cfg_path = Path(summary["config_path"])
+    cfg_text = cfg_path.read_text(encoding="utf-8")
+    assert "version: v2Pro" in cfg_text
+    assert "device: cuda" in cfg_text
+    assert "is_half: true" in cfg_text
+
+    verified = download_weights.verify_weights(repo_dir)
+    assert len(verified) == len(download_weights.LJ1995_REQUIRED_FILES) + 1
+
+    # Deleting a required file causes verify_weights to fail explicitly.
+    (repo_dir / "GPT_SoVITS" / "pretrained_models" / "s1v3.ckpt").unlink()
+    try:
+        download_weights.verify_weights(repo_dir)
+        raise AssertionError("Expected FileNotFoundError when s1v3.ckpt is missing")
+    except FileNotFoundError as exc:
+        assert "s1v3.ckpt" in str(exc)

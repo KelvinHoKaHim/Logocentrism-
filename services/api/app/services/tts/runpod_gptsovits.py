@@ -253,7 +253,9 @@ async def launch_ondemand_training_pod(
             "gpuCount": 1,
             "gpuTypeId": cfg.runpod_training_gpu_type,
             "name": f"audiobook-train-{str(voice_id)[:8]}",
-            "imageName": cfg.runpod_training_image or "ghcr.io/audiobook-studio/tts-worker:latest",
+            "imageName": (
+                cfg.runpod_training_image or "ghcr.io/kelvinhokahim/logocentrism-tts-worker:latest"
+            ),
             "dockerArgs": docker_args,
             "env": [
                 {"key": "R2_ENDPOINT_URL", "value": cfg.r2_endpoint_url},

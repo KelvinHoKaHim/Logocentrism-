@@ -178,3 +178,129 @@ def test_handler_caches_r2_weights_synthesizes_batch_and_signs_webhook(tmp_path:
     assert engine.base_loads == 1
     assert len(engine.calls) == 2
     assert all(item["cache_hit"] is True for item in second["results"])
+
+
+def test_normalize_gptsovits_lang() -> None:
+    assert worker_handler.normalize_gptsovits_lang("en") == "en"
+    assert worker_handler.normalize_gptsovits_lang("zh") == "zh"
+    assert worker_handler.normalize_gptsovits_lang("yue") == "yue"
+    assert worker_handler.normalize_gptsovits_lang("mixed") == "auto_yue"
+    assert worker_handler.normalize_gptsovits_lang("AUTO_YUE") == "auto_yue"
+    assert worker_handler.normalize_gptsovits_lang("unknown-lang") == "auto_yue"
+
+
+def test_adapter_resets_to_base_weights_and_guards_placeholders(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    base_dir = tmp_path / "pretrained_models"
+    base_gpt = base_dir / "s1v3.ckpt"
+    base_sovits = base_dir / "v2Pro" / "s2Gv2Pro.pth"
+    base_gpt.parent.mkdir(parents=True, exist_ok=True)
+    base_sovits.parent.mkdir(parents=True, exist_ok=True)
+    base_gpt.write_bytes(b"g" * 2048)
+    base_sovits.write_bytes(b"s" * 2048)
+
+    placeholder_gpt = tmp_path / "mock_gpt.ckpt"
+    placeholder_gpt.write_bytes(b"starter-gpt-weights:101")
+    real_custom_sovits = tmp_path / "custom_sovits.pth"
+    real_custom_sovits.write_bytes(b"r" * 4096)
+
+    get_calls: list[tuple[str, dict[str, Any]]] = []
+    post_calls: list[tuple[str, dict[str, Any]]] = []
+
+    class _FakeResp:
+        def __init__(self, content: bytes = b"RIFF") -> None:
+            self.content = content
+            self.status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+    def _fake_get(url: str, *, params: dict[str, Any] | None = None, timeout: float) -> _FakeResp:
+        del timeout
+        get_calls.append((url, dict(params or {})))
+        return _FakeResp()
+
+    def _fake_post(url: str, *, json: dict[str, Any], timeout: float) -> _FakeResp:
+        del timeout
+        post_calls.append((url, json))
+        return _FakeResp(b"RIFF-SYNTH")
+
+    monkeypatch.setattr(worker_handler.httpx, "get", _fake_get)
+    monkeypatch.setattr(worker_handler.httpx, "post", _fake_post)
+
+    adapter = worker_handler.GPTSoVITSAdapter("http://127.0.0.1:9880")
+    adapter.load_base_weights(base_dir)
+
+    # Placeholder GPT checkpoint falls back to base; valid custom SoVITS is used.
+    adapter.set_voice_weights(placeholder_gpt, real_custom_sovits)
+    assert get_calls[0][1]["weights_path"] == str(base_gpt)
+    assert get_calls[1][1]["weights_path"] == str(real_custom_sovits)
+
+    # Passing None (switching back to zero-shot) resets both models to base v2Pro.
+    adapter.set_voice_weights(None, None)
+    assert get_calls[2][1]["weights_path"] == str(base_gpt)
+    assert get_calls[3][1]["weights_path"] == str(base_sovits)
+
+    # Synthesize normalizes "mixed" to "auto_yue" so api_v2.py never rejects it.
+    ref_wav = tmp_path / "ref.wav"
+    ref_wav.write_bytes(b"RIFF")
+    out = adapter.synthesize_single_line(
+        text="Check 一次份 draft。",
+        lang="mixed",
+        ref_wav_path=ref_wav,
+        ref_text="Ref",
+        ref_lang="mixed",
+        speed_factor=1.0,
+    )
+    assert out == b"RIFF-SYNTH"
+    assert post_calls[0][1]["text_lang"] == "auto_yue"
+    assert post_calls[0][1]["prompt_lang"] == "auto_yue"
+    assert post_calls[0][1]["text_split_method"] == "cut0"
+
+
+def test_missing_custom_weights_fall_back_to_zero_shot(tmp_path: Path) -> None:
+    emo_key = "voices/v2/emotions/neutral.wav"
+    s3 = _FakeR2S3({emo_key: b"RIFF-EMO-WAV"})
+    cache = worker_handler.R2AssetCache(
+        bucket_name="audiobook-studio",
+        cache_dir=tmp_path / "r2_cache",
+        s3_client=s3,
+    )
+    state = worker_handler.BaseWeightState(base_dir=tmp_path / "base")
+    engine = _MockEngine()
+
+    event = {
+        "input": {
+            "job_id": "job-missing-weights",
+            "chapter_id": "ch-2",
+            "lines": [
+                {
+                    "line_id": "l0",
+                    "text": "Fallback to zero shot.",
+                    "lang": "en",
+                    "voice_id": "v2",
+                    "emotion_slot": "neutral",
+                    "speed_factor": 1.0,
+                    "emotion_r2_wav_key": emo_key,
+                    "ref_text": "Ref",
+                    "ref_lang": "en",
+                    "gpt_ckpt_r2_key": "voices/v2/weights/gpt.ckpt",
+                    "sovits_pth_r2_key": "voices/v2/weights/sovits.pth",
+                }
+            ],
+        }
+    }
+
+    result = worker_handler.process_batch_request(
+        event,
+        state=state,
+        engine=engine,
+        r2_cache=cache,
+    )
+    assert result["status"] == "succeeded"
+    assert len(engine.calls) == 1
+    assert engine.weight_switches == []
+    assert state.active_gpt_ckpt is None
+    assert state.active_sovits_pth is None

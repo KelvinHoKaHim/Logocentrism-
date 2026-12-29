@@ -1,0 +1,213 @@
+{
+  "voice_count": 6,
+  "clip_count": 23,
+  "clips": [
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000101",
+      "voice_name": "Arthur Pendelton",
+      "slot": "neutral",
+      "ref_lang": "en",
+      "ref_text": "The ledger rested undisturbed beside the brass reading lamp as dusk settled over the library.",
+      "target_duration_ms": 5400,
+      "edge_bootstrap_voice": "en-GB-RyanNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000101",
+      "voice_name": "Arthur Pendelton",
+      "slot": "warm",
+      "ref_lang": "en",
+      "ref_text": "You are always welcome here, no matter how late the evening train arrives.",
+      "target_duration_ms": 4800,
+      "edge_bootstrap_voice": "en-GB-RyanNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000101",
+      "voice_name": "Arthur Pendelton",
+      "slot": "tense",
+      "ref_lang": "en",
+      "ref_text": "If that letter reaches the harbor before midnight, every safeguard we built will vanish.",
+      "target_duration_ms": 5600,
+      "edge_bootstrap_voice": "en-GB-RyanNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000102",
+      "voice_name": "Clara Vance",
+      "slot": "neutral",
+      "ref_lang": "en",
+      "ref_text": "Morning light crossed the wooden counter and caught the folded map lying near the window.",
+      "target_duration_ms": 5100,
+      "edge_bootstrap_voice": "en-US-AriaNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000102",
+      "voice_name": "Clara Vance",
+      "slot": "warm",
+      "ref_lang": "en",
+      "ref_text": "I saved the quiet table by the courtyard because I knew you would need a breath of air.",
+      "target_duration_ms": 5000,
+      "edge_bootstrap_voice": "en-US-AriaNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000102",
+      "voice_name": "Clara Vance",
+      "slot": "tense",
+      "ref_lang": "en",
+      "ref_text": "Keep your voice down and check the corridor—someone unlocked that door two minutes ago.",
+      "target_duration_ms": 5200,
+      "edge_bootstrap_voice": "en-US-AriaNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000102",
+      "voice_name": "Clara Vance",
+      "slot": "sad",
+      "ref_lang": "en",
+      "ref_text": "We kept promising to return in the spring, until the house was no longer ours to visit.",
+      "target_duration_ms": 5700,
+      "edge_bootstrap_voice": "en-US-AriaNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000102",
+      "voice_name": "Clara Vance",
+      "slot": "excited",
+      "ref_lang": "en",
+      "ref_text": "It actually worked—the whole archive came back online right as the bell struck twelve!",
+      "target_duration_ms": 4700,
+      "edge_bootstrap_voice": "en-US-AriaNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000103",
+      "voice_name": "Chi-Yuen Chan (陳志遠)",
+      "slot": "neutral",
+      "ref_lang": "yue",
+      "ref_text": "雨點打喺渡輪碼頭嘅玻璃上，遠處維港嘅燈光慢慢散開。",
+      "target_duration_ms": 5300,
+      "edge_bootstrap_voice": "zh-HK-WanLungNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000103",
+      "voice_name": "Chi-Yuen Chan (陳志遠)",
+      "slot": "warm",
+      "ref_lang": "yue",
+      "ref_text": "返到嚟就好喇，唔使急，慢慢坐低飲啖熱茶先。",
+      "target_duration_ms": 4900,
+      "edge_bootstrap_voice": "zh-HK-WanLungNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000103",
+      "voice_name": "Chi-Yuen Chan (陳志遠)",
+      "slot": "tense",
+      "ref_lang": "yue",
+      "ref_text": "你唔使再講，件事比我想像中更加複雜，我自己處理。",
+      "target_duration_ms": 5200,
+      "edge_bootstrap_voice": "zh-HK-WanLungNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000103",
+      "voice_name": "Chi-Yuen Chan (陳志遠)",
+      "slot": "sad",
+      "ref_lang": "yue",
+      "ref_text": "有啲嘢錯過咗就係錯過咗，再點回頭都返唔到從前。",
+      "target_duration_ms": 5500,
+      "edge_bootstrap_voice": "zh-HK-WanLungNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000103",
+      "voice_name": "Chi-Yuen Chan (陳志遠)",
+      "slot": "excited",
+      "ref_lang": "yue",
+      "ref_text": "真係搞掂咗！我哋終於趕得切喺 Deadline 之前交齊全部嘢。",
+      "target_duration_ms": 5100,
+      "edge_bootstrap_voice": "zh-HK-WanLungNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000104",
+      "voice_name": "Hiu-Tung Lam (林曉彤)",
+      "slot": "neutral",
+      "ref_lang": "yue",
+      "ref_text": "朝早九點嘅中環已經人來人往，咖啡店門口排起一條長龍。",
+      "target_duration_ms": 5000,
+      "edge_bootstrap_voice": "zh-HK-HiuGaaiNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000104",
+      "voice_name": "Hiu-Tung Lam (林曉彤)",
+      "slot": "warm",
+      "ref_lang": "yue",
+      "ref_text": "唔緊要呀，我同你一齊睇一次份 draft，實會諗到辦法。",
+      "target_duration_ms": 4900,
+      "edge_bootstrap_voice": "zh-HK-HiuGaaiNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000104",
+      "voice_name": "Hiu-Tung Lam (林曉彤)",
+      "slot": "excited",
+      "ref_lang": "yue",
+      "ref_text": "你快啲過嚟睇！個展覽嘅光影效果靚到好似電影一樣。",
+      "target_duration_ms": 4800,
+      "edge_bootstrap_voice": "zh-HK-HiuGaaiNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000104",
+      "voice_name": "Hiu-Tung Lam (林曉彤)",
+      "slot": "sad",
+      "ref_lang": "yue",
+      "ref_text": "我喺站台等咗好耐，最後都係冇見到你出現。",
+      "target_duration_ms": 5200,
+      "edge_bootstrap_voice": "zh-HK-HiuGaaiNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000105",
+      "voice_name": "Mingxuan Zhou (周明軒)",
+      "slot": "neutral",
+      "ref_lang": "zh",
+      "ref_text": "窗外的雨势渐渐平稳下来，书桌上的旧地图在台灯下泛出淡淡的光泽。",
+      "target_duration_ms": 5600,
+      "edge_bootstrap_voice": "zh-CN-YunjianNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000105",
+      "voice_name": "Mingxuan Zhou (周明軒)",
+      "slot": "warm",
+      "ref_lang": "zh",
+      "ref_text": "能在这座老城再次遇见故人，本身就是一段值得珍藏的缘分。",
+      "target_duration_ms": 5300,
+      "edge_bootstrap_voice": "zh-CN-YunjianNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000105",
+      "voice_name": "Mingxuan Zhou (周明軒)",
+      "slot": "tense",
+      "ref_lang": "zh",
+      "ref_text": "我们没有时间犹豫了，一旦钟声敲响，所有通道都会彻底封锁。",
+      "target_duration_ms": 5400,
+      "edge_bootstrap_voice": "zh-CN-YunjianNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000106",
+      "voice_name": "Wanqing Su (蘇婉清)",
+      "slot": "neutral",
+      "ref_lang": "zh",
+      "ref_text": "清晨的微风穿过竹林，把石阶上的薄雾一点点吹散。",
+      "target_duration_ms": 5100,
+      "edge_bootstrap_voice": "zh-CN-XiaoxiaoNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000106",
+      "voice_name": "Wanqing Su (蘇婉清)",
+      "slot": "warm",
+      "ref_lang": "zh",
+      "ref_text": "别担心，无论路上遇到什么，我都会陪你慢慢走完这一程。",
+      "target_duration_ms": 5000,
+      "edge_bootstrap_voice": "zh-CN-XiaoxiaoNeural"
+    },
+    {
+      "voice_id": "00000000-0000-4000-8000-000000000106",
+      "voice_name": "Wanqing Su (蘇婉清)",
+      "slot": "sad",
+      "ref_lang": "zh",
+      "ref_text": "信纸折好了又打开，终究还是没能写下最后那句告别。",
+      "target_duration_ms": 5400,
+      "edge_bootstrap_voice": "zh-CN-XiaoxiaoNeural"
+    }
+  ]
+}

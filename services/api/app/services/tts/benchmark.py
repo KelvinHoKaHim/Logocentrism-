@@ -231,6 +231,7 @@ async def deploy_serverless_endpoint(
     workers_max: int = 3,
     idle_timeout: int = 5,
     flashboot: bool = True,
+    container_registry_auth_id: str = "",
     settings: Settings | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
@@ -248,23 +249,24 @@ async def deploy_serverless_endpoint(
       }
     }
     """
-    template_variables = {
-        "input": {
-            "name": f"{endpoint_name}-tpl",
-            "imageName": image_name,
-            "isServerless": True,
-            "containerDiskInGb": 20,
-            "dockerArgs": "",
-            "env": [
-                {"key": "R2_ENDPOINT_URL", "value": cfg.r2_endpoint_url},
-                {"key": "R2_BUCKET_NAME", "value": cfg.r2_bucket_name},
-                {"key": "R2_ACCESS_KEY_ID", "value": cfg.r2_access_key_id},
-                {"key": "R2_SECRET_ACCESS_KEY", "value": cfg.r2_secret_access_key},
-                {"key": "RUNPOD_WEBHOOK_SECRET", "value": cfg.runpod_webhook_secret},
-                {"key": "MODEL_VERSION", "value": cfg.tts_model_version},
-            ],
-        }
+    template_input: dict[str, Any] = {
+        "name": f"{endpoint_name}-tpl",
+        "imageName": image_name,
+        "isServerless": True,
+        "containerDiskInGb": 20,
+        "dockerArgs": "",
+        "env": [
+            {"key": "R2_ENDPOINT_URL", "value": cfg.r2_endpoint_url},
+            {"key": "R2_BUCKET_NAME", "value": cfg.r2_bucket_name},
+            {"key": "R2_ACCESS_KEY_ID", "value": cfg.r2_access_key_id},
+            {"key": "R2_SECRET_ACCESS_KEY", "value": cfg.r2_secret_access_key},
+            {"key": "RUNPOD_WEBHOOK_SECRET", "value": cfg.runpod_webhook_secret},
+            {"key": "MODEL_VERSION", "value": cfg.tts_model_version},
+        ],
     }
+    if container_registry_auth_id.strip():
+        template_input["containerRegistryAuthId"] = container_registry_auth_id.strip()
+    template_variables = {"input": template_input}
 
     endpoint_mutation = """
     mutation SaveEndpoint($input: EndpointInput!) {

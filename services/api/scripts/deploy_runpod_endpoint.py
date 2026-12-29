@@ -28,6 +28,7 @@ def main() -> int:
     parser.add_argument("--workers-min", type=int, default=0)
     parser.add_argument("--workers-max", type=int, default=3)
     parser.add_argument("--idle-timeout", type=int, default=5)
+    parser.add_argument("--registry-auth-id", default="")
     parser.add_argument("--no-flashboot", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -40,6 +41,7 @@ def main() -> int:
         "workers_max": args.workers_max,
         "idle_timeout": args.idle_timeout,
         "flashboot": not args.no_flashboot,
+        "container_registry_auth_id": args.registry_auth_id,
     }
     if args.dry_run:
         print(json.dumps({"dry_run": True, **payload}, indent=2))

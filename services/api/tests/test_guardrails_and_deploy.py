@@ -507,3 +507,31 @@ def test_real_one_chapter_pdf_and_epub_end_to_end_aac(tmp_path: Path) -> None:
     finally:
         reset_in_memory_usage()
         asyncio.run(engine.dispose())
+
+
+def test_e2e_smoke_verifier_against_asgi_app(tmp_path: Path) -> None:
+    import httpx
+
+    from app.services.e2e_verifier import run_e2e_smoke_verification
+
+    app, engine = _make_test_app(tmp_path)
+
+    async def _run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            report = await run_e2e_smoke_verification(
+                "http://testserver",
+                http_client=client,
+            )
+        assert report.passed is True
+        assert report.health_ok is True
+        assert report.voice_count == 6
+        assert report.line_count >= 2
+        assert report.audio_bytes_len > 64
+        assert report.updated_duration_ms > 0
+
+    try:
+        asyncio.run(_run())
+    finally:
+        reset_in_memory_usage()
+        asyncio.run(engine.dispose())
