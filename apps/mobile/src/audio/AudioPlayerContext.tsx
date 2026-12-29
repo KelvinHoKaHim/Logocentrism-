@@ -160,6 +160,14 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
     const nextPlaying = !isPlaying;
     setIsPlaying(nextPlaying);
     const TP = getTrackPlayer();
+    if (nextPlaying && TP && !nativeActiveRef.current && activeBook) {
+      // Real audio not loaded yet (e.g. the default demo book): fetch it, then play.
+      try {
+        await loadChapter(activeBook, activeChapterIndex);
+      } catch {
+        // Fall back to the mock timer
+      }
+    }
     if (TP && nativeActiveRef.current) {
       try {
         if (nextPlaying) {
@@ -171,7 +179,7 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
         // Fallback mock timer handles playback state
       }
     }
-  }, [isPlaying]);
+  }, [isPlaying, activeBook, activeChapterIndex, loadChapter]);
 
   const seekToMs = useCallback(
     async (ms: number) => {
@@ -208,6 +216,13 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       }
     }
   }, []);
+
+  useEffect(() => {
+    const demo = DEMO_BOOKS[0];
+    if (demo) {
+      void loadChapter(demo, 0).catch(() => undefined);
+    }
+  }, [loadChapter]);
 
   const value = useMemo<AudioPlayerContextValue>(
     () => ({
