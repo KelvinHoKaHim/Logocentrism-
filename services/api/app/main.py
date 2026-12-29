@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from app.config import get_settings
 from app.routers import books, local_storage, playback, voices, webhooks
@@ -54,16 +55,27 @@ def create_app() -> FastAPI:
         dist_dir = (repo_root / "apps" / "mobile" / "dist").resolve()
     index_file = dist_dir / "index.html"
     if index_file.is_file():
+        runtime_cfg = json.dumps(
+            {
+                "supabaseUrl": settings.supabase_url,
+                "supabaseAnonKey": settings.supabase_anon_key,
+            }
+        ).replace("<", "\\u003c")
+        index_html = index_file.read_text("utf-8").replace(
+            "</head>",
+            f"<script>window.__RUNTIME_CONFIG__={runtime_cfg};</script></head>",
+            1,
+        )
 
         @application.get("/{full_path:path}", include_in_schema=False)
-        async def serve_spa(full_path: str) -> FileResponse:
+        async def serve_spa(full_path: str) -> Response:
             if full_path == "v1" or full_path.startswith("v1/"):
                 raise HTTPException(status_code=404, detail="Not Found")
             if full_path:
                 candidate = (dist_dir / full_path).resolve()
                 if candidate.is_relative_to(dist_dir) and candidate.is_file():
                     return FileResponse(candidate)
-            return FileResponse(index_file)
+            return HTMLResponse(index_html)
 
     return application
 

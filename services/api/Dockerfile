@@ -1,3 +1,10 @@
+FROM node:22-slim AS web
+WORKDIR /web
+COPY apps/mobile/package.json ./
+RUN npm install --no-audit --no-fund
+COPY apps/mobile/ ./
+RUN npx expo export --platform web
+
 FROM python:3.12-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -16,7 +23,7 @@ COPY services/api/pyproject.toml /app/pyproject.toml
 COPY services/api/app /app/app
 COPY services/api/migrations /app/migrations
 COPY services/api/scripts /app/scripts
-COPY apps/mobile/dist /app/web_dist
+COPY --from=web /web/dist /app/web_dist
 
 RUN pip install --no-cache-dir . \
     && useradd --create-home --shell /bin/bash appuser \

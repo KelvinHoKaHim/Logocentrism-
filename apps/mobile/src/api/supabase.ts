@@ -1,7 +1,12 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
-const supabaseAnonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
+// Build-time env first; on web the API injects window.__RUNTIME_CONFIG__ into index.html.
+const runtime =
+  (typeof window !== 'undefined'
+    ? (window as unknown as { __RUNTIME_CONFIG__?: Record<string, string> }).__RUNTIME_CONFIG__
+    : undefined) ?? {};
+const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL || runtime.supabaseUrl || '';
+const supabaseAnonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || runtime.supabaseAnonKey || '';
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
