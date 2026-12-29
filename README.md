@@ -43,6 +43,7 @@ services/api/.venv/bin/python -m scripts.seed_demo_assets
 - **Fly.io (Hong Kong `hkg`):** `fly.toml` builds `services/api/Dockerfile` with separate `app` (FastAPI) and `worker` (ARQ) process groups and `/health` check. Deploy via `fly deploy` after setting Supabase, Redis, R2, DashScope, and RunPod secrets with `fly secrets set`.
 - **Railway (Singapore `asia-southeast1`):** `railway.toml` builds `services/api/Dockerfile` with `/health` health check. Deploy via `railway up`.
 - **R2 Lifecycle:** `infra/r2-lifecycle.json` expires `uploads/` after 7 days and aborts incomplete multipart uploads after 1 day while preserving `books/`, `voices/`, and `clips/`.
+- **Automated Supabase + Cloudflare R2 Provisioning:** Export `SUPABASE_ACCESS_TOKEN`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY`, then run `.venv/bin/python -m scripts.provision_supabase_and_r2 --write-env ../../.env` from `services/api` to create the Singapore Supabase project, apply SQL migrations, create the R2 bucket with lifecycle rules, pre-seed the demo chapter, and write `.env` (`0600`).
 - **RunPod Serverless (`T6.3`):** Build/push with `./services/tts-worker/build_and_push.sh`, deploy with `python -m scripts.deploy_runpod_endpoint`, and benchmark EN/ZH/YUE with `python -m scripts.benchmark_tts_endpoint --provider runpod` (run from `services/api`).
 - **Mobile Dev Client (`T7.2`):** Run `npx eas-cli build --profile development --platform ios|android` from `apps/mobile` and complete `docs/DEVICE_QA_CHECKLIST.md`.
 
