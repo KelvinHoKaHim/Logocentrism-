@@ -92,6 +92,8 @@ async def handle_runpod_webhook(
                     voice = await session.get(Voice, job.target_id)
                     if voice is not None:
                         voice.training_status = "ready" if succeeded else "failed"
+                        if succeeded:
+                            voice.model_type = "finetuned_v2pro"
                         if payload.get("gpt_ckpt_r2_key"):
                             voice.gpt_ckpt_r2_key = str(payload["gpt_ckpt_r2_key"])
                         if payload.get("sovits_pth_r2_key"):

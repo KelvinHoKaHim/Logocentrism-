@@ -41,6 +41,6 @@ RUN mkdir -p "${GPTSOVITS_BASE_DIR}" "${R2_LOCAL_CACHE_DIR}" && \
         curl -fsSL "${GPTSOVITS_PRETRAINED_URL}" | tar -xz -C "${GPTSOVITS_BASE_DIR}"; \
     fi
 
-COPY handler.py /app/handler.py
+COPY handler.py train_gptsovits.py /app/
 
 CMD ["python3", "-u", "/app/handler.py"]

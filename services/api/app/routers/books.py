@@ -39,6 +39,7 @@ from app.services.guardrails import (
 )
 from app.services.storage import StorageBackend, upload_source_key
 from app.services.tts import TTSProvider
+from app.tasks.arq_client import enqueue_arq_job
 from app.tasks.pipeline import (
     get_qwen_client_dep,
     get_storage_dep,
@@ -158,16 +159,20 @@ async def create_book(
     session.add_all([book, job])
     await session.flush()
 
-    qwen_client = get_qwen_client_dep(settings)
-    await run_book_direct_job(
-        session,
-        book_id=book_id,
-        storage=storage,
-        qwen_client=qwen_client,
-        settings=settings,
-        job_id=job.id,
-    )
-    await session.commit()
+    if settings.job_execution_mode == "arq":
+        await session.commit()
+        await enqueue_arq_job(settings, "book_direct_task", str(book_id), str(job.id))
+    else:
+        qwen_client = get_qwen_client_dep(settings)
+        await run_book_direct_job(
+            session,
+            book_id=book_id,
+            storage=storage,
+            qwen_client=qwen_client,
+            settings=settings,
+            job_id=job.id,
+        )
+        await session.commit()
 
     refreshed = (
         await session.execute(
@@ -453,15 +458,20 @@ async def render_book(
     session.add(job)
     await session.flush()
 
-    await run_book_render_job(
-        session,
-        book_id=book_id,
-        storage=storage,
-        tts_provider=tts_provider,
-        settings=settings,
-        job_id=job.id,
-    )
-    await session.commit()
+    if settings.job_execution_mode == "arq":
+        book.status = "rendering"
+        await session.commit()
+        await enqueue_arq_job(settings, "book_render_task", str(book_id), str(job.id))
+    else:
+        await run_book_render_job(
+            session,
+            book_id=book_id,
+            storage=storage,
+            tts_provider=tts_provider,
+            settings=settings,
+            job_id=job.id,
+        )
+        await session.commit()
 
     refreshed = (
         await session.execute(

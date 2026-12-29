@@ -32,6 +32,7 @@ from app.services.guardrails import (
 )
 from app.services.storage import StorageBackend, voice_emotion_key, voice_raw_clip_key
 from app.services.tts import TTSProvider
+from app.tasks.arq_client import enqueue_arq_job
 from app.tasks.pipeline import (
     build_voice_config,
     get_qwen_client_dep,
@@ -208,20 +209,33 @@ async def create_voice(
     session.add_all([voice, job])
     await session.flush()
 
-    qwen_client = get_qwen_client_dep(settings)
-    await run_voice_tag_job(
-        session,
-        voice_id=voice_id,
-        raw_r2_key=body.raw_r2_key,
-        lang_hint=body.lang_hint,
-        ref_text=body.ref_text,
-        storage=storage,
-        qwen_client=qwen_client,
-        settings=settings,
-        job_id=job.id,
-    )
-    record_user_usage(user_id, tokens=1500)
-    await session.commit()
+    if settings.job_execution_mode == "arq":
+        record_user_usage(user_id, tokens=1500)
+        await session.commit()
+        await enqueue_arq_job(
+            settings,
+            "voice_tag_task",
+            str(voice_id),
+            body.raw_r2_key,
+            body.lang_hint,
+            body.ref_text,
+            str(job.id),
+        )
+    else:
+        qwen_client = get_qwen_client_dep(settings)
+        await run_voice_tag_job(
+            session,
+            voice_id=voice_id,
+            raw_r2_key=body.raw_r2_key,
+            lang_hint=body.lang_hint,
+            ref_text=body.ref_text,
+            storage=storage,
+            qwen_client=qwen_client,
+            settings=settings,
+            job_id=job.id,
+        )
+        record_user_usage(user_id, tokens=1500)
+        await session.commit()
 
     refreshed = (
         await session.execute(
@@ -353,9 +367,15 @@ async def train_voice(
     session.add(job)
     await session.flush()
 
-    await run_voice_train_job(session, voice_id=voice_id, settings=settings, job_id=job.id)
-    record_user_usage(user_id, gpu_seconds=600.0)
-    await session.commit()
+    if settings.job_execution_mode == "arq":
+        voice.training_status = "queued"
+        record_user_usage(user_id, gpu_seconds=600.0)
+        await session.commit()
+        await enqueue_arq_job(settings, "voice_train_task", str(voice_id), str(job.id))
+    else:
+        await run_voice_train_job(session, voice_id=voice_id, settings=settings, job_id=job.id)
+        record_user_usage(user_id, gpu_seconds=600.0)
+        await session.commit()
     await session.refresh(voice)
     return _serialize_voice(voice, storage)
 

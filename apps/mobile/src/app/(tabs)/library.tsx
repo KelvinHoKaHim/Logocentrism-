@@ -14,8 +14,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { apiClient } from '@/api/client';
 import type { BookResponse } from '@/api/generated';
+import { supabase } from '@/api/supabase';
 import { useAudioPlayer } from '@/audio/AudioPlayerContext';
 import { downloadM4bOffline, isBookAvailableOffline } from '@/audio/offlineManager';
+import { AuthSheet } from '@/components/AuthSheet';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
 import { useTheme } from '@/theme/ThemeProvider';
 import { CHROME_TYPE } from '@/theme/typography';
@@ -39,6 +41,17 @@ export default function LibraryScreen() {
   const [filter, setFilter] = useState<ShelfFilter>('all');
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [offlineIds, setOfflineIds] = useState<Record<string, boolean>>({});
+  const [authVisible, setAuthVisible] = useState<boolean>(false);
+  const [isSignedIn, setIsSignedIn] = useState<boolean>(false);
+
+  const checkSession = useCallback(async () => {
+    if (!supabase) {
+      setIsSignedIn(false);
+      return;
+    }
+    const { data } = await supabase.auth.getSession();
+    setIsSignedIn(Boolean(data.session));
+  }, []);
 
   const refreshBooks = useCallback(async () => {
     const list = await apiClient.listBooks();
@@ -52,7 +65,8 @@ export default function LibraryScreen() {
 
   useEffect(() => {
     void refreshBooks();
-  }, [refreshBooks]);
+    void checkSession();
+  }, [refreshBooks, checkSession]);
 
   useRealtimeUpdates(
     useCallback(
@@ -103,17 +117,39 @@ export default function LibraryScreen() {
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         <View style={styles.header}>
           <Text style={[CHROME_TYPE.screenTitle, { color: colors.primaryInk }]}>Library</Text>
-          <Pressable
-            onPress={toggleTheme}
-            style={[styles.themeBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
-            accessibilityLabel="Toggle light or dark theme"
-          >
-            <Ionicons
-              name={isDark ? 'sunny-outline' : 'moon-outline'}
-              size={18}
-              color={colors.primaryInk}
-            />
-          </Pressable>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Pressable
+              onPress={() => setAuthVisible(true)}
+              style={[styles.themeBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+              accessibilityLabel="Account and sign in"
+            >
+              <Ionicons name="person-circle-outline" size={20} color={colors.primaryInk} />
+              {isSignedIn && (
+                <View
+                  style={{
+                    position: 'absolute',
+                    top: 6,
+                    right: 6,
+                    width: 7,
+                    height: 7,
+                    borderRadius: 4,
+                    backgroundColor: colors.success,
+                  }}
+                />
+              )}
+            </Pressable>
+            <Pressable
+              onPress={toggleTheme}
+              style={[styles.themeBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+              accessibilityLabel="Toggle light or dark theme"
+            >
+              <Ionicons
+                name={isDark ? 'sunny-outline' : 'moon-outline'}
+                size={18}
+                color={colors.primaryInk}
+              />
+            </Pressable>
+          </View>
         </View>
 
         <ScrollView
@@ -267,6 +303,14 @@ export default function LibraryScreen() {
           })}
         </View>
       </ScrollView>
+      <AuthSheet
+        visible={authVisible}
+        onClose={() => setAuthVisible(false)}
+        onAuthChanged={() => {
+          void checkSession();
+          void refreshBooks();
+        }}
+      />
     </SafeAreaView>
   );
 }

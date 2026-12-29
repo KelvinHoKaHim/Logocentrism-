@@ -184,6 +184,14 @@ async def run_voice_train_job(
         voice.training_status = "queued"
         if job is not None:
             job.status = "queued"
+        if settings.runpod_api_key and job_id is not None:
+            from app.services.tts.runpod_gptsovits import launch_ondemand_training_pod
+
+            await launch_ondemand_training_pod(
+                voice_id=voice.id,
+                job_id=job_id,
+                settings=settings,
+            )
 
     await session.flush()
     return voice

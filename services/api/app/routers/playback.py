@@ -23,8 +23,9 @@ from app.schemas.api import (
 )
 from app.services.audio_master import ChapterSyncManifest
 from app.services.guardrails import enforce_daily_gpu_limit, record_user_usage
-from app.services.storage import StorageBackend
+from app.services.storage import StorageBackend, book_m4b_key
 from app.services.tts import TTSProvider
+from app.tasks.arq_client import enqueue_arq_job
 from app.tasks.pipeline import (
     get_storage_dep,
     get_tts_provider_dep,
@@ -166,6 +167,7 @@ async def export_book_m4b(
     user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> ExportM4bResponse:
     book = await session.get(Book, book_id)
     if book is None:
@@ -176,6 +178,16 @@ async def export_book_m4b(
     job = Job(user_id=user_id, job_type="m4b_export", target_id=book_id, status="queued")
     session.add(job)
     await session.flush()
+
+    if settings.job_execution_mode == "arq":
+        await session.commit()
+        await enqueue_arq_job(settings, "m4b_export_task", str(book_id), str(job.id))
+        return ExportM4bResponse(
+            book_id=book_id,
+            m4b_r2_key=book_m4b_key(book_id),
+            m4b_url="",
+            status="queued",
+        )
 
     m4b_key = await run_m4b_export_job(session, book_id=book_id, storage=storage, job_id=job.id)
     await session.commit()

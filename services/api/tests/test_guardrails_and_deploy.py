@@ -337,6 +337,7 @@ def test_r2_lifecycle_policy_and_apply_mock() -> None:
 def test_deploy_configs_hk_sg_and_dockerfile() -> None:
     fly_cfg = tomllib.loads((REPO_ROOT / "fly.toml").read_text("utf-8"))
     assert fly_cfg["primary_region"] == "hkg"
+    assert fly_cfg["env"]["JOB_EXECUTION_MODE"] == "arq"
     assert "app" in fly_cfg["processes"]
     assert "worker" in fly_cfg["processes"]
     assert fly_cfg["http_service"]["checks"][0]["path"] == "/health"
@@ -350,6 +351,70 @@ def test_deploy_configs_hk_sg_and_dockerfile() -> None:
     assert "ffmpeg" in dockerfile
     assert "libsndfile1" in dockerfile
     assert "uvicorn" in dockerfile
+
+
+def test_arq_job_execution_mode_enqueues_nonblocking(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.routers import books as books_router
+
+    app, engine = _make_test_app(tmp_path)
+    storage_dir = tmp_path / "storage"
+    arq_settings = Settings(
+        app_env="test",
+        storage_mode="local",
+        local_storage_path=str(storage_dir),
+        llm_mode="mock",
+        tts_provider="mock",
+        auto_seed_demo=False,
+        job_execution_mode="arq",
+    )
+    app.dependency_overrides[get_settings] = lambda: arq_settings
+
+    enqueued: list[tuple[str, tuple]] = []
+
+    async def _fake_enqueue(settings: Settings, task_name: str, *args: object) -> str:
+        del settings
+        enqueued.append((task_name, args))
+        return "fake-arq-job-id"
+
+    monkeypatch.setattr(books_router, "enqueue_arq_job", _fake_enqueue)
+
+    user_id = str(uuid.uuid4())
+    headers = {"X-User-Id": user_id}
+    try:
+        with TestClient(app) as client:
+            presign = client.post(
+                "/v1/books/presign-upload",
+                json={"source_format": "epub"},
+                headers=headers,
+            )
+            client.put(
+                urlparse(presign.json()["upload_url"]).path,
+                content=_build_fiction_epub(),
+                headers={"Content-Type": "application/epub+zip"},
+            )
+            created = client.post(
+                "/v1/books",
+                json={
+                    "id": presign.json()["resource_id"],
+                    "title": "Queued Book",
+                    "source_r2_key": presign.json()["r2_key"],
+                    "source_format": "epub",
+                    "mode": "fiction",
+                    "primary_lang": "yue",
+                },
+                headers=headers,
+            )
+            assert created.status_code == 201
+            assert created.json()["status"] == "uploaded"
+            assert len(enqueued) == 1
+            assert enqueued[0][0] == "book_direct_task"
+            assert enqueued[0][1][0] == created.json()["id"]
+    finally:
+        reset_in_memory_usage()
+        asyncio.run(engine.dispose())
 
 
 def test_real_one_chapter_pdf_and_epub_end_to_end_aac(tmp_path: Path) -> None:
