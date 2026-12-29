@@ -46,11 +46,12 @@ def create_app() -> FastAPI:
     application.include_router(local_storage.router)
 
     settings = get_settings()
-    dist_dir = (
-        Path(settings.web_dist_path).resolve()
-        if settings.web_dist_path
-        else (Path(__file__).resolve().parents[3] / "apps" / "mobile" / "dist").resolve()
-    )
+    if settings.web_dist_path:
+        dist_dir = Path(settings.web_dist_path).resolve()
+    else:
+        parents = Path(__file__).resolve().parents
+        repo_root = parents[3] if len(parents) > 3 else parents[-1]
+        dist_dir = (repo_root / "apps" / "mobile" / "dist").resolve()
     index_file = dist_dir / "index.html"
     if index_file.is_file():
 

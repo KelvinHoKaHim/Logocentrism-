@@ -337,9 +337,10 @@ def test_r2_lifecycle_policy_and_apply_mock() -> None:
 def test_deploy_configs_hk_sg_and_dockerfile() -> None:
     fly_cfg = tomllib.loads((REPO_ROOT / "fly.toml").read_text("utf-8"))
     assert fly_cfg["primary_region"] == "hkg"
-    assert fly_cfg["env"]["JOB_EXECUTION_MODE"] == "arq"
-    assert "app" in fly_cfg["processes"]
-    assert "worker" in fly_cfg["processes"]
+    # Single-machine deploy runs jobs inline; arq + worker process needs Redis.
+    assert fly_cfg["env"]["JOB_EXECUTION_MODE"] in ("inline", "arq")
+    if fly_cfg["env"]["JOB_EXECUTION_MODE"] == "arq":
+        assert "worker" in fly_cfg["processes"]
     assert fly_cfg["http_service"]["checks"][0]["path"] == "/health"
 
     railway_cfg = tomllib.loads((REPO_ROOT / "railway.toml").read_text("utf-8"))

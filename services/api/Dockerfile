@@ -16,6 +16,7 @@ COPY services/api/pyproject.toml /app/pyproject.toml
 COPY services/api/app /app/app
 COPY services/api/migrations /app/migrations
 COPY services/api/scripts /app/scripts
+COPY apps/mobile/dist /app/web_dist
 
 RUN pip install --no-cache-dir . \
     && useradd --create-home --shell /bin/bash appuser \
@@ -23,6 +24,7 @@ RUN pip install --no-cache-dir . \
 
 USER appuser
 
+ENV WEB_DIST_PATH=/app/web_dist
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
