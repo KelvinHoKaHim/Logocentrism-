@@ -15,15 +15,19 @@ import argparse
 import asyncio
 import json
 import os
+import secrets
 import sys
 from pathlib import Path
 
+import asyncpg
 import boto3
+import httpx
 from botocore.config import Config
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
-from app.db.demo_seed import seed_demo_book
+from app.db.demo_seed import DEMO_OWNER_USER_ID, seed_demo_book
 from app.db.session import create_db_engine
 from app.services.cloud_provisioner import (
     ensure_r2_bucket_and_lifecycle,
@@ -45,6 +49,40 @@ def _resolve_r2_endpoint(cli_value: str) -> str:
     if account_id:
         return f"https://{account_id}.r2.cloudflarestorage.com"
     return ""
+
+
+async def _ensure_supabase_demo_user(
+    *,
+    supabase_url: str,
+    service_role_key: str,
+    user_id: str = str(DEMO_OWNER_USER_ID),
+) -> None:
+    """Ensure the demo owner UUID exists in Supabase auth.users for fk_books_user_id."""
+    if not supabase_url or not service_role_key:
+        return
+    headers = {
+        "apikey": service_role_key,
+        "Authorization": f"Bearer {service_role_key}",
+        "Content-Type": "application/json",
+    }
+    base = supabase_url.rstrip("/")
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        check = await client.get(f"{base}/auth/v1/admin/users/{user_id}", headers=headers)
+        if check.status_code == 200:
+            return
+        create = await client.post(
+            f"{base}/auth/v1/admin/users",
+            headers=headers,
+            json={
+                "id": user_id,
+                "email": "demo@audiobook-studio.local",
+                "password": secrets.token_urlsafe(24),
+                "email_confirm": True,
+                "user_metadata": {"display_name": "Audiobook Studio Demo"},
+            },
+        )
+        if create.status_code not in (200, 201, 422):
+            create.raise_for_status()
 
 
 async def _run_demo_seed(
@@ -71,31 +109,39 @@ async def _run_demo_seed(
         access_key_id=r2_access_key_id,
         secret_access_key=r2_secret_access_key,
     )
-    engine = create_db_engine(database_url)
-    try:
-        async with AsyncSession(engine, expire_on_commit=False) as session:
-            async with session.begin():
-                if bootstrap_speech:
-                    from app.services.starter_pack import (
-                        bootstrap_neural_starter_voices_and_demo,
-                    )
+    last_exc: Exception | None = None
+    for attempt in range(1, 9):
+        engine = create_db_engine(database_url)
+        try:
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                async with session.begin():
+                    if bootstrap_speech:
+                        from app.services.starter_pack import (
+                            bootstrap_neural_starter_voices_and_demo,
+                        )
 
-                    result = await bootstrap_neural_starter_voices_and_demo(
+                        result = await bootstrap_neural_starter_voices_and_demo(
+                            session,
+                            storage=storage,
+                            settings=settings,
+                            rerender_demo=True,
+                        )
+                        return str(result["demo_book_id"])
+                    book = await seed_demo_book(
                         session,
                         storage=storage,
+                        tts_provider=MockTTSProvider(),
                         settings=settings,
-                        rerender_demo=True,
                     )
-                    return str(result["demo_book_id"])
-                book = await seed_demo_book(
-                    session,
-                    storage=storage,
-                    tts_provider=MockTTSProvider(),
-                    settings=settings,
-                )
-        return str(book.id)
-    finally:
-        await engine.dispose()
+            return str(book.id)
+        except (OSError, asyncpg.PostgresConnectionError, OperationalError) as exc:
+            last_exc = exc
+            if attempt >= 8:
+                raise
+            await asyncio.sleep(4.0)
+        finally:
+            await engine.dispose()
+    raise RuntimeError(f"Demo seed failed after retries: {last_exc}")
 
 
 def main() -> int:
@@ -192,6 +238,12 @@ def main() -> int:
     demo_seeded = False
     if not args.skip_demo_seed:
         asyncio.run(
+            _ensure_supabase_demo_user(
+                supabase_url=sb_info["supabase_url"],
+                service_role_key=sb_info["service_role_key"],
+            )
+        )
+        asyncio.run(
             _run_demo_seed(
                 database_url=sb_info["database_url"],
                 r2_bucket=args.r2_bucket,
@@ -230,6 +282,21 @@ def main() -> int:
         elif dashscope_key:
             env_updates["LLM_MODE"] = "qwen"
             env_updates["DASHSCOPE_API_KEY"] = dashscope_key
+        runpod_key = os.environ.get("RUNPOD_API_KEY", "").strip()
+        if runpod_key:
+            env_updates["RUNPOD_API_KEY"] = runpod_key
+        webhook_secret = os.environ.get("RUNPOD_WEBHOOK_SECRET", "").strip()
+        if not webhook_secret:
+            existing_secret = ""
+            if args.write_env.exists():
+                for line in args.write_env.read_text(encoding="utf-8").splitlines():
+                    if line.strip().startswith("RUNPOD_WEBHOOK_SECRET="):
+                        existing_secret = line.split("=", 1)[1].strip()
+                        break
+            if not existing_secret or existing_secret == "change-me-webhook-hmac-secret":
+                env_updates["RUNPOD_WEBHOOK_SECRET"] = secrets.token_hex(24)
+        else:
+            env_updates["RUNPOD_WEBHOOK_SECRET"] = webhook_secret
         upsert_env_file(args.write_env, env_updates)
         env_written_to = str(args.write_env.resolve())
 

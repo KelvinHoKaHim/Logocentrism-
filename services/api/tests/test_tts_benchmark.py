@@ -74,22 +74,27 @@ async def test_benchmark_detects_slow_cold_start_low_rtf_and_clipping() -> None:
 
 
 async def test_deploy_serverless_endpoint_sends_flashboot_and_r2_env() -> None:
-    captured: list[dict] = []
+    captured: list[tuple[str, str, dict | None]] = []
+    existing_endpoints: list[dict] = []
 
     def _handler(request: httpx.Request) -> httpx.Response:
         assert "api_key" not in request.url.params
         assert request.headers.get("Authorization") == "Bearer rp-test-key"
-        body = json.loads(request.content.decode("utf-8"))
-        captured.append(body)
-        if "SaveTemplate" in body["query"]:
+        assert request.headers.get("User-Agent") == "runpod-python/2.5.0"
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        captured.append((request.method, request.url.path, body))
+        if request.method == "GET" and request.url.path == "/v2/serverless":
+            return httpx.Response(200, json={"endpoints": existing_endpoints})
+        if request.method == "POST" and request.url.path == "/v2/serverless":
+            record = {"id": "ep-456", "templateId": "tpl-123", **(body or {})}
+            existing_endpoints.append(record)
+            return httpx.Response(201, json=record)
+        if request.method == "PATCH" and request.url.path == "/v2/serverless/ep-456":
             return httpx.Response(
                 200,
-                json={"data": {"saveTemplate": {"id": "tpl-123"}}},
+                json={"id": "ep-456", "templateId": "tpl-123", **(body or {})},
             )
-        return httpx.Response(
-            200,
-            json={"data": {"saveEndpoint": {"id": "ep-456"}}},
-        )
+        raise AssertionError(f"Unexpected request: {request.method} {request.url.path}")
 
     settings = Settings(
         runpod_api_key="rp-test-key",
@@ -106,18 +111,33 @@ async def test_deploy_serverless_endpoint_sends_flashboot_and_r2_env() -> None:
             settings=settings,
             http_client=client,
         )
+        updated = await deploy_serverless_endpoint(
+            image_name="ghcr.io/kelvinhokahim/logocentrism-tts-worker:latest",
+            settings=settings,
+            http_client=client,
+        )
 
     assert result["template_id"] == "tpl-123"
     assert result["endpoint_id"] == "ep-456"
     assert result["flashboot"] is True
-    assert len(captured) == 2
+    assert updated["endpoint_id"] == "ep-456"
 
-    tpl_env = {entry["key"]: entry["value"] for entry in captured[0]["variables"]["input"]["env"]}
-    assert tpl_env["R2_BUCKET_NAME"] == "audiobook-studio"
-    assert tpl_env["RUNPOD_WEBHOOK_SECRET"] == "whsec"
-    assert captured[0]["variables"]["input"]["isServerless"] is True
+    assert [(m, p) for m, p, _ in captured] == [
+        ("GET", "/v2/serverless"),
+        ("POST", "/v2/serverless"),
+        ("GET", "/v2/serverless"),
+        ("PATCH", "/v2/serverless/ep-456"),
+    ]
+    create_body = captured[1][2]
+    assert create_body is not None
+    assert create_body["type"] == "QUEUE"
+    assert create_body["env"]["R2_BUCKET_NAME"] == "audiobook-studio"
+    assert create_body["env"]["RUNPOD_WEBHOOK_SECRET"] == "whsec"
+    assert create_body["gpu"]["pools"] == ["ADA_24", "AMPERE_24"]
+    assert create_body["gpu"]["minCudaVersion"] == "12.4"
+    assert create_body["flashboot"] == "FLASHBOOT"
 
-    ep_input = captured[1]["variables"]["input"]
-    assert ep_input["templateId"] == "tpl-123"
-    assert ep_input["gpuIds"] == "ADA_24,AMPERE_24"
-    assert ep_input["flashboot"] is True
+    patch_body = captured[3][2]
+    assert patch_body is not None
+    assert "type" not in patch_body
+    assert patch_body["flashboot"] == "FLASHBOOT"

@@ -23,7 +23,11 @@ from app.services.audio_master import (
     normalize_wav_ebu_r128,
 )
 from app.services.tts.base import EmotionClipConfig, TTSProvider, VoiceConfig
-from app.services.tts.runpod_gptsovits import RUNPOD_GRAPHQL_URL, RunPodDispatchError
+from app.services.tts.runpod_gptsovits import (
+    RUNPOD_REST_API_BASE,
+    RUNPOD_USER_AGENT,
+    RunPodDispatchError,
+)
 
 BenchmarkCategory = Literal[
     "en_nonfiction",
@@ -235,97 +239,93 @@ async def deploy_serverless_endpoint(
     settings: Settings | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    """Create/update a stateless RunPod Serverless template and FlashBoot endpoint via GraphQL."""
+    """Create or update a stateless RunPod Serverless FlashBoot endpoint via REST v2."""
     cfg = settings or get_settings()
     if not cfg.runpod_api_key:
         raise RunPodDispatchError("RUNPOD_API_KEY is required to deploy a RunPod endpoint.")
 
-    template_mutation = """
-    mutation SaveTemplate($input: SaveTemplateInput!) {
-      saveTemplate(input: $input) {
-        id
-        name
-        imageName
-      }
+    pools = [p.strip() for p in gpu_ids.split(",") if p.strip()] or ["ADA_24", "AMPERE_24"]
+    env_dict: dict[str, str] = {
+        "R2_ENDPOINT_URL": cfg.r2_endpoint_url,
+        "R2_BUCKET_NAME": cfg.r2_bucket_name,
+        "R2_ACCESS_KEY_ID": cfg.r2_access_key_id,
+        "R2_SECRET_ACCESS_KEY": cfg.r2_secret_access_key,
+        "RUNPOD_WEBHOOK_SECRET": cfg.runpod_webhook_secret,
+        "MODEL_VERSION": cfg.tts_model_version,
     }
-    """
-    template_input: dict[str, Any] = {
-        "name": f"{endpoint_name}-tpl",
-        "imageName": image_name,
-        "isServerless": True,
-        "containerDiskInGb": 20,
-        "dockerArgs": "",
-        "env": [
-            {"key": "R2_ENDPOINT_URL", "value": cfg.r2_endpoint_url},
-            {"key": "R2_BUCKET_NAME", "value": cfg.r2_bucket_name},
-            {"key": "R2_ACCESS_KEY_ID", "value": cfg.r2_access_key_id},
-            {"key": "R2_SECRET_ACCESS_KEY", "value": cfg.r2_secret_access_key},
-            {"key": "RUNPOD_WEBHOOK_SECRET", "value": cfg.runpod_webhook_secret},
-            {"key": "MODEL_VERSION", "value": cfg.tts_model_version},
-        ],
+    mutable_body: dict[str, Any] = {
+        "name": endpoint_name,
+        "image": image_name,
+        "disk": 20,
+        "env": env_dict,
+        "gpu": {
+            "pools": pools,
+            "count": 1,
+            "minCudaVersion": "12.4",
+        },
+        "workers": {
+            "min": workers_min,
+            "max": workers_max,
+            "idleTimeout": idle_timeout,
+        },
+        "scaling": {
+            "type": "QUEUE_DELAY",
+            "queueDelay": 4,
+        },
+        "flashboot": "FLASHBOOT" if flashboot else "OFF",
     }
     if container_registry_auth_id.strip():
-        template_input["containerRegistryAuthId"] = container_registry_auth_id.strip()
-    template_variables = {"input": template_input}
-
-    endpoint_mutation = """
-    mutation SaveEndpoint($input: EndpointInput!) {
-      saveEndpoint(input: $input) {
-        id
-        name
-        gpuIds
-        workersMin
-        workersMax
-        idleTimeout
-      }
-    }
-    """
+        mutable_body["registry"] = container_registry_auth_id.strip()
 
     auth_headers = {
         "Authorization": f"Bearer {cfg.runpod_api_key}",
+        "Accept": "application/json",
         "Content-Type": "application/json",
+        "User-Agent": RUNPOD_USER_AGENT,
     }
     owns_client = http_client is None
     client = http_client or httpx.AsyncClient(timeout=30.0)
     try:
-        tpl_resp = await client.post(
-            RUNPOD_GRAPHQL_URL,
+        list_resp = await client.get(
+            f"{RUNPOD_REST_API_BASE}/serverless",
             headers=auth_headers,
-            json={"query": template_mutation, "variables": template_variables},
         )
-        tpl_resp.raise_for_status()
-        tpl_payload = dict(tpl_resp.json())
-        if tpl_payload.get("errors"):
-            raise RunPodDispatchError(f"RunPod saveTemplate failed: {tpl_payload['errors']}")
-        template_id = str(tpl_payload["data"]["saveTemplate"]["id"])
-
-        ep_variables = {
-            "input": {
-                "name": endpoint_name,
-                "templateId": template_id,
-                "gpuIds": gpu_ids,
-                "workersMin": workers_min,
-                "workersMax": workers_max,
-                "idleTimeout": idle_timeout,
-                "scalerType": "QUEUE_DELAY",
-                "scalerValue": 4,
-                "flashboot": flashboot,
-            }
-        }
-        ep_resp = await client.post(
-            RUNPOD_GRAPHQL_URL,
-            headers=auth_headers,
-            json={"query": endpoint_mutation, "variables": ep_variables},
+        if list_resp.status_code >= 400:
+            raise RunPodDispatchError(
+                f"RunPod serverless list failed ({list_resp.status_code}): {list_resp.text}"
+            )
+        list_payload = list_resp.json()
+        endpoints = (
+            list_payload
+            if isinstance(list_payload, list)
+            else list(list_payload.get("endpoints") or [])
         )
-        ep_resp.raise_for_status()
-        ep_payload = dict(ep_resp.json())
-        if ep_payload.get("errors"):
-            raise RunPodDispatchError(f"RunPod saveEndpoint failed: {ep_payload['errors']}")
-        endpoint_id = str(ep_payload["data"]["saveEndpoint"]["id"])
+        existing = next(
+            (ep for ep in endpoints if isinstance(ep, dict) and ep.get("name") == endpoint_name),
+            None,
+        )
 
+        if existing is not None and existing.get("id"):
+            resp = await client.patch(
+                f"{RUNPOD_REST_API_BASE}/serverless/{existing['id']}",
+                headers=auth_headers,
+                json=mutable_body,
+            )
+        else:
+            resp = await client.post(
+                f"{RUNPOD_REST_API_BASE}/serverless",
+                headers=auth_headers,
+                json={"type": "QUEUE", **mutable_body},
+            )
+
+        if resp.status_code >= 400:
+            raise RunPodDispatchError(
+                f"RunPod serverless deploy failed ({resp.status_code}): {resp.text}"
+            )
+        record = dict(resp.json())
         return {
-            "template_id": template_id,
-            "endpoint_id": endpoint_id,
+            "template_id": str(record.get("templateId") or ""),
+            "endpoint_id": str(record["id"]),
             "gpu_ids": gpu_ids,
             "flashboot": flashboot,
             "workers_min": workers_min,

@@ -26,11 +26,12 @@ from app.services.tts.base import (
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
 RUNPOD_API_BASE = "https://api.runpod.ai/v2"
-RUNPOD_GRAPHQL_URL = "https://api.runpod.io/graphql"
+RUNPOD_REST_API_BASE = "https://api.runpod.io/v2"
+RUNPOD_USER_AGENT = "runpod-python/2.5.0"
 
 
 class RunPodDispatchError(RuntimeError):
-    """Raised when RunPod Serverless or GraphQL requests fail after retries."""
+    """Raised when RunPod Serverless or REST v2 control-plane requests fail."""
 
 
 def format_line_payload(
@@ -91,7 +92,9 @@ class RunPodGPTSoVITSProvider(TTSProvider):
     def _headers(self) -> dict[str, str]:
         return {
             "Authorization": f"Bearer {self.api_key}",
+            "Accept": "application/json",
             "Content-Type": "application/json",
+            "User-Agent": RUNPOD_USER_AGENT,
         }
 
     async def _post_with_retry(self, url: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -238,46 +241,43 @@ async def launch_ondemand_training_pod(
         job_id=job_id,
         webhook_url=webhook_url,
     )
-    mutation = """
-    mutation PodFindAndDeployOnDemand($input: PodFindAndDeployOnDemandInput!) {
-      podFindAndDeployOnDemand(input: $input) {
-        id
-        desiredStatus
-        machineId
-      }
-    }
-    """
-    variables = {
-        "input": {
-            "cloudType": "SECURE",
-            "gpuCount": 1,
-            "gpuTypeId": cfg.runpod_training_gpu_type,
-            "name": f"audiobook-train-{str(voice_id)[:8]}",
-            "imageName": (
-                cfg.runpod_training_image or "ghcr.io/kelvinhokahim/logocentrism-tts-worker:latest"
-            ),
-            "dockerArgs": docker_args,
-            "env": [
-                {"key": "R2_ENDPOINT_URL", "value": cfg.r2_endpoint_url},
-                {"key": "R2_BUCKET_NAME", "value": cfg.r2_bucket_name},
-                {"key": "R2_ACCESS_KEY_ID", "value": cfg.r2_access_key_id},
-                {"key": "R2_SECRET_ACCESS_KEY", "value": cfg.r2_secret_access_key},
-                {"key": "RUNPOD_WEBHOOK_SECRET", "value": cfg.runpod_webhook_secret},
-            ],
-        }
+    body: dict[str, Any] = {
+        "name": f"audiobook-train-{str(voice_id)[:8]}",
+        "image": (
+            cfg.runpod_training_image or "ghcr.io/kelvinhokahim/logocentrism-tts-worker:latest"
+        ),
+        "args": docker_args,
+        "cloud": "SECURE",
+        "gpu": {
+            "id": cfg.runpod_training_gpu_type,
+            "count": 1,
+            "minCudaVersion": "12.4",
+        },
+        "env": {
+            "R2_ENDPOINT_URL": cfg.r2_endpoint_url,
+            "R2_BUCKET_NAME": cfg.r2_bucket_name,
+            "R2_ACCESS_KEY_ID": cfg.r2_access_key_id,
+            "R2_SECRET_ACCESS_KEY": cfg.r2_secret_access_key,
+            "RUNPOD_WEBHOOK_SECRET": cfg.runpod_webhook_secret,
+        },
     }
     owns_client = http_client is None
     client = http_client or httpx.AsyncClient(timeout=30.0)
     try:
         resp = await client.post(
-            RUNPOD_GRAPHQL_URL,
+            f"{RUNPOD_REST_API_BASE}/pods",
             headers={
                 "Authorization": f"Bearer {cfg.runpod_api_key}",
+                "Accept": "application/json",
                 "Content-Type": "application/json",
+                "User-Agent": RUNPOD_USER_AGENT,
             },
-            json={"query": mutation, "variables": variables},
+            json=body,
         )
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            raise RunPodDispatchError(
+                f"RunPod pod create failed ({resp.status_code}): {resp.text}"
+            )
         return dict(resp.json())
     finally:
         if owns_client:

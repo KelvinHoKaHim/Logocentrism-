@@ -112,14 +112,13 @@ async def test_ondemand_training_pod_command_auto_terminates() -> None:
     def _handler(request: httpx.Request) -> httpx.Response:
         assert "api_key" not in request.url.params
         assert request.headers.get("Authorization") == "Bearer rp-key"
+        assert request.headers.get("User-Agent") == "runpod-python/2.5.0"
+        assert request.method == "POST"
+        assert request.url.path == "/v2/pods"
         captured.append(json.loads(request.content.decode("utf-8")))
         return httpx.Response(
-            200,
-            json={
-                "data": {
-                    "podFindAndDeployOnDemand": {"id": "pod-abc", "desiredStatus": "RUNNING"}
-                }
-            },
+            201,
+            json={"id": "pod-abc", "desiredStatus": "RUNNING"},
         )
 
     cfg = Settings(
@@ -135,9 +134,10 @@ async def test_ondemand_training_pod_command_auto_terminates() -> None:
             http_client=http_client,
         )
 
-    assert res["data"]["podFindAndDeployOnDemand"]["id"] == "pod-abc"
-    assert captured[0]["variables"]["input"]["gpuTypeId"] == "NVIDIA L4"
-    assert "runpodctl remove pod" in captured[0]["variables"]["input"]["dockerArgs"]
+    assert res["id"] == "pod-abc"
+    assert captured[0]["gpu"] == {"id": "NVIDIA L4", "count": 1, "minCudaVersion": "12.4"}
+    assert captured[0]["cloud"] == "SECURE"
+    assert "runpodctl remove pod" in captured[0]["args"]
 
 
 def test_tts_provider_fallback_to_mock_and_chapter_webhook_restitch(tmp_path: Path) -> None:

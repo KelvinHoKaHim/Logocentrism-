@@ -10,7 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 from botocore.exceptions import ClientError
@@ -70,6 +70,7 @@ def _select_pooler_database_url(
     db_pass: str,
 ) -> str:
     """Build an IPv4-compatible postgresql+asyncpg URL preferring session mode on port 5432."""
+    encoded_pass = quote(db_pass, safe="")
     selected: dict[str, Any] | None = None
     for cfg in pooler_configs:
         if not isinstance(cfg, dict):
@@ -84,10 +85,12 @@ def _select_pooler_database_url(
         db_user = str(selected.get("db_user") or f"postgres.{project_ref}")
         db_host = str(selected["db_host"])
         db_port = int(selected.get("db_port") or 5432)
+        if "pooler.supabase.com" in db_host and db_port == 6543:
+            db_port = 5432
         db_name = str(selected.get("db_name") or "postgres")
-        return f"postgresql+asyncpg://{db_user}:{db_pass}@{db_host}:{db_port}/{db_name}"
+        return f"postgresql+asyncpg://{db_user}:{encoded_pass}@{db_host}:{db_port}/{db_name}"
 
-    return f"postgresql+asyncpg://postgres:{db_pass}@db.{project_ref}.supabase.co:5432/postgres"
+    return f"postgresql+asyncpg://postgres:{encoded_pass}@db.{project_ref}.supabase.co:5432/postgres"
 
 
 async def provision_supabase_project(
@@ -100,7 +103,7 @@ async def provision_supabase_project(
     reset_db_password_if_existing: bool = True,
     migrations_dir: Path | None = None,
     poll_interval_s: float = 5.0,
-    max_wait_s: float = 180.0,
+    max_wait_s: float = 240.0,
     http_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     """Create/reuse a Supabase project, fetch API/JWT/DB settings, and apply SQL migrations."""
@@ -117,34 +120,49 @@ async def provision_supabase_project(
     owns_client = http_client is None
     client = http_client or httpx.AsyncClient(timeout=30.0)
     try:
-        # 1. Resolve organization ID
-        org_id = organization_id
-        if not org_id:
+        # 1. Resolve organization slug/ID (auto-create when the account has zero orgs)
+        if organization_id:
+            org_slug = organization_id
+            org_id = organization_id
+        else:
             orgs_resp = await client.get(f"{SUPABASE_API_BASE}/organizations", headers=headers)
             orgs_resp.raise_for_status()
             orgs = list(orgs_resp.json())
             if not orgs:
-                raise RuntimeError("No Supabase organizations found for this account.")
-            org_id = str(orgs[0]["id"])
+                create_org_resp = await client.post(
+                    f"{SUPABASE_API_BASE}/organizations",
+                    headers=headers,
+                    json={"name": "Audiobook Studio"},
+                )
+                create_org_resp.raise_for_status()
+                org = dict(create_org_resp.json())
+            else:
+                org = dict(orgs[0])
+            org_slug = str(org.get("slug") or org["id"])
+            org_id = str(org.get("id") or org_slug)
 
         # 2. Reuse existing active project with same name or create a new one
         projects_resp = await client.get(f"{SUPABASE_API_BASE}/projects", headers=headers)
         projects_resp.raise_for_status()
         projects = list(projects_resp.json())
 
+        org_identifiers = {org_slug, org_id}
         existing = next(
             (
                 proj
                 for proj in projects
                 if proj.get("name") == project_name
-                and proj.get("organization_id") == org_id
+                and (
+                    proj.get("organization_slug") in org_identifiers
+                    or proj.get("organization_id") in org_identifiers
+                )
                 and str(proj.get("status", "")).upper() not in _INACTIVE_PROJECT_STATUSES
             ),
             None,
         )
 
         if existing is not None:
-            project_ref = str(existing["id"])
+            project_ref = str(existing.get("ref") or existing["id"])
             actual_region = str(existing.get("region") or region)
             created = False
             if reset_db_password_if_existing and db_password is None:
@@ -160,14 +178,14 @@ async def provision_supabase_project(
                 headers=headers,
                 json={
                     "name": project_name,
-                    "organization_id": org_id,
+                    "organization_slug": org_slug,
                     "db_pass": db_pass,
                     "region": region,
                 },
             )
             create_resp.raise_for_status()
             created_payload = dict(create_resp.json())
-            project_ref = str(created_payload["id"])
+            project_ref = str(created_payload.get("ref") or created_payload["id"])
             actual_region = str(created_payload.get("region") or region)
             created = True
 
@@ -190,19 +208,42 @@ async def provision_supabase_project(
                 )
             await asyncio.sleep(poll_interval_s)
 
-        # 4. Fetch API keys, JWT secret, and IPv4 pooler database URI
+        # 4. Fetch API keys (revealed), JWT secret, and IPv4 pooler database URI
         keys_resp = await client.get(
             f"{SUPABASE_API_BASE}/projects/{project_ref}/api-keys",
             headers=headers,
+            params={"reveal": "true"},
         )
         keys_resp.raise_for_status()
         api_keys = list(keys_resp.json())
         anon_key = next(
-            (str(k["api_key"]) for k in api_keys if k.get("name") == "anon"),
+            (
+                str(k["api_key"])
+                for k in api_keys
+                if k.get("name") == "anon" and k.get("api_key")
+            ),
+            "",
+        ) or next(
+            (
+                str(k["api_key"])
+                for k in api_keys
+                if k.get("type") == "publishable" and k.get("api_key")
+            ),
             "",
         )
         service_role_key = next(
-            (str(k["api_key"]) for k in api_keys if k.get("name") == "service_role"),
+            (
+                str(k["api_key"])
+                for k in api_keys
+                if k.get("name") == "service_role" and k.get("api_key")
+            ),
+            "",
+        ) or next(
+            (
+                str(k["api_key"])
+                for k in api_keys
+                if k.get("type") == "secret" and k.get("api_key")
+            ),
             "",
         )
 
@@ -253,6 +294,15 @@ async def provision_supabase_project(
             await client.aclose()
 
 
+def _format_env_value(value: str) -> str:
+    if any(ch.isspace() for ch in value) and not (
+        len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}
+    ):
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return value
+
+
 def upsert_env_file(env_path: Path, updates: dict[str, str]) -> None:
     """Atomically write/update key=value pairs in env_path with 0600 permissions."""
     resolved = env_path.resolve()
@@ -273,14 +323,14 @@ def upsert_env_file(env_path: Path, updates: dict[str, str]) -> None:
             continue
         key = line.split("=", 1)[0].strip()
         if key in updates:
-            output_lines.append(f"{key}={updates[key]}")
+            output_lines.append(f"{key}={_format_env_value(updates[key])}")
             seen.add(key)
         else:
             output_lines.append(line)
 
     for key, value in updates.items():
         if key not in seen:
-            output_lines.append(f"{key}={value}")
+            output_lines.append(f"{key}={_format_env_value(value)}")
 
     content = "\n".join(output_lines) + "\n"
     resolved.parent.mkdir(parents=True, exist_ok=True)

@@ -11,8 +11,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+from pathlib import Path
 
 from app.config import get_settings
+from app.services.cloud_provisioner import upsert_env_file
 from app.services.tts.benchmark import deploy_serverless_endpoint
 
 
@@ -30,6 +32,12 @@ def main() -> int:
     parser.add_argument("--idle-timeout", type=int, default=5)
     parser.add_argument("--registry-auth-id", default="")
     parser.add_argument("--no-flashboot", action="store_true")
+    parser.add_argument(
+        "--write-env",
+        type=Path,
+        default=None,
+        help="Optional path to persist RUNPOD_TTS_ENDPOINT_ID (0600 permissions).",
+    )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
@@ -49,6 +57,8 @@ def main() -> int:
 
     settings = get_settings()
     result = asyncio.run(deploy_serverless_endpoint(settings=settings, **payload))
+    if args.write_env is not None:
+        upsert_env_file(args.write_env, {"RUNPOD_TTS_ENDPOINT_ID": result["endpoint_id"]})
     print(json.dumps(result, indent=2))
     print(f"RUNPOD_TTS_ENDPOINT_ID={result['endpoint_id']}")
     return 0

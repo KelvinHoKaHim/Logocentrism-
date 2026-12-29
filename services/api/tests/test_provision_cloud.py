@@ -95,23 +95,32 @@ async def test_provision_supabase_project_creates_polls_and_migrates(tmp_path: P
         method = request.method
 
         if method == "GET" and path == "/v1/organizations":
-            return httpx.Response(200, json=[{"id": "org-1", "name": "Personal"}])
+            return httpx.Response(
+                200, json=[{"id": "org-1", "slug": "personal-slug", "name": "Personal"}]
+            )
         if method == "GET" and path == "/v1/projects":
             return httpx.Response(200, json=[])
         if method == "POST" and path == "/v1/projects":
             body = json.loads(request.content.decode("utf-8"))
             assert body["name"] == "audiobook-studio"
-            assert body["organization_id"] == "org-1"
+            assert body["organization_slug"] == "personal-slug"
+            assert "organization_id" not in body
             assert body["region"] == "ap-southeast-1"
             return httpx.Response(
                 201,
-                json={"id": "projref123", "region": "ap-southeast-1", "status": "COMING_UP"},
+                json={
+                    "id": "projref123",
+                    "ref": "projref123",
+                    "region": "ap-southeast-1",
+                    "status": "COMING_UP",
+                },
             )
         if method == "GET" and path == "/v1/projects/projref123":
             status_polls += 1
             state = "COMING_UP" if status_polls == 1 else "ACTIVE_HEALTHY"
             return httpx.Response(200, json={"id": "projref123", "status": state})
         if method == "GET" and path == "/v1/projects/projref123/api-keys":
+            assert request.url.params.get("reveal") == "true"
             return httpx.Response(
                 200,
                 json=[
@@ -174,6 +183,89 @@ async def test_provision_supabase_project_creates_polls_and_migrates(tmp_path: P
     assert status_polls == 2
 
 
+async def test_provision_supabase_project_auto_creates_org_when_empty(tmp_path: Path) -> None:
+    migrations_dir = tmp_path / "migrations"
+    migrations_dir.mkdir()
+    (migrations_dir / "001_init.sql").write_text("SELECT 1;", encoding="utf-8")
+
+    org_created = False
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal org_created
+        path = request.url.path
+        method = request.method
+
+        if method == "GET" and path == "/v1/organizations":
+            return httpx.Response(200, json=[])
+        if method == "POST" and path == "/v1/organizations":
+            body = json.loads(request.content.decode("utf-8"))
+            assert body == {"name": "Audiobook Studio"}
+            org_created = True
+            return httpx.Response(
+                201,
+                json={"id": "org-new", "slug": "org-slug", "name": "Audiobook Studio"},
+            )
+        if method == "GET" and path == "/v1/projects":
+            return httpx.Response(200, json=[])
+        if method == "POST" and path == "/v1/projects":
+            body = json.loads(request.content.decode("utf-8"))
+            assert body["organization_slug"] == "org-slug"
+            return httpx.Response(
+                201,
+                json={"id": "ref-new", "ref": "ref-new", "region": "ap-southeast-1"},
+            )
+        if method == "GET" and path == "/v1/projects/ref-new":
+            return httpx.Response(200, json={"ref": "ref-new", "status": "ACTIVE_HEALTHY"})
+        if method == "GET" and path == "/v1/projects/ref-new/api-keys":
+            assert request.url.params.get("reveal") == "true"
+            return httpx.Response(
+                200,
+                json=[
+                    {"name": "anon", "api_key": None},
+                    {"name": "default", "type": "publishable", "api_key": "sb_pub"},
+                    {"name": "default", "type": "secret", "api_key": "sb_sec"},
+                ],
+            )
+        if method == "GET" and path == "/v1/projects/ref-new/postgrest":
+            return httpx.Response(200, json={"jwt_secret": "jwt-new"})
+        if method == "GET" and path == "/v1/projects/ref-new/config/database/pooler":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "pool_mode": "transaction",
+                        "db_host": "aws-0-ap-southeast-1.pooler.supabase.com",
+                        "db_port": 6543,
+                        "db_user": "postgres.ref-new",
+                        "db_name": "postgres",
+                    }
+                ],
+            )
+        if method == "POST" and path == "/v1/projects/ref-new/database/query":
+            return httpx.Response(201, json=[])
+        raise AssertionError(f"Unexpected request: {method} {path}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        result = await provision_supabase_project(
+            access_token="sbp_test",
+            db_password="pw with@sym",
+            migrations_dir=migrations_dir,
+            poll_interval_s=0.0,
+            max_wait_s=5.0,
+            http_client=client,
+        )
+
+    assert org_created is True
+    assert result["project_ref"] == "ref-new"
+    assert result["anon_key"] == "sb_pub"
+    assert result["service_role_key"] == "sb_sec"
+    assert result["database_url"] == (
+        "postgresql+asyncpg://postgres.ref-new:pw%20with%40sym"
+        "@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres"
+    )
+    assert result["migrations_applied"] == ["001_init.sql"]
+
+
 def test_upsert_env_file_copies_example_and_sets_0600(tmp_path: Path) -> None:
     example = tmp_path / ".env.example"
     example.write_text(
@@ -188,6 +280,8 @@ def test_upsert_env_file_copies_example_and_sets_0600(tmp_path: Path) -> None:
             "STORAGE_MODE": "r2",
             "R2_BUCKET_NAME": "audiobook-studio",
             "NEW_KEY": "new-value",
+            "RUNPOD_TRAINING_GPU_TYPE": "NVIDIA L4",
+            "ALREADY_QUOTED": '"NVIDIA A100"',
         },
     )
 
@@ -196,5 +290,7 @@ def test_upsert_env_file_copies_example_and_sets_0600(tmp_path: Path) -> None:
     assert "STORAGE_MODE=r2" in text
     assert "R2_BUCKET_NAME=audiobook-studio" in text
     assert "NEW_KEY=new-value" in text
+    assert 'RUNPOD_TRAINING_GPU_TYPE="NVIDIA L4"' in text
+    assert 'ALREADY_QUOTED="NVIDIA A100"' in text
     mode = stat.S_IMODE(env_path.stat().st_mode)
     assert mode == 0o600

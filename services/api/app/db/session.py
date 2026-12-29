@@ -28,7 +28,10 @@ def _enable_sqlite_foreign_keys(dbapi_connection: Any, _connection_record: Any) 
 def create_db_engine(database_url: str | None = None) -> AsyncEngine:
     """Create an AsyncEngine with SQLite foreign-key enforcement when applicable."""
     url = database_url or get_settings().database_url
-    engine = create_async_engine(url, pool_pre_ping=True)
+    kwargs: dict[str, Any] = {"pool_pre_ping": True}
+    if url.startswith("postgresql") and ("pooler.supabase.com" in url or ":6543" in url):
+        kwargs["connect_args"] = {"statement_cache_size": 0}
+    engine = create_async_engine(url, **kwargs)
     if url.startswith("sqlite"):
         event.listen(engine.sync_engine, "connect", _enable_sqlite_foreign_keys)
     return engine
