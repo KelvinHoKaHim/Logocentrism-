@@ -77,6 +77,8 @@ async def test_deploy_serverless_endpoint_sends_flashboot_and_r2_env() -> None:
     captured: list[dict] = []
 
     def _handler(request: httpx.Request) -> httpx.Response:
+        assert "api_key" not in request.url.params
+        assert request.headers.get("Authorization") == "Bearer rp-test-key"
         body = json.loads(request.content.decode("utf-8"))
         captured.append(body)
         if "SaveTemplate" in body["query"]:

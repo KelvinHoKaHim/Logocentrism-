@@ -110,6 +110,8 @@ async def test_ondemand_training_pod_command_auto_terminates() -> None:
     captured: list[dict[str, Any]] = []
 
     def _handler(request: httpx.Request) -> httpx.Response:
+        assert "api_key" not in request.url.params
+        assert request.headers.get("Authorization") == "Bearer rp-key"
         captured.append(json.loads(request.content.decode("utf-8")))
         return httpx.Response(
             200,

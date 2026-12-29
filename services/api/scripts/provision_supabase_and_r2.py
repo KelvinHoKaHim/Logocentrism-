@@ -34,7 +34,17 @@ from app.services.cloud_provisioner import (
 from app.services.storage import R2StorageBackend
 from app.services.tts import MockTTSProvider
 
-DEFAULT_R2_ENDPOINT = "https://f465bb26b786fbc37d56a34c124a288f.r2.cloudflarestorage.com"
+
+def _resolve_r2_endpoint(cli_value: str) -> str:
+    if cli_value.strip():
+        return cli_value.strip()
+    env_url = os.environ.get("R2_ENDPOINT_URL", "").strip()
+    if env_url:
+        return env_url
+    account_id = os.environ.get("R2_ACCOUNT_ID", "").strip()
+    if account_id:
+        return f"https://{account_id}.r2.cloudflarestorage.com"
+    return ""
 
 
 async def _run_demo_seed(
@@ -94,8 +104,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--r2-endpoint",
-        default=os.environ.get("R2_ENDPOINT_URL") or DEFAULT_R2_ENDPOINT,
-        help="Cloudflare R2 S3 endpoint URL.",
+        default="",
+        help="Cloudflare R2 S3 endpoint URL (defaults to R2_ENDPOINT_URL or R2_ACCOUNT_ID).",
     )
     parser.add_argument(
         "--r2-bucket",
@@ -136,6 +146,7 @@ def main() -> int:
     args = parser.parse_args()
 
     sb_token = os.environ.get("SUPABASE_ACCESS_TOKEN", "").strip()
+    r2_endpoint = _resolve_r2_endpoint(args.r2_endpoint)
     r2_access_key = os.environ.get("R2_ACCESS_KEY_ID", "").strip()
     r2_secret_key = os.environ.get("R2_SECRET_ACCESS_KEY", "").strip()
 
@@ -143,6 +154,7 @@ def main() -> int:
         name
         for name, val in (
             ("SUPABASE_ACCESS_TOKEN", sb_token),
+            ("R2_ENDPOINT_URL", r2_endpoint),
             ("R2_ACCESS_KEY_ID", r2_access_key),
             ("R2_SECRET_ACCESS_KEY", r2_secret_key),
         )
@@ -168,7 +180,7 @@ def main() -> int:
     # 2. Ensure Cloudflare R2 bucket exists & apply verified 7-day temp-upload lifecycle rules
     s3_client = boto3.client(
         "s3",
-        endpoint_url=args.r2_endpoint,
+        endpoint_url=r2_endpoint,
         aws_access_key_id=r2_access_key,
         aws_secret_access_key=r2_secret_key,
         region_name="auto",
@@ -183,7 +195,7 @@ def main() -> int:
             _run_demo_seed(
                 database_url=sb_info["database_url"],
                 r2_bucket=args.r2_bucket,
-                r2_endpoint=args.r2_endpoint,
+                r2_endpoint=r2_endpoint,
                 r2_access_key_id=r2_access_key,
                 r2_secret_access_key=r2_secret_key,
                 bootstrap_speech=args.bootstrap_speech,
@@ -194,7 +206,7 @@ def main() -> int:
     # 4. Optionally write/update .env (never prints secret values)
     env_written_to: str | None = None
     if args.write_env is not None:
-        account_id = extract_r2_account_id(args.r2_endpoint)
+        account_id = extract_r2_account_id(r2_endpoint)
         env_updates = {
             "STORAGE_MODE": "r2",
             "DATABASE_URL": sb_info["database_url"],
@@ -205,7 +217,7 @@ def main() -> int:
             "EXPO_PUBLIC_SUPABASE_URL": sb_info["supabase_url"],
             "EXPO_PUBLIC_SUPABASE_ANON_KEY": sb_info["anon_key"],
             "R2_ACCOUNT_ID": account_id,
-            "R2_ENDPOINT_URL": args.r2_endpoint,
+            "R2_ENDPOINT_URL": r2_endpoint,
             "R2_ACCESS_KEY_ID": r2_access_key,
             "R2_SECRET_ACCESS_KEY": r2_secret_key,
             "R2_BUCKET_NAME": args.r2_bucket,

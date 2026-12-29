@@ -53,8 +53,8 @@ class _MockR2Client:
 
 def test_extract_r2_account_id() -> None:
     assert (
-        extract_r2_account_id("https://f465bb26b786fbc37d56a34c124a288f.r2.cloudflarestorage.com")
-        == "f465bb26b786fbc37d56a34c124a288f"
+        extract_r2_account_id("https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com")
+        == "0123456789abcdef0123456789abcdef"
     )
     assert extract_r2_account_id("https://cdn.example.com") == ""
 

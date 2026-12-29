@@ -271,7 +271,10 @@ async def launch_ondemand_training_pod(
     try:
         resp = await client.post(
             RUNPOD_GRAPHQL_URL,
-            params={"api_key": cfg.runpod_api_key},
+            headers={
+                "Authorization": f"Bearer {cfg.runpod_api_key}",
+                "Content-Type": "application/json",
+            },
             json={"query": mutation, "variables": variables},
         )
         resp.raise_for_status()

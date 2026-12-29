@@ -281,12 +281,16 @@ async def deploy_serverless_endpoint(
     }
     """
 
+    auth_headers = {
+        "Authorization": f"Bearer {cfg.runpod_api_key}",
+        "Content-Type": "application/json",
+    }
     owns_client = http_client is None
     client = http_client or httpx.AsyncClient(timeout=30.0)
     try:
         tpl_resp = await client.post(
             RUNPOD_GRAPHQL_URL,
-            params={"api_key": cfg.runpod_api_key},
+            headers=auth_headers,
             json={"query": template_mutation, "variables": template_variables},
         )
         tpl_resp.raise_for_status()
@@ -310,7 +314,7 @@ async def deploy_serverless_endpoint(
         }
         ep_resp = await client.post(
             RUNPOD_GRAPHQL_URL,
-            params={"api_key": cfg.runpod_api_key},
+            headers=auth_headers,
             json={"query": endpoint_mutation, "variables": ep_variables},
         )
         ep_resp.raise_for_status()
