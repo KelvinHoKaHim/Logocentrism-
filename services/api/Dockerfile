@@ -7,6 +7,9 @@ RUN npx expo export --platform web
 
 FROM python:3.12-slim-bookworm
 
+LABEL org.opencontainers.image.source="https://github.com/KelvinHoKaHim/Logocentrism-" \
+      org.opencontainers.image.description="Audiobook Studio FastAPI + Web SPA"
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
