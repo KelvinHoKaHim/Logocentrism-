@@ -161,6 +161,6 @@
   - **Scope:** Build Expo Dev Client (`eas build`), test on physical phone: screen-lock playback, AirPods next/prev track, phone call interruption recovery, offline `.m4b` airplane-mode playback, and Cantonese/English font rendering.
   - **Verification:** Zero audio dropouts across 30 minutes of locked-screen playback and chapter transitions.
 
-- [ ] **T7.3 — Deploy Production Backend & Cost Guardrails**
+- [x] **T7.3 — Deploy Production Backend & Cost Guardrails**
   - **Scope:** Deploy FastAPI + ARQ worker to Fly.io/Railway (HK/Singapore region), add per-user daily token/GPU rate limits, alert if a book exceeds $3 estimated processing cost, and verify R2 lifecycle rules for temp uploads.
   - **Verification:** Full 1-chapter real PDF/EPUB run succeeds end-to-end from mobile client to synced playback.
