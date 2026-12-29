@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import FileResponse
 
 from app.services.storage import LocalDiskStorageBackend, StorageBackend, StorageNotFoundError
 from app.tasks.pipeline import get_storage_dep
@@ -53,7 +54,7 @@ async def local_storage_get(
             detail="Local storage endpoint is disabled when STORAGE_MODE != local.",
         )
     try:
-        data = storage.get_bytes(key)
+        file_path = storage.resolve_local_path(key)
     except StorageNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
@@ -65,4 +66,4 @@ async def local_storage_get(
         if lowered.endswith(suffix):
             media_type = ctype
             break
-    return Response(content=data, media_type=media_type)
+    return FileResponse(file_path, media_type=media_type)

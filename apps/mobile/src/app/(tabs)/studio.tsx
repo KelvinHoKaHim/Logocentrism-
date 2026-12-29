@@ -87,6 +87,18 @@ export default function StudioScreen() {
     });
   };
 
+  const handleLoadSampleBook = () => {
+    const demoKey =
+      books.find((b) => b.source_r2_key.endsWith('.epub'))?.source_r2_key ??
+      'uploads/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-00000000d001/source.epub';
+    setPickedFile({
+      uri: `${apiClient.baseUrl}/v1/local-storage/${demoKey}`,
+      name: 'Victoria_Harbour_Nocturne.epub',
+      format: 'epub',
+      sizeBytes: 42_000,
+    });
+  };
+
   const needsCasting = books.filter((b) => b.status === 'awaiting_cast_review');
   const inProgress = books.filter((b) =>
     ['uploaded', 'parsing', 'directing', 'rendering'].includes(b.status),
@@ -120,17 +132,12 @@ export default function StudioScreen() {
           <Pressable
             onPress={(e) => {
               e.stopPropagation();
-              setPickedFile({
-                uri: null,
-                name: 'Kowloon_Night_Ferry_Sample.epub',
-                format: 'epub',
-                sizeBytes: 420_000,
-              });
+              handleLoadSampleBook();
             }}
             style={[styles.sampleLink, { backgroundColor: colors.chipBg }]}
           >
             <Text style={[styles.sampleLinkText, { color: colors.primaryInk }]}>
-              Try Sample EPUB
+              Try Sample Bilingual EPUB
             </Text>
           </Pressable>
         </Pressable>

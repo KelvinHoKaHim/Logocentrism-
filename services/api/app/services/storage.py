@@ -177,10 +177,13 @@ class LocalDiskStorageBackend(StorageBackend):
         return clean_key
 
     def get_bytes(self, key: str) -> bytes:
+        return self.resolve_local_path(key).read_bytes()
+
+    def resolve_local_path(self, key: str) -> Path:
         target = self._resolve_key(key)
         if not target.is_file():
             raise StorageNotFoundError(f"Object not found: {key}")
-        return target.read_bytes()
+        return target
 
     def object_exists(self, key: str) -> bool:
         return self._resolve_key(key).is_file()

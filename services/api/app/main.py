@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 
 from app.config import get_settings
 from app.routers import books, local_storage, playback, voices, webhooks
@@ -41,6 +44,25 @@ def create_app() -> FastAPI:
     application.include_router(playback.router)
     application.include_router(webhooks.router)
     application.include_router(local_storage.router)
+
+    settings = get_settings()
+    dist_dir = (
+        Path(settings.web_dist_path).resolve()
+        if settings.web_dist_path
+        else (Path(__file__).resolve().parents[3] / "apps" / "mobile" / "dist").resolve()
+    )
+    index_file = dist_dir / "index.html"
+    if index_file.is_file():
+
+        @application.get("/{full_path:path}", include_in_schema=False)
+        async def serve_spa(full_path: str) -> FileResponse:
+            if full_path == "v1" or full_path.startswith("v1/"):
+                raise HTTPException(status_code=404, detail="Not Found")
+            if full_path:
+                candidate = (dist_dir / full_path).resolve()
+                if candidate.is_relative_to(dist_dir) and candidate.is_file():
+                    return FileResponse(candidate)
+            return FileResponse(index_file)
 
     return application
 

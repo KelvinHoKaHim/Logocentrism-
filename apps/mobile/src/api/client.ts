@@ -23,10 +23,46 @@ import type {
 } from './generated';
 import { supabase } from './supabase';
 
-const API_BASE_URL = (process.env.EXPO_PUBLIC_API_BASE_URL ?? 'http://localhost:8000').replace(
-  /\/$/,
-  '',
-);
+const API_BASE_URL = (
+  process.env.EXPO_PUBLIC_API_BASE_URL ??
+  (typeof window !== 'undefined' && window.location?.origin
+    ? window.location.origin
+    : 'http://localhost:8000')
+).replace(/\/$/, '');
+
+export function normalizeMediaUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  if (typeof window !== 'undefined') {
+    return url.replace(/^http:\/\/(127\.0\.0\.1|localhost):8000(?=\/|$)/, API_BASE_URL);
+  }
+  return url;
+}
+
+function normalizeVoice(voice: VoiceResponse): VoiceResponse {
+  return {
+    ...voice,
+    sample_url: normalizeMediaUrl(voice.sample_url),
+    emotion_clips: (voice.emotion_clips ?? []).map((clip) => ({
+      ...clip,
+      audio_url: normalizeMediaUrl(clip.audio_url),
+    })),
+  };
+}
+
+function normalizeBook(book: BookResponse): BookResponse {
+  return {
+    ...book,
+    cover_url: normalizeMediaUrl(book.cover_url),
+    m4b_url: normalizeMediaUrl(book.m4b_url),
+  };
+}
+
+function normalizePresign(res: PresignUploadResponse): PresignUploadResponse {
+  return {
+    ...res,
+    upload_url: normalizeMediaUrl(res.upload_url) ?? res.upload_url,
+  };
+}
 
 async function buildHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
@@ -110,61 +146,69 @@ export const apiClient = {
     if (filters?.trained_only) params.set('trained_only', 'true');
     const qs = params.toString();
     try {
-      return await requestJson<VoiceResponse[]>(`/v1/voices${qs ? `?${qs}` : ''}`);
+      const list = await requestJson<VoiceResponse[]>(`/v1/voices${qs ? `?${qs}` : ''}`);
+      return list.map(normalizeVoice);
     } catch {
       return filterDemoVoices(DEMO_STARTER_VOICES, filters);
     }
   },
 
-  presignVoiceUpload(body: VoicePresignRequest): Promise<PresignUploadResponse> {
-    return requestJson<PresignUploadResponse>('/v1/voices/presign-upload', {
+  async presignVoiceUpload(body: VoicePresignRequest): Promise<PresignUploadResponse> {
+    const res = await requestJson<PresignUploadResponse>('/v1/voices/presign-upload', {
       method: 'POST',
       body: JSON.stringify(body),
     });
+    return normalizePresign(res);
   },
 
-  createVoice(body: CreateVoiceRequest): Promise<VoiceResponse> {
-    return requestJson<VoiceResponse>('/v1/voices', {
+  async createVoice(body: CreateVoiceRequest): Promise<VoiceResponse> {
+    const res = await requestJson<VoiceResponse>('/v1/voices', {
       method: 'POST',
       body: JSON.stringify(body),
     });
+    return normalizeVoice(res);
   },
 
-  updateVoice(voiceId: string, body: UpdateVoiceRequest): Promise<VoiceResponse> {
-    return requestJson<VoiceResponse>(`/v1/voices/${voiceId}`, {
+  async updateVoice(voiceId: string, body: UpdateVoiceRequest): Promise<VoiceResponse> {
+    const res = await requestJson<VoiceResponse>(`/v1/voices/${voiceId}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
     });
+    return normalizeVoice(res);
   },
 
-  upsertEmotionClip(
+  async upsertEmotionClip(
     voiceId: string,
     slot: string,
     body: UpsertEmotionClipRequest,
   ): Promise<EmotionClipResponse> {
-    return requestJson<EmotionClipResponse>(`/v1/voices/${voiceId}/emotions/${slot}`, {
+    const res = await requestJson<EmotionClipResponse>(`/v1/voices/${voiceId}/emotions/${slot}`, {
       method: 'PUT',
       body: JSON.stringify(body),
     });
+    return { ...res, audio_url: normalizeMediaUrl(res.audio_url) };
   },
 
-  trainVoice(voiceId: string): Promise<VoiceResponse> {
-    return requestJson<VoiceResponse>(`/v1/voices/${voiceId}/train`, {
+  async trainVoice(voiceId: string): Promise<VoiceResponse> {
+    const res = await requestJson<VoiceResponse>(`/v1/voices/${voiceId}/train`, {
       method: 'POST',
     });
+    return normalizeVoice(res);
   },
 
-  previewVoice(voiceId: string, body: PreviewVoiceRequest): Promise<PreviewVoiceResponse> {
-    return requestJson<PreviewVoiceResponse>(`/v1/voices/${voiceId}/preview`, {
+  async previewVoice(voiceId: string, body: PreviewVoiceRequest): Promise<PreviewVoiceResponse> {
+    const res = await requestJson<PreviewVoiceResponse>(`/v1/voices/${voiceId}/preview`, {
       method: 'POST',
       body: JSON.stringify(body),
     });
+    return { ...res, audio_url: normalizeMediaUrl(res.audio_url) ?? res.audio_url };
   },
 
   // --- Books & Studio ---
   async listBooks(): Promise<BookResponse[]> {
     try {
-      return await requestJson<BookResponse[]>('/v1/books');
+      const list = await requestJson<BookResponse[]>('/v1/books');
+      return list.map(normalizeBook);
     } catch {
       return DEMO_BOOKS;
     }
@@ -172,24 +216,27 @@ export const apiClient = {
 
   async getBook(bookId: string): Promise<BookResponse> {
     try {
-      return await requestJson<BookResponse>(`/v1/books/${bookId}`);
+      const res = await requestJson<BookResponse>(`/v1/books/${bookId}`);
+      return normalizeBook(res);
     } catch {
       return DEMO_BOOKS.find((b) => b.id === bookId) ?? DEMO_BOOKS[0];
     }
   },
 
-  presignBookUpload(body: BookPresignRequest): Promise<PresignUploadResponse> {
-    return requestJson<PresignUploadResponse>('/v1/books/presign-upload', {
+  async presignBookUpload(body: BookPresignRequest): Promise<PresignUploadResponse> {
+    const res = await requestJson<PresignUploadResponse>('/v1/books/presign-upload', {
       method: 'POST',
       body: JSON.stringify(body),
     });
+    return normalizePresign(res);
   },
 
-  createBook(body: CreateBookRequest): Promise<BookResponse> {
-    return requestJson<BookResponse>('/v1/books', {
+  async createBook(body: CreateBookRequest): Promise<BookResponse> {
+    const res = await requestJson<BookResponse>('/v1/books', {
       method: 'POST',
       body: JSON.stringify(body),
     });
+    return normalizeBook(res);
   },
 
   async getBookCast(bookId: string): Promise<BookCastResponse> {
@@ -215,18 +262,24 @@ export const apiClient = {
     return requestJson<ChapterScriptResponse>(`/v1/books/${bookId}/chapters/${chapterId}/script`);
   },
 
-  renderBook(bookId: string): Promise<BookResponse> {
-    return requestJson<BookResponse>(`/v1/books/${bookId}/render`, {
+  async renderBook(bookId: string): Promise<BookResponse> {
+    const res = await requestJson<BookResponse>(`/v1/books/${bookId}/render`, {
       method: 'POST',
     });
+    return normalizeBook(res);
   },
 
   // --- Playback & Line Fixing ---
   async getChapterPlayback(bookId: string, chapterId: string): Promise<PlaybackResponse> {
     try {
-      return await requestJson<PlaybackResponse>(
+      const res = await requestJson<PlaybackResponse>(
         `/v1/books/${bookId}/chapters/${chapterId}/playback`,
       );
+      return {
+        ...res,
+        audio_url: normalizeMediaUrl(res.audio_url) ?? res.audio_url,
+        sync_json_url: normalizeMediaUrl(res.sync_json_url) ?? res.sync_json_url,
+      };
     } catch {
       return {
         book_id: bookId,
@@ -240,16 +293,28 @@ export const apiClient = {
     }
   },
 
-  regenerateLine(lineId: string, body: RegenerateLineRequest): Promise<RegenerateLineResponse> {
-    return requestJson<RegenerateLineResponse>(`/v1/lines/${lineId}/regenerate`, {
+  async regenerateLine(
+    lineId: string,
+    body: RegenerateLineRequest,
+  ): Promise<RegenerateLineResponse> {
+    const res = await requestJson<RegenerateLineResponse>(`/v1/lines/${lineId}/regenerate`, {
       method: 'PATCH',
       body: JSON.stringify(body),
     });
+    return {
+      ...res,
+      audio_url: normalizeMediaUrl(res.audio_url) ?? res.audio_url,
+      sync_json_url: normalizeMediaUrl(res.sync_json_url) ?? res.sync_json_url,
+    };
   },
 
-  exportM4b(bookId: string): Promise<ExportM4bResponse> {
-    return requestJson<ExportM4bResponse>(`/v1/books/${bookId}/export-m4b`, {
+  async exportM4b(bookId: string): Promise<ExportM4bResponse> {
+    const res = await requestJson<ExportM4bResponse>(`/v1/books/${bookId}/export-m4b`, {
       method: 'POST',
     });
+    return {
+      ...res,
+      m4b_url: normalizeMediaUrl(res.m4b_url) ?? res.m4b_url,
+    };
   },
 };
