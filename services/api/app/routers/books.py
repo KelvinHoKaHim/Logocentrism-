@@ -9,9 +9,15 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.auth import get_current_user_id
+from app.auth import get_current_user_id, get_optional_user_id
 from app.config import Settings, get_settings
-from app.db.demo_seed import DEMO_BOOK_ID, DEMO_CHAPTER_ID, is_shared_demo_book, seed_demo_book
+from app.db.demo_seed import (
+    DEMO_BOOK_ID,
+    DEMO_CHAPTER_ID,
+    DEMO_OWNER_USER_ID,
+    is_shared_demo_book,
+    seed_demo_book,
+)
 from app.db.models import Book, Chapter, Character, Job, PronunciationRule, ScriptLine, Voice
 from app.db.session import get_db_session
 from app.schemas.api import (
@@ -184,7 +190,7 @@ async def create_book(
 
 @router.get("", response_model=list[BookResponse])
 async def list_books(
-    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    user_id: uuid.UUID | None = Depends(get_optional_user_id),  # noqa: B008
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
     tts_provider: TTSProvider = Depends(get_tts_provider_dep),  # noqa: B008
@@ -208,21 +214,36 @@ async def list_books(
                 storage=storage,
                 tts_provider=tts_provider,
                 settings=settings,
-                owner_user_id=user_id,
+                owner_user_id=user_id or DEMO_OWNER_USER_ID,
             )
             await session.commit()
 
+    if user_id is not None and settings.auto_seed_demo:
+        owner_filter = or_(
+            Book.user_id == user_id,
+            Book.user_id == DEMO_OWNER_USER_ID,
+            Book.id == DEMO_BOOK_ID,
+        )
+    elif user_id is not None:
+        owner_filter = Book.user_id == user_id
+    else:
+        if not settings.auto_seed_demo:
+            return []
+        owner_filter = or_(Book.user_id == DEMO_OWNER_USER_ID, Book.id == DEMO_BOOK_ID)
+
     stmt = (
         select(Book)
-        .where(
-            or_(Book.user_id == user_id, Book.id == DEMO_BOOK_ID)
-            if settings.auto_seed_demo
-            else Book.user_id == user_id
-        )
+        .where(owner_filter)
         .options(selectinload(Book.chapters))
         .order_by(Book.created_at.desc())
     )
-    books = list((await session.execute(stmt)).scalars())
+    candidates = list((await session.execute(stmt)).scalars())
+    books = [
+        book
+        for book in candidates
+        if (user_id is not None and book.user_id == user_id)
+        or (settings.auto_seed_demo and is_shared_demo_book(book))
+    ]
     return [_serialize_book(book, storage) for book in books]
 
 
@@ -254,7 +275,7 @@ async def get_my_daily_usage(
 @router.get("/{book_id}", response_model=BookResponse)
 async def get_book(
     book_id: uuid.UUID,
-    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    user_id: uuid.UUID | None = Depends(get_optional_user_id),  # noqa: B008
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
 ) -> BookResponse:
@@ -265,22 +286,34 @@ async def get_book(
     ).scalar_one_or_none()
     if book is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
-    if book.user_id != user_id and not is_shared_demo_book(book):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+    if not is_shared_demo_book(book):
+        if user_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required.",
+            )
+        if book.user_id != user_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
     return _serialize_book(book, storage)
 
 
 @router.get("/{book_id}/cast", response_model=BookCastResponse)
 async def get_book_cast(
     book_id: uuid.UUID,
-    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    user_id: uuid.UUID | None = Depends(get_optional_user_id),  # noqa: B008
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
 ) -> BookCastResponse:
     book = await session.get(Book, book_id)
     if book is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
-    if book.user_id != user_id and not is_shared_demo_book(book):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+    if not is_shared_demo_book(book):
+        if user_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required.",
+            )
+        if book.user_id != user_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
     chars = list(
         (
@@ -374,14 +407,20 @@ async def update_character_voice(
 async def get_chapter_script(
     book_id: uuid.UUID,
     chapter_id: uuid.UUID,
-    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    user_id: uuid.UUID | None = Depends(get_optional_user_id),  # noqa: B008
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
 ) -> ChapterScriptResponse:
     book = await session.get(Book, book_id)
     if book is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
-    if book.user_id != user_id and not is_shared_demo_book(book):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+    if not is_shared_demo_book(book):
+        if user_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required.",
+            )
+        if book.user_id != user_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
     chapter = await session.get(Chapter, chapter_id)
     if chapter is None or chapter.book_id != book_id:

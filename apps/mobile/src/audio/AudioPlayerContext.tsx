@@ -64,7 +64,18 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       const TP = getTrackPlayer();
       if (TP && nativeActiveRef.current) {
         try {
-          const p = await TP.getProgress();
+          const p = (await TP.getProgress()) as {
+            position: number;
+            duration: number;
+            buffered: number;
+            ended?: boolean;
+            paused?: boolean;
+          };
+          if (p.ended || (p.duration > 0 && p.position >= p.duration - 0.05 && p.paused)) {
+            setPositionMs(Math.round(p.duration * 1000));
+            setIsPlaying(false);
+            return;
+          }
           setPositionMs(Math.round(p.position * 1000));
           return;
         } catch {
@@ -99,6 +110,7 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
 
   const loadChapter = useCallback(async (book: BookResponse, chapterIndex: number) => {
     const ch = book.chapters?.[chapterIndex] ?? book.chapters?.[0];
+    setIsPlaying(false);
     setActiveBook(book);
     setActiveChapterIndex(ch?.chapter_index ?? chapterIndex);
     setActiveChapterId(ch?.id ?? null);
@@ -158,15 +170,19 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
 
   const togglePlayPause = useCallback(async () => {
     const nextPlaying = !isPlaying;
-    setIsPlaying(nextPlaying);
     const TP = getTrackPlayer();
     if (nextPlaying && TP && !nativeActiveRef.current && activeBook) {
-      // Real audio not loaded yet (e.g. the default demo book): fetch it, then play.
+      // Prime iOS Safari audio element synchronously during tap gesture before awaiting fetch.
+      (TP as { unlock?: () => void }).unlock?.();
+      setIsPlaying(true);
       try {
         await loadChapter(activeBook, activeChapterIndex);
       } catch {
         // Fall back to the mock timer
       }
+      setIsPlaying(true);
+    } else {
+      setIsPlaying(nextPlaying);
     }
     if (TP && nativeActiveRef.current) {
       try {
@@ -176,7 +192,9 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
           await TP.pause();
         }
       } catch {
-        // Fallback mock timer handles playback state
+        if (nextPlaying) {
+          setIsPlaying(false);
+        }
       }
     }
   }, [isPlaying, activeBook, activeChapterIndex, loadChapter]);

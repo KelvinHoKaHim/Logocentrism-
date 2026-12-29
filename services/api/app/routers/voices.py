@@ -9,7 +9,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.auth import get_current_user_id
+from app.auth import get_current_user_id, get_optional_user_id
 from app.config import Settings, get_settings
 from app.db.demo_seed import seed_starter_voice_assets
 from app.db.models import Job, Voice, VoiceEmotionClip
@@ -92,7 +92,7 @@ async def list_voices(
     model_type: str | None = Query(default=None),
     mine_only: bool = Query(default=False),
     trained_only: bool = Query(default=False),
-    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    user_id: uuid.UUID | None = Depends(get_optional_user_id),  # noqa: B008
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
     tts_provider: TTSProvider = Depends(get_tts_provider_dep),  # noqa: B008
@@ -122,13 +122,18 @@ async def list_voices(
             )
             await session.commit()
 
+    if user_id is None:
+        if mine_only:
+            return []
+        owner_filter = Voice.is_starter.is_(True)
+    elif mine_only:
+        owner_filter = Voice.user_id == user_id
+    else:
+        owner_filter = or_(Voice.is_starter.is_(True), Voice.user_id == user_id)
+
     stmt = (
         select(Voice)
-        .where(
-            Voice.user_id == user_id
-            if mine_only
-            else or_(Voice.is_starter.is_(True), Voice.user_id == user_id)
-        )
+        .where(owner_filter)
         .options(selectinload(Voice.emotion_clips))
         .order_by(Voice.is_starter.desc(), Voice.created_at.desc())
     )
@@ -384,6 +389,7 @@ async def train_voice(
 async def preview_voice(
     voice_id: uuid.UUID,
     body: PreviewVoiceRequest,
+    user_id: uuid.UUID | None = Depends(get_optional_user_id),  # noqa: B008
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
     tts_provider: TTSProvider = Depends(get_tts_provider_dep),  # noqa: B008
@@ -396,6 +402,14 @@ async def preview_voice(
     ).scalar_one_or_none()
     if voice is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
+    if not voice.is_starter:
+        if user_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required.",
+            )
+        if voice.user_id != user_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
     voice_cfg = build_voice_config(voice, settings)
     emotion_cfg = pick_emotion_clip(voice, body.emotion_slot)

@@ -38,6 +38,7 @@ from app.services.storage import (
     voice_sovits_weights_key,
 )
 from app.services.tts import (
+    EdgeTTSProvider,
     EmotionClipConfig,
     MockTTSProvider,
     RunPodGPTSoVITSProvider,
@@ -58,6 +59,8 @@ def get_tts_provider_dep(
     """Dependency returning configured TTSProvider (mock by default)."""
     if settings.tts_provider == "mock":
         return MockTTSProvider()
+    if settings.tts_provider == "edge":
+        return EdgeTTSProvider()
     return RunPodGPTSoVITSProvider(
         api_key=settings.runpod_api_key,
         endpoint_id=settings.runpod_tts_endpoint_id,
@@ -76,6 +79,8 @@ def get_qwen_client_dep(settings: Settings | None = None) -> QwenClient | None:
 
 
 def build_voice_config(voice: Voice, settings: Settings) -> VoiceConfig:
+    profile = voice.profile_json or {}
+    langs = profile.get("languages_detected") or []
     return VoiceConfig(
         voice_id=voice.id,
         name=voice.name,
@@ -83,6 +88,8 @@ def build_voice_config(voice: Voice, settings: Settings) -> VoiceConfig:
         gpt_ckpt_r2_key=voice.gpt_ckpt_r2_key,
         sovits_pth_r2_key=voice.sovits_pth_r2_key,
         model_version=settings.tts_model_version,
+        gender=str(profile.get("gender") or "") or None,
+        primary_lang=str(langs[0]) if langs else None,
     )
 
 

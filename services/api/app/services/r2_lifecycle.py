@@ -104,3 +104,26 @@ def apply_r2_lifecycle_rules(
             f"R2 bucket {bucket_name!r} lifecycle verification failed after apply: {applied}"
         )
     return applied
+
+
+def build_r2_cors_configuration() -> dict[str, Any]:
+    """Return S3/R2-compatible CORS rules allowing web audio streaming and direct uploads."""
+    return {
+        "CORSRules": [
+            {
+                "AllowedOrigins": ["*"],
+                "AllowedMethods": ["GET", "HEAD", "PUT"],
+                "AllowedHeaders": ["*"],
+                "ExposeHeaders": ["ETag", "Content-Length", "Content-Range", "Accept-Ranges"],
+                "MaxAgeSeconds": 3600,
+            }
+        ]
+    }
+
+
+def apply_r2_cors_rules(s3_client: Any, bucket_name: str) -> dict[str, Any]:
+    """Apply CORS configuration to R2 bucket and read back to verify."""
+    desired = build_r2_cors_configuration()
+    s3_client.put_bucket_cors(Bucket=bucket_name, CORSConfiguration=desired)
+    applied: dict[str, Any] = s3_client.get_bucket_cors(Bucket=bucket_name)
+    return applied

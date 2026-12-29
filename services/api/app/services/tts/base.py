@@ -20,6 +20,8 @@ class VoiceConfig(BaseModel):
     gpt_ckpt_r2_key: str | None = None
     sovits_pth_r2_key: str | None = None
     model_version: str = "gptsovits-v2pro-1.0"
+    gender: str | None = None
+    primary_lang: str | None = None
 
 
 class EmotionClipConfig(BaseModel):

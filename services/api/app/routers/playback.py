@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.auth import get_current_user_id
+from app.auth import get_current_user_id, get_optional_user_id
 from app.config import Settings, get_settings
 from app.db.demo_seed import is_shared_demo_book
 from app.db.models import Book, Chapter, Character, Job, ScriptLine
@@ -43,15 +43,21 @@ router = APIRouter(prefix="/v1", tags=["playback"])
 async def get_chapter_playback(
     book_id: uuid.UUID,
     chapter_id: uuid.UUID,
-    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    user_id: uuid.UUID | None = Depends(get_optional_user_id),  # noqa: B008
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
 ) -> PlaybackResponse:
     book = await session.get(Book, book_id)
     if book is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
-    if book.user_id != user_id and not is_shared_demo_book(book):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+    if not is_shared_demo_book(book):
+        if user_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required.",
+            )
+        if book.user_id != user_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
     chapter = await session.get(Chapter, chapter_id)
     if chapter is None or chapter.book_id != book_id:

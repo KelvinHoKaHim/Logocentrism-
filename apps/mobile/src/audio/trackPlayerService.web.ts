@@ -6,6 +6,9 @@ export interface TrackItem {
   album?: string;
 }
 
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
 export interface WebTrackPlayerAdapter {
   setupPlayer: (options?: Record<string, unknown>) => Promise<void>;
   updateOptions: (options?: Record<string, unknown>) => Promise<void>;
@@ -16,7 +19,14 @@ export interface WebTrackPlayerAdapter {
   stop: () => Promise<void>;
   seekTo: (seconds: number) => Promise<void>;
   setRate: (rate: number) => Promise<void>;
-  getProgress: () => Promise<{ position: number; duration: number; buffered: number }>;
+  unlock?: () => void;
+  getProgress: () => Promise<{
+    position: number;
+    duration: number;
+    buffered: number;
+    ended?: boolean;
+    paused?: boolean;
+  }>;
 }
 
 let audioEl: HTMLAudioElement | null = null;
@@ -29,6 +39,7 @@ function ensureAudioElement(): HTMLAudioElement | null {
   if (!audioEl) {
     audioEl = new window.Audio();
     audioEl.preload = 'auto';
+    audioEl.setAttribute('playsinline', 'true');
   }
   return audioEl;
 }
@@ -44,6 +55,32 @@ export function getTrackPlayer(): WebTrackPlayerAdapter | null {
       async updateOptions() {
         // No-op on web HTMLAudioElement
       },
+      unlock() {
+        const audio = ensureAudioElement();
+        if (!audio) return;
+        if (!audio.paused && audio.currentSrc && audio.currentSrc !== SILENT_WAV_DATA_URI) {
+          return;
+        }
+        try {
+          audio.src = SILENT_WAV_DATA_URI;
+          audio.volume = 0;
+          const p = audio.play();
+          if (p && typeof p.then === 'function') {
+            void p
+              .then(() => {
+                if (audio.currentSrc === SILENT_WAV_DATA_URI || audio.src === SILENT_WAV_DATA_URI) {
+                  audio.pause();
+                  audio.volume = 1;
+                }
+              })
+              .catch(() => {
+                audio.volume = 1;
+              });
+          }
+        } catch {
+          audio.volume = 1;
+        }
+      },
       async reset() {
         const audio = ensureAudioElement();
         if (!audio) return;
@@ -56,12 +93,14 @@ export function getTrackPlayer(): WebTrackPlayerAdapter | null {
         if (!audio) return;
         const item = Array.isArray(track) ? track[0] : track;
         if (!item?.url) return;
+        audio.volume = 1;
         audio.src = item.url;
         audio.load();
       },
       async play() {
         const audio = ensureAudioElement();
         if (!audio) return;
+        audio.volume = 1;
         await audio.play();
       },
       async pause() {
@@ -87,12 +126,14 @@ export function getTrackPlayer(): WebTrackPlayerAdapter | null {
       async getProgress() {
         const audio = ensureAudioElement();
         if (!audio) {
-          return { position: 0, duration: 0, buffered: 0 };
+          return { position: 0, duration: 0, buffered: 0, ended: false, paused: true };
         }
         return {
           position: Number.isFinite(audio.currentTime) ? audio.currentTime : 0,
           duration: Number.isFinite(audio.duration) ? audio.duration : 0,
           buffered: 0,
+          ended: audio.ended,
+          paused: audio.paused,
         };
       },
     };

@@ -536,3 +536,16 @@ def test_e2e_smoke_verifier_against_asgi_app(tmp_path: Path) -> None:
     finally:
         reset_in_memory_usage()
         asyncio.run(engine.dispose())
+
+
+def test_build_r2_cors_configuration() -> None:
+    from app.services.r2_lifecycle import build_r2_cors_configuration
+
+    cfg = build_r2_cors_configuration()
+    rules = cfg["CORSRules"]
+    assert len(rules) == 1
+    rule = rules[0]
+    assert rule["AllowedOrigins"] == ["*"]
+    assert set(rule["AllowedMethods"]) == {"GET", "HEAD", "PUT"}
+    assert "Content-Range" in rule["ExposeHeaders"]
+    assert "Accept-Ranges" in rule["ExposeHeaders"]

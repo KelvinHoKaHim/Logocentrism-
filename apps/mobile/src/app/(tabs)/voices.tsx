@@ -1,11 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
-import { createAudioPlayer, type AudioPlayer } from 'expo-audio';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { apiClient } from '@/api/client';
 import type { VoiceResponse } from '@/api/generated';
+import { playPreviewUrl, stopPreviewAudio, unlockPreviewAudio } from '@/audio/webPreviewPlayer';
 import { NewVoiceSheet } from '@/components/NewVoiceSheet';
 import { VoiceCard } from '@/components/VoiceCard';
 import { VoiceDetailSheet } from '@/components/VoiceDetailSheet';
@@ -45,8 +45,6 @@ export default function VoicesScreen() {
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
   const [newVoiceVisible, setNewVoiceVisible] = useState<boolean>(false);
   const [selectedVoice, setSelectedVoice] = useState<VoiceResponse | null>(null);
-  const playerRef = useRef<AudioPlayer | null>(null);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadVoices = useCallback(async () => {
     const list = await apiClient.listVoices();
@@ -56,8 +54,7 @@ export default function VoicesScreen() {
   useEffect(() => {
     void loadVoices();
     return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-      playerRef.current?.remove();
+      stopPreviewAudio();
     };
   }, [loadVoices]);
 
@@ -104,19 +101,7 @@ export default function VoicesScreen() {
   }, [voices, filter]);
 
   const stopPreview = useCallback(() => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    if (playerRef.current) {
-      try {
-        playerRef.current.pause();
-        playerRef.current.remove();
-      } catch {
-        // Ignore cleanup errors
-      }
-      playerRef.current = null;
-    }
+    stopPreviewAudio();
     setPlayingVoiceId(null);
   }, []);
 
@@ -127,6 +112,7 @@ export default function VoicesScreen() {
         return;
       }
       stopPreview();
+      unlockPreviewAudio();
       setPlayingVoiceId(voice.id);
 
       let url = voice.sample_url ?? null;
@@ -146,16 +132,13 @@ export default function VoicesScreen() {
 
       if (url) {
         try {
-          const player = createAudioPlayer(url);
-          playerRef.current = player;
-          player.play();
+          await playPreviewUrl(url, () => setPlayingVoiceId(null));
+          return;
         } catch {
-          // Fall back to visual preview indicator
+          // Fall through to reset
         }
       }
-      timerRef.current = setTimeout(() => {
-        setPlayingVoiceId(null);
-      }, 3000);
+      setPlayingVoiceId(null);
     },
     [playingVoiceId, stopPreview],
   );

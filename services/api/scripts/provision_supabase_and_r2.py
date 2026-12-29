@@ -35,6 +35,7 @@ from app.services.cloud_provisioner import (
     provision_supabase_project,
     upsert_env_file,
 )
+from app.services.r2_lifecycle import apply_r2_cors_rules
 from app.services.storage import R2StorageBackend
 from app.services.tts import MockTTSProvider
 
@@ -233,6 +234,7 @@ def main() -> int:
         config=Config(signature_version="s3v4"),
     )
     r2_info = ensure_r2_bucket_and_lifecycle(s3_client, args.r2_bucket)
+    apply_r2_cors_rules(s3_client, args.r2_bucket)
 
     # 3. Optionally seed starter voices + 60s demo chapter into Supabase + R2
     demo_seeded = False

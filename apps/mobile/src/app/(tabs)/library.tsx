@@ -66,6 +66,14 @@ export default function LibraryScreen() {
   useEffect(() => {
     void refreshBooks();
     void checkSession();
+    if (!supabase) return;
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+      setIsSignedIn(Boolean(session));
+      void refreshBooks();
+    });
+    return () => {
+      data.subscription.unsubscribe();
+    };
   }, [refreshBooks, checkSession]);
 
   useRealtimeUpdates(
