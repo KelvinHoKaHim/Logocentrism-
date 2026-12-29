@@ -343,7 +343,7 @@ async def direct_fiction_book(
     primary_lang: Literal["en", "zh", "yue"] = "en",
     cantonese_register: Literal["literary_yue", "colloquial_dialogue_yue"] = "literary_yue",
     qwen_client: QwenClient | None = None,
-    llm_mode: Literal["mock", "qwen"] = "mock",
+    llm_mode: Literal["mock", "qwen", "openrouter"] = "mock",
     chunk_size: int = 25,
     overlap_size: int = 12,
 ) -> FictionBookDirectResult:

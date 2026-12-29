@@ -68,9 +68,9 @@ def get_tts_provider_dep(
 
 
 def get_qwen_client_dep(settings: Settings | None = None) -> QwenClient | None:
-    """Return QwenClient when LLM_MODE=qwen, else None for local mock mode."""
+    """Return QwenClient when LLM_MODE is qwen or openrouter, else None for local mock mode."""
     cfg = settings or get_settings()
-    if cfg.llm_mode == "qwen":
+    if cfg.llm_mode in {"qwen", "openrouter"}:
         return QwenClient(settings=cfg)
     return None
 

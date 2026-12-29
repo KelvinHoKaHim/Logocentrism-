@@ -168,7 +168,7 @@ async def categorize_voice_sample(
     *,
     lang_hint: Literal["en", "zh", "yue"] = "en",
     qwen_client: QwenClient | None = None,
-    llm_mode: Literal["mock", "qwen"] = "mock",
+    llm_mode: Literal["mock", "qwen", "openrouter"] = "mock",
 ) -> VoiceProfile:
     """Slice 10–15s of audio and classify voice traits with safe short/noisy fallback."""
     try:

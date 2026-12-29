@@ -107,7 +107,7 @@ async def direct_nonfiction_chapter(
     heading_breadcrumb: str,
     footnote_mode: Literal["skip", "inline"] = "skip",
     qwen_client: QwenClient | None = None,
-    llm_mode: Literal["mock", "qwen"] = "mock",
+    llm_mode: Literal["mock", "qwen", "openrouter"] = "mock",
     chunk_size: int = 30,
 ) -> list[NonFictionDirectedLine]:
     """Direct a non-fiction chapter returning index-only directives with 100% coverage."""

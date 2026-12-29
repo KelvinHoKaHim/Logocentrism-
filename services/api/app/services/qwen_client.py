@@ -83,7 +83,7 @@ def _extract_message_text(response: Any) -> str:
 
 
 class QwenClient:
-    """Async Qwen client enforcing caching prefix and enable_thinking=False default."""
+    """Async Qwen client supporting DashScope and OpenRouter with thinking disabled by default."""
 
     def __init__(
         self,
@@ -96,12 +96,35 @@ class QwenClient:
         settings: Settings | None = None,
     ) -> None:
         cfg = settings or get_settings()
-        self.director_model = director_model or cfg.qwen_director_model
-        self.omni_model = omni_model or cfg.qwen_omni_model
+        if base_url is not None:
+            use_openrouter = "openrouter.ai" in base_url.lower()
+        else:
+            use_openrouter = cfg.llm_mode == "openrouter" or (
+                bool(cfg.openrouter_api_key) and not bool(cfg.dashscope_api_key)
+            )
+        self._is_openrouter = use_openrouter
+
+        default_headers: dict[str, str] | None = None
+        if use_openrouter:
+            resolved_base_url = base_url or cfg.openrouter_base_url
+            resolved_api_key = api_key or cfg.openrouter_api_key or "missing-key"
+            self.director_model = director_model or cfg.openrouter_director_model
+            self.omni_model = omni_model or cfg.openrouter_omni_model
+            default_headers = {
+                "HTTP-Referer": cfg.openrouter_site_url,
+                "X-Title": cfg.openrouter_app_name,
+            }
+        else:
+            resolved_base_url = base_url or cfg.dashscope_base_url
+            resolved_api_key = api_key or cfg.dashscope_api_key or "missing-key"
+            self.director_model = director_model or cfg.qwen_director_model
+            self.omni_model = omni_model or cfg.qwen_omni_model
+
         self._client = AsyncOpenAI(
-            api_key=api_key or cfg.dashscope_api_key or "missing-key",
-            base_url=base_url or cfg.dashscope_base_url,
+            api_key=resolved_api_key,
+            base_url=resolved_base_url,
             http_client=http_client,
+            default_headers=default_headers,
         )
 
     async def complete_json(
@@ -123,6 +146,9 @@ class QwenClient:
         )
         messages = build_cached_messages(full_prefix, dynamic_user_prompt)
         target_model = model or self.director_model
+        extra_body: dict[str, Any] = {"enable_thinking": enable_thinking}
+        if self._is_openrouter:
+            extra_body["reasoning"] = {"enabled": enable_thinking}
         last_error: Exception | None = None
 
         for attempt in range(max_retries + 1):
@@ -131,7 +157,7 @@ class QwenClient:
                 messages=messages,  # type: ignore[arg-type]
                 temperature=temperature,
                 response_format={"type": "json_object"},
-                extra_body={"enable_thinking": enable_thinking},
+                extra_body=extra_body,
             )
             raw_text = _extract_message_text(response)
             cleaned = strip_json_wrappers(raw_text)
@@ -175,6 +201,21 @@ class QwenClient:
             f"{system_prompt.rstrip()}\n\n"
             f"Return ONLY valid JSON matching this JSON Schema:\n{schema_json}"
         )
+        raw_b64 = (
+            audio_b64.split(",", 1)[1]
+            if audio_b64.startswith("data:") and "," in audio_b64
+            else audio_b64
+        )
+        if self._is_openrouter:
+            audio_data_field = raw_b64
+            extra_body: dict[str, Any] = {
+                "enable_thinking": False,
+                "reasoning": {"enabled": False},
+            }
+        else:
+            audio_data_field = f"data:audio/{audio_format};base64,{raw_b64}"
+            extra_body = {"enable_thinking": False}
+
         messages: list[dict[str, Any]] = [
             {
                 "role": "system",
@@ -193,7 +234,7 @@ class QwenClient:
                     {
                         "type": "input_audio",
                         "input_audio": {
-                            "data": f"data:audio/{audio_format};base64,{audio_b64}",
+                            "data": audio_data_field,
                             "format": audio_format,
                         },
                     },
@@ -209,7 +250,7 @@ class QwenClient:
                 messages=messages,  # type: ignore[arg-type]
                 temperature=0.1,
                 response_format={"type": "json_object"},
-                extra_body={"enable_thinking": False},
+                extra_body=extra_body,
             )
             raw_text = _extract_message_text(response)
             cleaned = strip_json_wrappers(raw_text)

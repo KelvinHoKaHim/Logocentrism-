@@ -222,6 +222,14 @@ def main() -> int:
             "R2_SECRET_ACCESS_KEY": r2_secret_key,
             "R2_BUCKET_NAME": args.r2_bucket,
         }
+        openrouter_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+        dashscope_key = os.environ.get("DASHSCOPE_API_KEY", "").strip()
+        if openrouter_key:
+            env_updates["LLM_MODE"] = "openrouter"
+            env_updates["OPENROUTER_API_KEY"] = openrouter_key
+        elif dashscope_key:
+            env_updates["LLM_MODE"] = "qwen"
+            env_updates["DASHSCOPE_API_KEY"] = dashscope_key
         upsert_env_file(args.write_env, env_updates)
         env_written_to = str(args.write_env.resolve())
 

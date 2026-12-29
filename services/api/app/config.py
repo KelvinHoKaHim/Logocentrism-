@@ -1,8 +1,12 @@
 """Application configuration loaded from environment variables."""
 
+import os
+import tomllib
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,7 +21,7 @@ class Settings(BaseSettings):
     api_port: int = 8000
     storage_mode: Literal["local", "r2"] = "local"
     local_storage_path: str = "./.storage_local"
-    llm_mode: Literal["mock", "qwen"] = "mock"
+    llm_mode: Literal["mock", "qwen", "openrouter"] = "mock"
     tts_provider: Literal["mock", "runpod", "runpod_gptsovits"] = "mock"
     tts_model_version: str = "gptsovits-v2pro-1.0"
     auto_seed_demo: bool = True
@@ -48,6 +52,14 @@ class Settings(BaseSettings):
     qwen_director_model: str = "qwen4-max"
     qwen_omni_model: str = "qwen3.8-omni-flash"
 
+    # OpenRouter (OpenAI-compatible gateway hosting qwen/qwen4-max & qwen/qwen3.8-omni-flash)
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_director_model: str = "qwen/qwen4-max"
+    openrouter_omni_model: str = "qwen/qwen3.8-omni-flash"
+    openrouter_site_url: str = "https://github.com/KelvinHoKaHim/Logocentrism-"
+    openrouter_app_name: str = "Audiobook Studio"
+
     # RunPod Serverless & Training
     runpod_api_key: str = ""
     runpod_tts_endpoint_id: str = ""
@@ -60,6 +72,25 @@ class Settings(BaseSettings):
     max_book_estimated_cost_usd: float = 3.00
     daily_user_token_limit: int = 2_000_000
     daily_user_gpu_seconds_limit: int = 3_600
+
+    @model_validator(mode="after")
+    def _load_runpod_config_fallback(self) -> "Settings":
+        """Read Runpod API key from ~/.runpod/config.toml when unset outside tests."""
+        if self.app_env == "test" or self.runpod_api_key:
+            return self
+        cfg_path = Path(
+            os.environ.get("RUNPOD_CONFIG_PATH", str(Path.home() / ".runpod" / "config.toml"))
+        )
+        if not cfg_path.is_file():
+            return self
+        try:
+            parsed = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            return self
+        raw_key = parsed.get("api_key")
+        if isinstance(raw_key, str) and raw_key.strip():
+            self.runpod_api_key = raw_key.strip()
+        return self
 
 
 @lru_cache

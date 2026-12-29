@@ -4,10 +4,12 @@ set -euo pipefail
 # Audiobook Studio — One-Command Cloud Launch Finisher (T6.3 & T7.3)
 # Prerequisites (export in your shell before running):
 #   - SUPABASE_ACCESS_TOKEN
+#   - R2_ENDPOINT_URL (or R2_ACCOUNT_ID)
 #   - R2_ACCESS_KEY_ID
 #   - R2_SECRET_ACCESS_KEY
-#   - RUNPOD_API_KEY
-#   - Optional: DASHSCOPE_API_KEY, FLY_API_TOKEN, RUNPOD_REGISTRY_AUTH_ID, PRODUCTION_API_URL
+#   - RUNPOD_API_KEY (or sign in via `runpod login --agent --email <you>`)
+#   - Optional: OPENROUTER_API_KEY (preferred) or DASHSCOPE_API_KEY,
+#               FLY_API_TOKEN, RUNPOD_REGISTRY_AUTH_ID, PRODUCTION_API_URL
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 API_DIR="${REPO_ROOT}/services/api"
