@@ -105,3 +105,169 @@ async def test_categorize_voice_sample_fallbacks_on_short_silent_and_corrupt() -
     assert "clip_too_quiet_or_noisy" in silent_profile.summary
     assert "needs_review" in corrupt_profile.timbre_tags
     assert "corrupt_or_unreadable_audio" in corrupt_profile.summary
+
+
+def test_extract_clean_reference_clip_auto_and_explicit_trim() -> None:
+    from app.services.voice_tagger import extract_clean_reference_clip
+
+    # Build 25s clip: 10s quiet, 6s clean loud speech proxy, 9s quiet
+    sr = 24_000
+    quiet_a = np.zeros(sr * 10, dtype=np.float32)
+    t = np.linspace(0.0, 6.0, sr * 6, endpoint=False)
+    loud = (0.28 * np.sin(2.0 * np.pi * 190.0 * t)).astype(np.float32)
+    quiet_b = np.zeros(sr * 9, dtype=np.float32)
+    full = np.concatenate([quiet_a, loud, quiet_b])
+    buf = io.BytesIO()
+    sf.write(buf, full, sr, format="WAV", subtype="PCM_16")
+    raw_bytes = buf.getvalue()
+
+    auto_wav, auto_ms = extract_clean_reference_clip(raw_bytes)
+    assert 5500 <= auto_ms <= 6500
+    out_data, out_sr = sf.read(io.BytesIO(auto_wav))
+    assert out_sr == 32_000
+    assert 5.5 <= len(out_data) / out_sr <= 6.5
+
+    trim_wav, trim_ms = extract_clean_reference_clip(
+        raw_bytes,
+        trim_start_ms=10_000,
+        trim_end_ms=14_500,
+    )
+    assert 4400 <= trim_ms <= 4600
+    t_data, t_sr = sf.read(io.BytesIO(trim_wav))
+    assert t_sr == 32_000
+    assert abs((len(t_data) / t_sr) - 4.5) < 0.1
+
+
+def test_create_voice_empty_ref_text_auto_slices_and_transcribes(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    import asyncio
+    import uuid
+    from collections.abc import AsyncIterator
+    from urllib.parse import urlparse
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from app.config import Settings, get_settings
+    from app.db import Base, create_db_engine
+    from app.db.session import get_db_session
+    from app.main import create_app
+    from app.services.storage import LocalDiskStorageBackend
+    from app.tasks.pipeline import get_storage_dep
+
+    db_path = tmp_path / "voice_lib.db"
+    storage_dir = tmp_path / "storage"
+    storage = LocalDiskStorageBackend(storage_dir, public_base_url="http://testserver")
+    settings = Settings(
+        app_env="test",
+        storage_mode="local",
+        local_storage_path=str(storage_dir),
+        llm_mode="openrouter",
+        tts_provider="mock",
+        auto_seed_demo=False,
+    )
+    engine = create_db_engine(f"sqlite+aiosqlite:///{db_path}")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def _init() -> None:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+    asyncio.run(_init())
+
+    # Mock OpenRouter Qwen3.8-Omni-Flash calls for profile tagging and verbatim transcription
+    def _mock_handler(_request: httpx.Request) -> httpx.Response:
+        body = json.loads(_request.content.decode("utf-8"))
+        text_prompt = json.dumps(body)
+        if "Transcribe" in text_prompt:
+            content = json.dumps(
+                {
+                    "transcript": "今日維港天氣幾好，let us record a quick memo.",
+                    "lang": "yue",
+                }
+            )
+        else:
+            content = json.dumps(
+                {
+                    "gender": "female",
+                    "age_group": "young",
+                    "languages_detected": ["yue", "en"],
+                    "accent_dialect": "Hong Kong Cantonese",
+                    "timbre_tags": ["clear", "warm"],
+                    "delivery_style": "natural",
+                    "summary": "Clear HK Cantonese female speaker.",
+                }
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "omni-mock",
+                "object": "chat.completion",
+                "created": 1735000000,
+                "model": "qwen/qwen3.8-omni-flash",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": content},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    fake_http = httpx.AsyncClient(transport=httpx.MockTransport(_mock_handler))
+    fake_qwen = QwenClient(api_key="test-key", http_client=fake_http)
+    monkeypatch.setattr("app.routers.voices.get_qwen_client_dep", lambda _s=None: fake_qwen)
+
+    app = create_app()
+
+    async def _override_db() -> AsyncIterator[AsyncSession]:
+        async with factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db_session] = _override_db
+    app.dependency_overrides[get_storage_dep] = lambda: storage
+    app.dependency_overrides[get_settings] = lambda: settings
+
+    user_id = str(uuid.uuid4())
+    try:
+        with TestClient(app) as client:
+            presign = client.post(
+                "/v1/voices/presign-upload",
+                json={"filename": "memo.wav", "content_type": "audio/wav"},
+                headers={"X-User-Id": user_id},
+            )
+            assert presign.status_code == 200
+            pdata = presign.json()
+            put_resp = client.put(
+                urlparse(pdata["upload_url"]).path,
+                content=_synth_wav_bytes(duration_s=14.0, freq_hz=210.0),
+                headers={"Content-Type": "audio/wav"},
+            )
+            assert put_resp.status_code == 200
+
+            create_resp = client.post(
+                "/v1/voices",
+                json={
+                    "id": pdata["resource_id"],
+                    "name": "Library Memo Voice",
+                    "raw_r2_key": pdata["r2_key"],
+                    "lang_hint": "yue",
+                    "ref_text": "",
+                    "model_type": "zero_shot",
+                },
+                headers={"X-User-Id": user_id},
+            )
+            assert create_resp.status_code == 201, create_resp.text
+            created = create_resp.json()
+            assert len(created["emotion_clips"]) == 1
+            clip = created["emotion_clips"][0]
+            assert clip["r2_wav_key"] == f"voices/{pdata['resource_id']}/emotions/neutral.wav"
+            assert 5500 <= clip["duration_ms"] <= 6500
+            assert clip["ref_text"] == "今日維港天氣幾好，let us record a quick memo."
+            assert clip["ref_lang"] == "yue"
+    finally:
+        asyncio.run(fake_http.aclose())
+        asyncio.run(engine.dispose())

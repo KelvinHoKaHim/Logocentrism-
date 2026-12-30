@@ -3,6 +3,8 @@ import * as DocumentPicker from 'expo-document-picker';
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -21,6 +23,33 @@ const WAVE_BARS = [
   0.3, 0.55, 0.4, 0.72, 0.85, 0.62, 0.35, 0.68, 0.9, 0.74, 0.48, 0.82,
   0.66, 0.42, 0.76, 0.95, 0.6, 0.5, 0.7, 0.44, 0.63, 0.8, 0.38, 0.52,
 ];
+
+function probeAudioDurationSec(uri: string): Promise<number | null> {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof window.Audio === 'undefined') {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    const audio = new window.Audio();
+    let settled = false;
+    const finish = (val: number | null) => {
+      if (settled) return;
+      settled = true;
+      audio.src = '';
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(null), 4000);
+    audio.onloadedmetadata = () => {
+      clearTimeout(timer);
+      finish(Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : null);
+    };
+    audio.onerror = () => {
+      clearTimeout(timer);
+      finish(null);
+    };
+    audio.src = uri;
+    audio.load();
+  });
+}
 
 export interface WaveformTrimmerProps {
   voiceId: string;
@@ -41,10 +70,14 @@ export function WaveformTrimmer({
 }: WaveformTrimmerProps) {
   const { colors } = useTheme();
   const [sourceUri, setSourceUri] = useState<string | null>(null);
-  const [sourceName, setSourceName] = useState<string>('Select audio clip');
+  const [sourceName, setSourceName] = useState<string>('Select audio clip (any length)');
+  const [sourceMime, setSourceMime] = useState<string>('audio/wav');
+  const [totalDurationSec, setTotalDurationSec] = useState<number>(
+    initialClip ? Math.max(12, Math.ceil(initialClip.duration_ms / 1000)) : 600,
+  );
   const [startSec, setStartSec] = useState<number>(0);
   const [endSec, setEndSec] = useState<number>(
-    initialClip ? Math.min(8, Math.max(4, initialClip.duration_ms / 1000)) : 5.5,
+    initialClip ? Math.min(10, Math.max(3, initialClip.duration_ms / 1000)) : 6.0,
   );
   const [refText, setRefText] = useState<string>(initialClip?.ref_text ?? '');
   const [refLang, setRefLang] = useState<LangCode>(
@@ -54,20 +87,34 @@ export function WaveformTrimmer({
 
   const windowSec = useMemo(() => Math.round((endSec - startSec) * 10) / 10, [startSec, endSec]);
 
+  const notify = (title: string, msg: string) => {
+    if (Platform.OS === 'web') {
+      window.alert(`${title}: ${msg}`);
+    } else {
+      Alert.alert(title, msg);
+    }
+  };
+
+  const shiftWindow = (delta: number) => {
+    const len = endSec - startSec;
+    const maxStart = Math.max(0, totalDurationSec - len);
+    const nextStart = Math.max(0, Math.min(maxStart, Math.round((startSec + delta) * 2) / 2));
+    setStartSec(nextStart);
+    setEndSec(Math.round((nextStart + len) * 2) / 2);
+  };
+
   const adjustStart = (delta: number) => {
     setStartSec((prev) => {
       const next = Math.max(0, Math.round((prev + delta) * 2) / 2);
-      if (endSec - next < 4.0) return prev;
-      if (endSec - next > 8.0) return prev;
+      if (endSec - next < 3.0 || endSec - next > 10.0) return prev;
       return next;
     });
   };
 
   const adjustEnd = (delta: number) => {
     setEndSec((prev) => {
-      const next = Math.min(12, Math.round((prev + delta) * 2) / 2);
-      if (next - startSec < 4.0) return prev;
-      if (next - startSec > 8.0) return prev;
+      const next = Math.min(totalDurationSec, Math.round((prev + delta) * 2) / 2);
+      if (next - startSec < 3.0 || next - startSec > 10.0) return prev;
       return next;
     });
   };
@@ -78,53 +125,71 @@ export function WaveformTrimmer({
       copyToCacheDirectory: true,
     });
     if (result.canceled || !result.assets?.[0]) return;
-    setSourceUri(result.assets[0].uri);
-    setSourceName(result.assets[0].name);
+    const asset = result.assets[0];
+    setSourceUri(asset.uri);
+    setSourceName(asset.name);
+    setSourceMime(asset.mimeType ?? 'audio/wav');
+    const probed = await probeAudioDurationSec(asset.uri);
+    const maxDur = probed ? Math.max(3, Math.round(probed * 10) / 10) : 600;
+    setTotalDurationSec(maxDur);
+    setStartSec(0);
+    setEndSec(Math.min(maxDur, 6.0));
   };
 
   const handleSave = async () => {
     setSaving(true);
     const durationMs = Math.round(windowSec * 1000);
-    const finalRefText = refText.trim() || `${slot} reference line.`;
     try {
       let r2Key = initialClip?.r2_wav_key ?? `voices/${voiceId}/emotions/${slot}.wav`;
+      let sendTrim = false;
       if (sourceUri) {
         const presign = await apiClient.presignVoiceUpload({
           voice_id: voiceId,
-          filename: `${slot}.wav`,
-          content_type: 'audio/wav',
+          filename: sourceName || `${slot}.wav`,
+          content_type: sourceMime,
         });
         const resp = await fetch(sourceUri);
         const blob = await resp.blob();
-        await fetch(presign.upload_url, {
+        const putResp = await fetch(presign.upload_url, {
           method: 'PUT',
-          headers: { 'Content-Type': 'audio/wav' },
+          headers: { 'Content-Type': sourceMime },
           body: blob,
         });
+        if (!putResp.ok) {
+          throw new Error(`Upload failed (HTTP ${putResp.status}).`);
+        }
         r2Key = presign.r2_key;
+        sendTrim = true;
       }
       const saved = await apiClient.upsertEmotionClip(voiceId, slot, {
         r2_wav_key: r2Key,
-        ref_text: finalRefText,
+        ref_text: refText.trim(),
         ref_lang: refLang,
         duration_ms: durationMs,
+        ...(sendTrim
+          ? {
+              trim_start_ms: Math.round(startSec * 1000),
+              trim_end_ms: Math.round(endSec * 1000),
+            }
+          : {}),
       });
       onSaved(saved);
-    } catch {
-      onSaved({
-        id: initialClip?.id ?? `local-clip-${Date.now()}`,
-        voice_id: voiceId,
-        slot,
-        r2_wav_key: `voices/${voiceId}/emotions/${slot}.wav`,
-        audio_url: sourceUri ?? initialClip?.audio_url ?? null,
-        ref_text: finalRefText,
-        ref_lang: refLang,
-        duration_ms: durationMs,
-      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('API 401')) {
+        notify(
+          'Sign in required',
+          'Tap the account icon at the top right of Library to sign in before editing emotion clips.',
+        );
+      } else {
+        notify('Save clip failed', msg);
+      }
     } finally {
       setSaving(false);
     }
   };
+
+  const barSpan = Math.max(12, Math.min(totalDurationSec, 600));
 
   return (
     <View style={[styles.wrap, { backgroundColor: colors.canvas, borderColor: colors.border }]}>
@@ -138,11 +203,11 @@ export function WaveformTrimmer({
         </Text>
       </Pressable>
 
-      {/* Waveform bar strip highlighting 4–8s active selection */}
+      {/* Waveform bar strip highlighting selected 3-10s window within the source recording */}
       <View style={styles.waveRow}>
         {WAVE_BARS.map((height, idx) => {
-          const secPos = (idx / WAVE_BARS.length) * 12;
-          const inWindow = secPos >= startSec && secPos <= endSec;
+          const secPos = (idx / WAVE_BARS.length) * barSpan;
+          const inWindow = secPos >= startSec - barSpan / WAVE_BARS.length && secPos <= endSec;
           return (
             <View
               key={idx}
@@ -160,6 +225,12 @@ export function WaveformTrimmer({
       </View>
 
       <View style={styles.trimControls}>
+        <Pressable
+          onPress={() => shiftWindow(-5)}
+          style={[styles.shiftBtn, { backgroundColor: colors.chipBg }]}
+        >
+          <Text style={[styles.shiftText, { color: colors.primaryInk }]}>−5s</Text>
+        </Pressable>
         <View style={styles.trimGroup}>
           <Text style={[styles.trimLabel, { color: colors.mutedInk }]}>
             Start {startSec.toFixed(1)}s
@@ -181,7 +252,7 @@ export function WaveformTrimmer({
         </View>
 
         <Text style={[styles.windowBadge, { color: colors.brandAccent }]}>
-          {windowSec.toFixed(1)}s (4–8s)
+          {windowSec.toFixed(1)}s (3–10s)
         </Text>
 
         <View style={styles.trimGroup}>
@@ -203,6 +274,12 @@ export function WaveformTrimmer({
             </Pressable>
           </View>
         </View>
+        <Pressable
+          onPress={() => shiftWindow(5)}
+          style={[styles.shiftBtn, { backgroundColor: colors.chipBg }]}
+        >
+          <Text style={[styles.shiftText, { color: colors.primaryInk }]}>+5s</Text>
+        </Pressable>
       </View>
 
       <View style={styles.langRow}>
@@ -230,7 +307,7 @@ export function WaveformTrimmer({
       <TextInput
         value={refText}
         onChangeText={setRefText}
-        placeholder="Exact transcript of the trimmed 4–8s clip"
+        placeholder="Optional — leave blank to auto-transcribe trimmed clip"
         placeholderTextColor={colors.mutedInk}
         style={[
           styles.input,
@@ -303,6 +380,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   stepText: { fontSize: 15, fontWeight: '700' },
+  shiftBtn: {
+    paddingHorizontal: 8,
+    height: 28,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shiftText: { fontSize: 11, fontWeight: '700' },
   windowBadge: { fontSize: 11, fontWeight: '700' },
   langRow: { flexDirection: 'row', gap: 8 },
   langPill: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999 },

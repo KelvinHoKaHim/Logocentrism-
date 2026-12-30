@@ -231,18 +231,18 @@ def test_edge_tts_provider_voice_selection_prosody_and_factory() -> None:
 
     assert select_edge_voice("Good evening.", "en", arthur) == "en-GB-RyanNeural"
     assert select_edge_voice("你好喺度", "yue", arthur) == "zh-HK-WanLungNeural"
-    assert select_edge_voice("你好世界", "zh", arthur) == "zh-CN-YunjianNeural"
+    assert select_edge_voice("你好世界", "zh", arthur) == "zh-CN-YunyangNeural"
     assert select_edge_voice("Hold on, check the draft.", "en", chi_yuen) == "zh-HK-WanLungNeural"
     assert select_edge_voice("你好世界", "zh", custom_female) == "zh-CN-XiaoxiaoNeural"
     assert select_edge_voice("你好喺度", "yue", custom_female) == "zh-HK-HiuGaaiNeural"
 
     pitch_sad, rate_sad = compute_prosody("sad", 1.0)
-    assert pitch_sad == "-10Hz"
+    assert pitch_sad == "+0Hz"
     assert rate_sad == "-8%"
 
     pitch_exc, rate_exc = compute_prosody("excited", 1.0)
-    assert pitch_exc == "+10Hz"
-    assert rate_exc == "+6%"
+    assert pitch_exc == "+0Hz"
+    assert rate_exc == "+5%"
 
     calls: list[tuple[str, str, str, str]] = []
     fake_wav = _build_wav_bytes(duration_s=0.4)
@@ -268,5 +268,5 @@ def test_edge_tts_provider_voice_selection_prosody_and_factory() -> None:
     )
     assert out[:4] == b"RIFF"
     assert calls == [
-        ("Evening fog drifted across the pier.", "en-GB-RyanNeural", "-3%", "+4Hz")
+        ("Evening fog drifted across the pier.", "en-GB-RyanNeural", "-4%", "+0Hz")
     ]

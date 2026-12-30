@@ -288,6 +288,7 @@ async def upsert_emotion_clip(
     user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> EmotionClipResponse:
     try:
         canonical_key = voice_emotion_key(voice_id, slot)
@@ -300,10 +301,42 @@ async def upsert_emotion_clip(
     if not voice.is_starter and voice.user_id != user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
+    from app.services.voice_tagger import (
+        extract_clean_reference_clip,
+        transcribe_reference_clip,
+    )
+
     wav_key = body.r2_wav_key
-    if wav_key != canonical_key and storage.object_exists(wav_key):
-        storage.put_bytes(canonical_key, storage.get_bytes(wav_key), content_type="audio/wav")
-        wav_key = canonical_key
+    actual_duration_ms = body.duration_ms
+    extracted_wav: bytes | None = None
+    if storage.object_exists(body.r2_wav_key):
+        raw_bytes = storage.get_bytes(body.r2_wav_key)
+        try:
+            extracted_wav, actual_duration_ms = extract_clean_reference_clip(
+                raw_bytes,
+                trim_start_ms=body.trim_start_ms,
+                trim_end_ms=body.trim_end_ms,
+            )
+            storage.put_bytes(canonical_key, extracted_wav, content_type="audio/wav")
+            wav_key = canonical_key
+        except Exception:
+            if wav_key != canonical_key:
+                storage.put_bytes(canonical_key, raw_bytes, content_type="audio/wav")
+                wav_key = canonical_key
+
+    final_ref_text = body.ref_text.strip()
+    final_ref_lang = body.ref_lang
+    if not final_ref_text and extracted_wav is not None:
+        tx, tx_lang = await transcribe_reference_clip(
+            extracted_wav,
+            lang_hint=body.ref_lang,
+            qwen_client=get_qwen_client_dep(settings),
+            llm_mode=settings.llm_mode,
+        )
+        final_ref_text = tx.strip() or f"Auto-extracted {slot} clip."
+        final_ref_lang = tx_lang
+    elif not final_ref_text:
+        final_ref_text = f"{slot.capitalize()} reference clip."
 
     existing = (
         await session.execute(
@@ -318,17 +351,17 @@ async def upsert_emotion_clip(
             voice_id=voice_id,
             slot=slot,
             r2_wav_key=wav_key,
-            ref_text=body.ref_text,
-            ref_lang=body.ref_lang,
-            duration_ms=body.duration_ms,
+            ref_text=final_ref_text,
+            ref_lang=final_ref_lang,
+            duration_ms=actual_duration_ms,
         )
         session.add(clip)
     else:
         clip = existing
         clip.r2_wav_key = wav_key
-        clip.ref_text = body.ref_text
-        clip.ref_lang = body.ref_lang
-        clip.duration_ms = body.duration_ms
+        clip.ref_text = final_ref_text
+        clip.ref_lang = final_ref_lang
+        clip.duration_ms = actual_duration_ms
 
     await session.commit()
     await session.refresh(clip)

@@ -35,19 +35,16 @@ SynthesizerFn = Callable[[str, str, float], Awaitable[bytes]]
 
 # Distinct neural voices matching each starter voice's gender, age, and dialect profile.
 STARTER_EDGE_VOICE_MAP: dict[str, str] = {
-    "00000000-0000-4000-8000-000000000101": "en-GB-RyanNeural",      # Arthur Pendelton (British RP)
-    "00000000-0000-4000-8000-000000000102": "en-US-AriaNeural",      # Clara Vance (US English)
-    "00000000-0000-4000-8000-000000000103": "zh-HK-WanLungNeural",   # Chi-Yuen Chan (HK Cantonese)
-    "00000000-0000-4000-8000-000000000104": "zh-HK-HiuGaaiNeural",   # Hiu-Tung Lam (HK Cantonese)
-    "00000000-0000-4000-8000-000000000105": "zh-CN-YunjianNeural",   # Mingxuan Zhou (Mandarin)
+    "00000000-0000-4000-8000-000000000101": "en-GB-RyanNeural",  # Arthur Pendelton (British RP)
+    "00000000-0000-4000-8000-000000000102": "en-US-AvaMultilingualNeural",  # Clara Vance (US EN)
+    "00000000-0000-4000-8000-000000000103": "zh-HK-WanLungNeural",  # Chi-Yuen Chan (HK YUE)
+    "00000000-0000-4000-8000-000000000104": "zh-HK-HiuGaaiNeural",  # Hiu-Tung Lam (HK YUE)
+    "00000000-0000-4000-8000-000000000105": "zh-CN-YunyangNeural",  # Mingxuan Zhou (Mandarin)
     "00000000-0000-4000-8000-000000000106": "zh-CN-XiaoxiaoNeural",  # Wanqing Su (Mandarin)
 }
 
-EDGE_VOICE_FALLBACKS: dict[str, tuple[str, str, float]] = {
-    # Fallback when upstream zh-HK-WanLungNeural closes WebSocket: native HK Cantonese
-    # with deeper baritone pitch (-24Hz) and slightly measured pace (0.96x).
-    "zh-HK-WanLungNeural": ("zh-HK-HiuGaaiNeural", "-24Hz", 0.96),
-}
+# Never fall back to a different speaker or pitch-shifted cross-gender voice.
+EDGE_VOICE_FALLBACKS: dict[str, tuple[str, str, float]] = {}
 
 
 def decode_audio_to_wav_bytes(
@@ -55,20 +52,17 @@ def decode_audio_to_wav_bytes(
     *,
     sample_rate: int = MASTER_SAMPLE_RATE,
 ) -> bytes:
-    """Decode MP3/WAV/M4A bytes to mono PCM16 WAV at `sample_rate`."""
-    try:
-        samples, src_sr = sf.read(io.BytesIO(raw_audio_bytes), dtype="float32", always_2d=True)
-        mono = samples.mean(axis=1).astype(np.float32)
-        if src_sr != sample_rate and mono.size > 0:
-            new_len = max(1, round(mono.size * sample_rate / src_sr))
-            x_old = np.linspace(0.0, 1.0, num=mono.size, endpoint=False)
-            x_new = np.linspace(0.0, 1.0, num=new_len, endpoint=False)
-            mono = np.interp(x_new, x_old, mono).astype(np.float32)
-        buf = io.BytesIO()
-        sf.write(buf, mono, sample_rate, format="WAV", subtype="PCM_16")
-        return buf.getvalue()
-    except Exception:
-        pass
+    """Decode MP3/WAV/M4A bytes to mono PCM16 WAV at `sample_rate` with anti-aliased resampling."""
+    if raw_audio_bytes[:4] == b"RIFF":
+        try:
+            samples, src_sr = sf.read(io.BytesIO(raw_audio_bytes), dtype="float32", always_2d=True)
+            if src_sr == sample_rate:
+                mono = samples.mean(axis=1).astype(np.float32)
+                buf = io.BytesIO()
+                sf.write(buf, mono, sample_rate, format="WAV", subtype="PCM_16")
+                return buf.getvalue()
+        except Exception:
+            pass
 
     proc = subprocess.run(
         [
@@ -78,6 +72,8 @@ def decode_audio_to_wav_bytes(
             "error",
             "-i",
             "pipe:0",
+            "-af",
+            "aresample=resampler=swr",
             "-ac",
             "1",
             "-ar",
@@ -122,44 +118,38 @@ def _speed_factor_to_edge_rate(speed_factor: float) -> str:
 
 
 async def _default_edge_tts_synthesize(text: str, voice_name: str, speed_factor: float) -> bytes:
-    """Lazy wrapper around optional `edge-tts` dependency with retry and fallback support."""
+    """Lazy wrapper around optional `edge-tts` dependency retrying strictly the same voice."""
     import asyncio
 
     import edge_tts
 
-    candidates: list[tuple[str, str, float, int]] = []
-    fallback = EDGE_VOICE_FALLBACKS.get(voice_name)
-    if fallback is not None:
-        fb_voice, fb_pitch, fb_speed_mult = fallback
-        candidates.append((voice_name, "+0Hz", speed_factor, 1))
-        candidates.append((fb_voice, fb_pitch, speed_factor * fb_speed_mult, 3))
-    else:
-        candidates.append((voice_name, "+0Hz", speed_factor, 4))
+    async def _collect_stream() -> bytes:
+        communicate = edge_tts.Communicate(
+            text=text,
+            voice=voice_name,
+            rate=_speed_factor_to_edge_rate(speed_factor),
+            pitch="+0Hz",
+        )
+        chunks: list[bytes] = []
+        async for chunk in communicate.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                chunks.append(bytes(chunk["data"]))
+        if not chunks:
+            raise RuntimeError(f"edge-tts returned empty audio for voice={voice_name!r}.")
+        return b"".join(chunks)
 
     last_exc: Exception | None = None
-    for target_voice, target_pitch, target_speed, max_attempts in candidates:
-        for attempt in range(1, max_attempts + 1):
-            try:
-                communicate = edge_tts.Communicate(
-                    text=text,
-                    voice=target_voice,
-                    rate=_speed_factor_to_edge_rate(target_speed),
-                    pitch=target_pitch,
-                )
-                chunks: list[bytes] = []
-                async for chunk in communicate.stream():
-                    if chunk.get("type") == "audio" and chunk.get("data"):
-                        chunks.append(bytes(chunk["data"]))
-                if not chunks:
-                    raise RuntimeError(f"edge-tts returned empty audio for voice={target_voice!r}.")
-                return b"".join(chunks)
-            except Exception as exc:
-                last_exc = exc
-                if attempt < max_attempts:
-                    await asyncio.sleep(0.8 * attempt)
-                    continue
+    max_attempts = 6
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return await asyncio.wait_for(_collect_stream(), timeout=25.0)
+        except Exception as exc:
+            last_exc = exc
+            if attempt < max_attempts:
+                await asyncio.sleep(0.5 * attempt)
+                continue
     raise RuntimeError(
-        f"edge-tts failed for voice={voice_name!r} and fallbacks: {last_exc}"
+        f"edge-tts failed for voice={voice_name!r} after {max_attempts} attempts: {last_exc}"
     ) from last_exc
 
 
@@ -181,7 +171,7 @@ class _EdgeTTSProvider(TTSProvider):
         edge_voice = STARTER_EDGE_VOICE_MAP.get(str(voice_config.voice_id))
         lang_fallback = {
             "en": "en-GB-RyanNeural",
-            "zh": "zh-CN-YunjianNeural",
+            "zh": "zh-CN-YunyangNeural",
             "yue": "zh-HK-WanLungNeural",
         }.get(lang, "zh-HK-WanLungNeural")
         if not edge_voice:

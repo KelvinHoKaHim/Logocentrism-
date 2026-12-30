@@ -268,9 +268,11 @@ export interface UpdateVoiceRequest {
 
 export interface UpsertEmotionClipRequest {
   r2_wav_key: string;
-  ref_text: string;
+  ref_text?: string;
   ref_lang?: "en" | "zh" | "yue";
-  duration_ms: number;
+  duration_ms?: number;
+  trim_start_ms?: number | null;
+  trim_end_ms?: number | null;
 }
 
 export interface ValidationError {

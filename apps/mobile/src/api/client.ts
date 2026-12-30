@@ -82,7 +82,7 @@ async function buildHeaders(extra?: Record<string, string>): Promise<Record<stri
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = await buildHeaders(init.headers as Record<string, string> | undefined);
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
+  const timeout = setTimeout(() => controller.abort(), 45000);
   try {
     const response = await fetch(`${API_BASE_URL}${path}`, {
       ...init,

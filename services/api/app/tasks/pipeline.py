@@ -135,7 +135,43 @@ async def run_voice_tag_job(
         )
         voice.profile_json = profile.model_dump()
 
-        # Ensure a neutral reference clip exists from the uploaded recording
+        # Extract a clean 4-8s mastered neutral WAV and auto-transcribe when ref_text is blank.
+        from app.services.storage import voice_emotion_key
+        from app.services.voice_tagger import (
+            extract_clean_reference_clip,
+            transcribe_reference_clip,
+        )
+
+        detected_lang: Literal["en", "zh", "yue"] = (
+            profile.languages_detected[0] if profile.languages_detected else lang_hint
+        )
+        neutral_key = raw_r2_key
+        neutral_wav: bytes | None = None
+        duration_ms = 5000
+        try:
+            neutral_wav, duration_ms = extract_clean_reference_clip(audio_bytes)
+            canonical_neutral_key = voice_emotion_key(voice.id, "neutral")
+            storage.put_bytes(canonical_neutral_key, neutral_wav, content_type="audio/wav")
+            neutral_key = canonical_neutral_key
+        except Exception:
+            pass
+
+        if ref_text.strip():
+            final_text = ref_text.strip()
+            final_lang: Literal["en", "zh", "yue"] = lang_hint
+        elif neutral_wav is not None:
+            tx, tx_lang = await transcribe_reference_clip(
+                neutral_wav,
+                lang_hint=detected_lang,
+                qwen_client=qwen_client,
+                llm_mode=settings.llm_mode,
+            )
+            final_text = tx.strip() or "Auto-extracted reference clip."
+            final_lang = tx_lang
+        else:
+            final_text = "Auto-extracted reference clip."
+            final_lang = detected_lang
+
         existing_clip = (
             await session.execute(
                 select(VoiceEmotionClip).where(
@@ -149,12 +185,17 @@ async def run_voice_tag_job(
                 VoiceEmotionClip(
                     voice_id=voice.id,
                     slot="neutral",
-                    r2_wav_key=raw_r2_key,
-                    ref_text=ref_text or "Neutral reference recording.",
-                    ref_lang=lang_hint,
-                    duration_ms=5000,
+                    r2_wav_key=neutral_key,
+                    ref_text=final_text,
+                    ref_lang=final_lang,
+                    duration_ms=duration_ms,
                 )
             )
+        else:
+            existing_clip.r2_wav_key = neutral_key
+            existing_clip.ref_text = final_text
+            existing_clip.ref_lang = final_lang
+            existing_clip.duration_ms = duration_ms
 
         if job is not None:
             job.status = "succeeded"

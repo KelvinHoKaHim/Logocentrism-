@@ -7,11 +7,12 @@ import {
   useAudioRecorderState,
 } from 'expo-audio';
 import * as DocumentPicker from 'expo-document-picker';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -22,9 +23,11 @@ import {
 
 import { apiClient } from '@/api/client';
 import type { VoiceResponse } from '@/api/generated';
+import { playPreviewUrl, stopPreviewAudio, unlockPreviewAudio } from '@/audio/webPreviewPlayer';
 import { useTheme } from '@/theme/ThemeProvider';
 
 type LangCode = 'yue' | 'en' | 'zh';
+type CaptureMode = 'library' | 'record';
 type Gender = 'male' | 'female' | 'neutral';
 type AgeGroup = 'young' | 'middle_aged' | 'mature';
 
@@ -58,22 +61,47 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
   const recorderState = useAudioRecorderState(recorder, 150);
 
   const [step, setStep] = useState<'capture' | 'review'>('capture');
+  const [captureMode, setCaptureMode] = useState<CaptureMode>('library');
   const [lang, setLang] = useState<LangCode>('yue');
+  const [customTranscript, setCustomTranscript] = useState<string>('');
   const [busy, setBusy] = useState<boolean>(false);
   const [draftVoice, setDraftVoice] = useState<VoiceResponse | null>(null);
+  const [playingSample, setPlayingSample] = useState<boolean>(false);
 
-  // Editable auto-tag fields
+  // Editable auto-tag & auto-transcript fields
   const [voiceName, setVoiceName] = useState<string>('');
   const [gender, setGender] = useState<Gender>('neutral');
   const [ageGroup, setAgeGroup] = useState<AgeGroup>('middle_aged');
   const [langsDetected, setLangsDetected] = useState<LangCode[]>(['yue']);
   const [accentDialect, setAccentDialect] = useState<string>('Hong Kong Cantonese');
   const [timbreText, setTimbreText] = useState<string>('warm, clear');
+  const [editedRefText, setEditedRefText] = useState<string>('');
+  const [initialRefText, setInitialRefText] = useState<string>('');
+
+  useEffect(() => {
+    if (!visible) {
+      stopPreviewAudio();
+      setPlayingSample(false);
+    }
+  }, [visible]);
+
+  const notify = (title: string, message: string) => {
+    if (Platform.OS === 'web') {
+      window.alert(`${title}: ${message}`);
+    } else {
+      Alert.alert(title, message);
+    }
+  };
 
   const resetAndClose = () => {
+    stopPreviewAudio();
+    setPlayingSample(false);
     setStep('capture');
     setBusy(false);
     setDraftVoice(null);
+    setCustomTranscript('');
+    setEditedRefText('');
+    setInitialRefText('');
     onClose();
   };
 
@@ -90,6 +118,9 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
     setAccentDialect(typeof profile.accent_dialect === 'string' ? profile.accent_dialect : '');
     const tags = Array.isArray(profile.timbre_tags) ? profile.timbre_tags.map(String) : ['warm'];
     setTimbreText(tags.join(', '));
+    const clipText = voice.emotion_clips?.[0]?.ref_text ?? '';
+    setEditedRefText(clipText);
+    setInitialRefText(clipText);
     setStep('review');
   };
 
@@ -99,47 +130,34 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
       const presign = await apiClient.presignVoiceUpload({ filename, content_type: contentType });
       const fileResp = await fetch(uri);
       const blob = await fileResp.blob();
-      await fetch(presign.upload_url, {
+      const putResp = await fetch(presign.upload_url, {
         method: 'PUT',
         headers: { 'Content-Type': contentType },
         body: blob,
       });
+      if (!putResp.ok) {
+        throw new Error(`Upload failed (HTTP ${putResp.status}).`);
+      }
+      // Always pass user-provided transcript or empty string (auto-transcribed by backend).
       const created = await apiClient.createVoice({
         id: presign.resource_id,
         name: `My ${lang.toUpperCase()} Voice`,
         raw_r2_key: presign.r2_key,
         lang_hint: lang,
-        ref_text: TELEPROMPTER[lang].script,
+        ref_text: customTranscript.trim(),
         model_type: 'zero_shot',
       });
       populateReview(created);
-    } catch {
-      // Offline demo fallback so auto-tag review sheet stays testable without live backend
-      const accentMap: Record<LangCode, string> = {
-        yue: 'Hong Kong Cantonese',
-        en: 'General American',
-        zh: 'Standard Mandarin',
-      };
-      populateReview({
-        id: `local-${Date.now()}`,
-        user_id: '00000000-0000-4000-8000-000000000001',
-        name: `My ${lang.toUpperCase()} Voice`,
-        is_starter: false,
-        model_type: 'zero_shot',
-        training_status: 'ready',
-        profile_json: {
-          gender: 'male',
-          age_group: 'middle_aged',
-          languages_detected: lang === 'yue' ? ['yue', 'en'] : [lang],
-          accent_dialect: accentMap[lang],
-          timbre_tags: ['warm', 'clear'],
-          delivery_style: 'natural',
-          summary: `Mock Qwen3.8-Omni-Flash tags (${accentMap[lang]}).`,
-        },
-        emotion_clips: [],
-        sample_url: uri,
-        created_at: new Date().toISOString(),
-      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('API 401')) {
+        notify(
+          'Sign in required',
+          'Tap the account icon at the top right of Library to sign in before saving custom voices.',
+        );
+        return;
+      }
+      notify('Voice import failed', msg);
     } finally {
       setBusy(false);
     }
@@ -153,14 +171,14 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
           await uploadAndTagAudio(recorder.uri, 'recording.m4a', 'audio/mp4');
         }
       } catch (err) {
-        Alert.alert('Recording Error', String(err));
+        notify('Recording Error', String(err));
       }
       return;
     }
 
     const permission = await requestRecordingPermissionsAsync();
     if (!permission.granted) {
-      Alert.alert('Microphone Needed', 'Grant microphone permission to record a voice sample.');
+      notify('Microphone Needed', 'Grant microphone permission to record a voice sample.');
       return;
     }
     try {
@@ -168,7 +186,7 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
       await recorder.prepareToRecordAsync();
       recorder.record();
     } catch (err) {
-      Alert.alert('Recorder Error', String(err));
+      notify('Recorder Error', String(err));
     }
   };
 
@@ -192,6 +210,23 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
     );
   };
 
+  const handleToggleSamplePlay = async () => {
+    if (!draftVoice?.sample_url) return;
+    if (playingSample) {
+      stopPreviewAudio();
+      setPlayingSample(false);
+      return;
+    }
+    unlockPreviewAudio();
+    setPlayingSample(true);
+    try {
+      await playPreviewUrl(draftVoice.sample_url, () => setPlayingSample(false));
+    } catch (err) {
+      setPlayingSample(false);
+      notify('Playback failed', err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleFinalize = async (shouldTrain: boolean) => {
     if (!draftVoice) return;
     setBusy(true);
@@ -208,6 +243,21 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
     };
 
     try {
+      const neutralClip = draftVoice.emotion_clips?.[0];
+      const nextRefText = editedRefText.trim();
+      let savedClips = draftVoice.emotion_clips ?? [];
+      if (neutralClip && nextRefText !== initialRefText.trim()) {
+        const updatedClip = await apiClient.upsertEmotionClip(draftVoice.id, 'neutral', {
+          r2_wav_key: neutralClip.r2_wav_key,
+          ref_text: nextRefText,
+          ref_lang: langsDetected[0] ?? lang,
+          duration_ms: neutralClip.duration_ms,
+        });
+        savedClips = [
+          updatedClip,
+          ...savedClips.filter((c) => c.slot !== 'neutral'),
+        ];
+      }
       let saved = await apiClient.updateVoice(draftVoice.id, {
         name: voiceName.trim() || draftVoice.name,
         profile_json: updatedProfile,
@@ -215,18 +265,14 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
       if (shouldTrain) {
         saved = await apiClient.trainVoice(draftVoice.id);
       }
-      onVoiceCreated(saved);
-    } catch {
       onVoiceCreated({
-        ...draftVoice,
-        name: voiceName.trim() || draftVoice.name,
-        model_type: shouldTrain ? 'finetuned_v2pro' : 'zero_shot',
-        training_status: shouldTrain ? 'queued' : 'ready',
-        profile_json: updatedProfile,
+        ...saved,
+        emotion_clips: saved.emotion_clips?.length ? saved.emotion_clips : savedClips,
       });
-    } finally {
-      setBusy(false);
       resetAndClose();
+    } catch (err) {
+      notify('Save failed', err instanceof Error ? err.message : String(err));
+      setBusy(false);
     }
   };
 
@@ -235,6 +281,7 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
     ? Math.max(0.08, Math.min(1, (meteringDb + 60) / 60))
     : 0.04;
   const elapsedSec = Math.round((recorderState.durationMillis ?? 0) / 1000);
+  const neutralClip = draftVoice?.emotion_clips?.[0] ?? null;
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={resetAndClose}>
@@ -255,7 +302,37 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
 
           {step === 'capture' ? (
             <ScrollView showsVerticalScrollIndicator={false}>
-              <Text style={[styles.label, { color: colors.mutedInk }]}>TELEPROMPTER LANGUAGE</Text>
+              <View style={[styles.modeSwitch, { backgroundColor: colors.chipBg }]}>
+                {(
+                  [
+                    { key: 'library', label: 'From Audio Library' },
+                    { key: 'record', label: 'Record Mic' },
+                  ] as const
+                ).map((tab) => {
+                  const active = captureMode === tab.key;
+                  return (
+                    <Pressable
+                      key={tab.key}
+                      onPress={() => setCaptureMode(tab.key)}
+                      style={[
+                        styles.modeTab,
+                        active && { backgroundColor: colors.surface },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.modeTabText,
+                          { color: active ? colors.primaryInk : colors.mutedInk },
+                        ]}
+                      >
+                        {tab.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <Text style={[styles.label, { color: colors.mutedInk }]}>PRIMARY LANGUAGE HINT</Text>
               <View style={styles.rowWrap}>
                 {(['yue', 'en', 'zh'] as const).map((code) => {
                   const active = lang === code;
@@ -281,82 +358,175 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
                 })}
               </View>
 
-              <View style={[styles.promptBox, { backgroundColor: colors.canvas, borderColor: colors.border }]}>
-                <Text style={[styles.promptText, { color: colors.primaryInk }]}>
-                  {TELEPROMPTER[lang].script}
-                </Text>
-              </View>
-
-              <View style={styles.meterSection}>
-                <View style={styles.meterLabels}>
-                  <Text style={[styles.meterText, { color: colors.mutedInk }]}>
-                    {recorderState.isRecording ? `Recording… ${elapsedSec}s` : 'Input Level'}
-                  </Text>
-                  <Text style={[styles.meterText, { color: colors.mutedInk }]}>
-                    Aim for quiet room · 10–15s+
+              {captureMode === 'library' ? (
+                <View
+                  style={[
+                    styles.promptBox,
+                    { backgroundColor: colors.canvas, borderColor: colors.border },
+                  ]}
+                >
+                  <Text style={[styles.infoText, { color: colors.primaryInk }]}>
+                    Upload any voice clip from your library (MP3, M4A, WAV, AAC — voice memos,
+                    podcasts, audiobooks, any topic or length). No script required: we extract the
+                    cleanest 6s speech segment and auto-transcribe it with Qwen3.8-Omni-Flash.
                   </Text>
                 </View>
-                <View style={[styles.meterTrack, { backgroundColor: colors.chipBg }]}>
+              ) : (
+                <>
+                  <Text style={[styles.helperCaption, { color: colors.mutedInk }]}>
+                    Speak freely about anything for 6–15s, or read the optional sample prompt below:
+                  </Text>
                   <View
                     style={[
-                      styles.meterFill,
-                      {
-                        width: `${Math.round(meterRatio * 100)}%`,
-                        backgroundColor:
-                          meterRatio > 0.85 ? colors.danger : colors.brandAccent,
-                      },
+                      styles.promptBox,
+                      { backgroundColor: colors.canvas, borderColor: colors.border },
                     ]}
-                  />
-                </View>
-              </View>
+                  >
+                    <Text style={[styles.promptText, { color: colors.primaryInk }]}>
+                      {TELEPROMPTER[lang].script}
+                    </Text>
+                  </View>
+
+                  <View style={styles.meterSection}>
+                    <View style={styles.meterLabels}>
+                      <Text style={[styles.meterText, { color: colors.mutedInk }]}>
+                        {recorderState.isRecording ? `Recording… ${elapsedSec}s` : 'Input Level'}
+                      </Text>
+                      <Text style={[styles.meterText, { color: colors.mutedInk }]}>
+                        Aim for quiet room · 6–15s+
+                      </Text>
+                    </View>
+                    <View style={[styles.meterTrack, { backgroundColor: colors.chipBg }]}>
+                      <View
+                        style={[
+                          styles.meterFill,
+                          {
+                            width: `${Math.round(meterRatio * 100)}%`,
+                            backgroundColor:
+                              meterRatio > 0.85 ? colors.danger : colors.brandAccent,
+                          },
+                        ]}
+                      />
+                    </View>
+                  </View>
+                </>
+              )}
+
+              <Text style={[styles.label, { color: colors.mutedInk }]}>
+                TRANSCRIPT (OPTIONAL)
+              </Text>
+              <TextInput
+                value={customTranscript}
+                onChangeText={setCustomTranscript}
+                multiline
+                placeholder="Optional — leave blank to auto-transcribe"
+                placeholderTextColor={colors.mutedInk}
+                style={[
+                  styles.input,
+                  {
+                    color: colors.primaryInk,
+                    backgroundColor: colors.canvas,
+                    borderColor: colors.border,
+                    minHeight: 54,
+                  },
+                ]}
+              />
 
               {busy ? (
                 <View style={styles.busyBox}>
                   <ActivityIndicator color={colors.brandAccent} />
                   <Text style={[styles.busyText, { color: colors.mutedInk }]}>
-                    Uploading & analyzing with Qwen3.8-Omni-Flash…
+                    Uploading, extracting clean clip & auto-transcribing with Qwen3.8-Omni-Flash…
                   </Text>
                 </View>
               ) : (
                 <View style={styles.actionStack}>
-                  <Pressable
-                    onPress={() => void handleToggleRecord()}
-                    style={[
-                      styles.primaryBtn,
-                      {
-                        backgroundColor: recorderState.isRecording
-                          ? colors.danger
-                          : colors.brandAccent,
-                      },
-                    ]}
-                  >
-                    <Ionicons
-                      name={recorderState.isRecording ? 'stop-circle' : 'mic'}
-                      size={18}
-                      color="#FFFFFF"
-                    />
-                    <Text style={styles.primaryBtnText}>
-                      {recorderState.isRecording ? 'Stop & Auto-Tag' : 'Record Sample'}
-                    </Text>
-                  </Pressable>
-
-                  <Pressable
-                    onPress={() => void handleUploadFile()}
-                    style={[
-                      styles.secondaryBtn,
-                      { borderColor: colors.border, backgroundColor: colors.canvas },
-                    ]}
-                  >
-                    <Ionicons name="cloud-upload-outline" size={18} color={colors.primaryInk} />
-                    <Text style={[styles.secondaryBtnText, { color: colors.primaryInk }]}>
-                      Upload Audio File (WAV / M4A / MP3)
-                    </Text>
-                  </Pressable>
+                  {captureMode === 'library' ? (
+                    <Pressable
+                      onPress={() => void handleUploadFile()}
+                      style={[styles.primaryBtn, { backgroundColor: colors.brandAccent }]}
+                    >
+                      <Ionicons name="cloud-upload-outline" size={18} color="#FFFFFF" />
+                      <Text style={styles.primaryBtnText}>
+                        Choose Audio File (MP3 / M4A / WAV / AAC)
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <Pressable
+                      onPress={() => void handleToggleRecord()}
+                      style={[
+                        styles.primaryBtn,
+                        {
+                          backgroundColor: recorderState.isRecording
+                            ? colors.danger
+                            : colors.brandAccent,
+                        },
+                      ]}
+                    >
+                      <Ionicons
+                        name={recorderState.isRecording ? 'stop-circle' : 'mic'}
+                        size={18}
+                        color="#FFFFFF"
+                      />
+                      <Text style={styles.primaryBtnText}>
+                        {recorderState.isRecording ? 'Stop & Auto-Tag' : 'Record Sample'}
+                      </Text>
+                    </Pressable>
+                  )}
                 </View>
               )}
             </ScrollView>
           ) : (
             <ScrollView showsVerticalScrollIndicator={false}>
+              <Text style={[styles.label, { color: colors.mutedInk }]}>
+                EXTRACTED REFERENCE CLIP
+              </Text>
+              <View
+                style={[
+                  styles.clipPreviewCard,
+                  { backgroundColor: colors.canvas, borderColor: colors.border },
+                ]}
+              >
+                <Pressable
+                  onPress={() => void handleToggleSamplePlay()}
+                  disabled={!draftVoice?.sample_url}
+                  style={[styles.clipPlayBtn, { backgroundColor: colors.brandAccent }]}
+                  accessibilityLabel={playingSample ? 'Stop extracted clip' : 'Play extracted clip'}
+                >
+                  <Ionicons name={playingSample ? 'stop' : 'play'} size={15} color="#FFFFFF" />
+                </Pressable>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.clipMetaTitle, { color: colors.primaryInk }]}>
+                    {neutralClip
+                      ? `${neutralClip.ref_lang.toUpperCase()} · ${(neutralClip.duration_ms / 1000).toFixed(1)}s mastered`
+                      : 'Mastered neutral clip'}
+                  </Text>
+                  <Text style={[styles.clipMetaSub, { color: colors.mutedInk }]}>
+                    {draftVoice?.sample_url ? 'Tap play to verify extracted speech' : 'Clip ready'}
+                  </Text>
+                </View>
+              </View>
+
+              <Text style={[styles.label, { color: colors.mutedInk }]}>
+                AUTO-TRANSCRIBED REFERENCE TEXT
+              </Text>
+              <TextInput
+                value={editedRefText}
+                onChangeText={setEditedRefText}
+                multiline
+                placeholder="Verbatim words spoken in the extracted clip"
+                placeholderTextColor={colors.mutedInk}
+                style={[
+                  styles.input,
+                  {
+                    color: colors.primaryInk,
+                    backgroundColor: colors.canvas,
+                    borderColor: colors.border,
+                    minHeight: 54,
+                  },
+                ]}
+              />
+
               <Text style={[styles.label, { color: colors.mutedInk }]}>VOICE NAME</Text>
               <TextInput
                 value={voiceName}
@@ -500,24 +670,58 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   title: { fontSize: 20, fontWeight: '700' },
+  modeSwitch: {
+    flexDirection: 'row',
+    borderRadius: 12,
+    padding: 3,
+    marginBottom: 16,
+  },
+  modeTab: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 9,
+    borderRadius: 9,
+  },
+  modeTabText: { fontSize: 13, fontWeight: '600' },
   label: { fontSize: 11, fontWeight: '700', letterSpacing: 0.9, marginBottom: 8 },
   rowWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 },
   chip: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: 999 },
   chipText: { fontSize: 12, fontWeight: '600' },
+  helperCaption: { fontSize: 12, lineHeight: 18, marginBottom: 8 },
   promptBox: {
     borderWidth: 1,
     borderRadius: 14,
     padding: 16,
     marginBottom: 16,
   },
+  infoText: { fontSize: 14, lineHeight: 21 },
   promptText: { fontSize: 16, lineHeight: 26 },
   meterSection: { marginBottom: 18 },
   meterLabels: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 },
   meterText: { fontSize: 11, fontWeight: '500' },
   meterTrack: { height: 8, borderRadius: 999, overflow: 'hidden' },
   meterFill: { height: '100%', borderRadius: 999 },
+  clipPreviewCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 14,
+  },
+  clipPlayBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  clipMetaTitle: { fontSize: 13, fontWeight: '600' },
+  clipMetaSub: { fontSize: 11, marginTop: 2 },
   busyBox: { alignItems: 'center', paddingVertical: 20, gap: 10 },
-  busyText: { fontSize: 13, fontWeight: '500' },
+  busyText: { fontSize: 13, fontWeight: '500', textAlign: 'center' },
   actionStack: { gap: 10, marginTop: 6, marginBottom: 8 },
   primaryBtn: {
     flexDirection: 'row',
@@ -527,7 +731,7 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     borderRadius: 14,
   },
-  primaryBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
+  primaryBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
   secondaryBtn: {
     flexDirection: 'row',
     alignItems: 'center',

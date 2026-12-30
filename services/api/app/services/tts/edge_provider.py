@@ -18,20 +18,15 @@ _FEMALE_STARTER_IDS = {
 
 _EMOTION_PROSODY: dict[str, tuple[int, float]] = {
     "neutral": (0, 1.00),
-    "warm": (4, 0.97),
-    "tense": (-4, 1.04),
-    "sad": (-10, 0.92),
-    "excited": (10, 1.06),
-    "happy": (10, 1.05),
-    "angry": (6, 1.08),
-    "whisper": (-8, 0.90),
-    "tension": (-4, 1.04),
+    "warm": (0, 0.96),
+    "tense": (0, 1.03),
+    "sad": (0, 0.92),
+    "excited": (0, 1.05),
+    "happy": (0, 1.04),
+    "angry": (0, 1.06),
+    "whisper": (0, 0.91),
+    "tension": (0, 1.03),
 }
-
-
-def _parse_pitch_hz(pitch: str) -> int:
-    m = re.match(r"^([+-]?\d+)Hz$", pitch.strip())
-    return int(m.group(1)) if m else 0
 
 
 def _format_rate(speed_factor: float) -> str:
@@ -72,15 +67,15 @@ def select_edge_voice(
         if starter_voice.startswith("en-") and has_cjk:
             if effective_lang == "yue":
                 return "zh-HK-HiuGaaiNeural" if is_female else "zh-HK-WanLungNeural"
-            return "zh-CN-XiaoxiaoNeural" if is_female else "zh-CN-YunjianNeural"
+            return "zh-CN-XiaoxiaoNeural" if is_female else "zh-CN-YunyangNeural"
         # Keep zh-HK-* and zh-CN-* voices for code-switched / English text to preserve character.
         return starter_voice
 
     if effective_lang == "yue":
         return "zh-HK-HiuGaaiNeural" if is_female else "zh-HK-WanLungNeural"
     if effective_lang == "zh":
-        return "zh-CN-XiaoxiaoNeural" if is_female else "zh-CN-YunjianNeural"
-    return "en-US-AriaNeural" if is_female else "en-GB-RyanNeural"
+        return "zh-CN-XiaoxiaoNeural" if is_female else "zh-CN-YunyangNeural"
+    return "en-US-AvaMultilingualNeural" if is_female else "en-GB-RyanNeural"
 
 
 def compute_prosody(
@@ -90,7 +85,7 @@ def compute_prosody(
     base_pitch_hz: int = 0,
     base_speed_mult: float = 1.0,
 ) -> tuple[str, str]:
-    """Combine emotion prosody delta, fallback offsets, and requested speed factor."""
+    """Combine emotion prosody rate delta, optional base offsets, and requested speed factor."""
     pitch_delta, speed_mult = _EMOTION_PROSODY.get(emotion_slot, (0, 1.00))
     return (
         _format_pitch(base_pitch_hz + pitch_delta),
@@ -109,47 +104,35 @@ async def _synthesize_edge_audio(
 ) -> bytes:
     import edge_tts
 
-    from app.services.starter_pack import EDGE_VOICE_FALLBACKS
+    del emotion_slot, speed_factor
 
-    candidates: list[tuple[str, str, str, int]] = []
-    fallback = EDGE_VOICE_FALLBACKS.get(voice_name)
-    if fallback is not None:
-        fb_voice, fb_pitch, fb_speed_mult = fallback
-        fb_pitch_str, fb_rate_str = compute_prosody(
-            emotion_slot,
-            speed_factor,
-            base_pitch_hz=_parse_pitch_hz(fb_pitch),
-            base_speed_mult=fb_speed_mult,
+    async def _collect_stream() -> bytes:
+        communicate = edge_tts.Communicate(
+            text=text,
+            voice=voice_name,
+            rate=rate,
+            pitch=pitch,
         )
-        candidates.append((voice_name, rate, pitch, 1))
-        candidates.append((fb_voice, fb_rate_str, fb_pitch_str, 3))
-    else:
-        candidates.append((voice_name, rate, pitch, 4))
+        chunks: list[bytes] = []
+        async for chunk in communicate.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                chunks.append(bytes(chunk["data"]))
+        if not chunks:
+            raise RuntimeError(f"edge-tts returned empty audio for voice={voice_name!r}.")
+        return b"".join(chunks)
 
     last_exc: Exception | None = None
-    for target_voice, target_rate, target_pitch, max_attempts in candidates:
-        for attempt in range(1, max_attempts + 1):
-            try:
-                communicate = edge_tts.Communicate(
-                    text=text,
-                    voice=target_voice,
-                    rate=target_rate,
-                    pitch=target_pitch,
-                )
-                chunks: list[bytes] = []
-                async for chunk in communicate.stream():
-                    if chunk.get("type") == "audio" and chunk.get("data"):
-                        chunks.append(bytes(chunk["data"]))
-                if not chunks:
-                    raise RuntimeError(f"edge-tts returned empty audio for voice={target_voice!r}.")
-                return b"".join(chunks)
-            except Exception as exc:
-                last_exc = exc
-                if attempt < max_attempts:
-                    await asyncio.sleep(0.8 * attempt)
-                    continue
+    max_attempts = 6
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return await asyncio.wait_for(_collect_stream(), timeout=25.0)
+        except Exception as exc:
+            last_exc = exc
+            if attempt < max_attempts:
+                await asyncio.sleep(0.5 * attempt)
+                continue
     raise RuntimeError(
-        f"edge-tts failed for voice={voice_name!r} and fallbacks: {last_exc}"
+        f"edge-tts failed for voice={voice_name!r} after {max_attempts} attempts: {last_exc}"
     ) from last_exc
 
 

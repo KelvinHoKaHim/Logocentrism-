@@ -25,11 +25,12 @@ from app.db.models import Book, Chapter, Character, ScriptLine, Voice
 from app.db.seed import seed_starter_voices
 from app.db.session import create_db_engine
 from app.services.audio_master import export_m4b, re_stitch_chapter
+from app.services.starter_pack import bootstrap_neural_starter_voices_and_demo
 from app.services.storage import R2StorageBackend, clip_cache_key, upload_source_key
 from app.services.tts import EdgeTTSProvider, EmotionClipConfig, VoiceConfig
 from app.services.tts.base import compute_clip_hash
 
-SAMPLE_MODEL_VERSION = "neural-edge-1.0"
+SAMPLE_MODEL_VERSION = "neural-edge-2.0"
 SMOKE_BOOK_ID = uuid.UUID("009f2d29-1f3b-4afd-8c2c-a12b2e79283c")
 
 ARTHUR_VOICE_ID = uuid.UUID("00000000-0000-4000-8000-000000000101")
@@ -950,13 +951,23 @@ async def _seed_book(
                 )
                 storage.put_bytes(clip_key, wav_bytes, content_type="audio/wav")
 
+            if char_key != "narrator":
+                if lang_hint in {"yue", "zh"} and not text.startswith(("「", "“", '"')):
+                    display_text = f"「{text}」"
+                elif lang_hint == "en" and not text.startswith(('"', "“")):
+                    display_text = f'"{text}"'
+                else:
+                    display_text = text
+            else:
+                display_text = text
+
             sl = await session.get(ScriptLine, line_id)
             if sl is None:
                 sl = ScriptLine(
                     id=line_id,
                     chapter_id=ch_id,
                     line_index=line_idx,
-                    display_text=text,
+                    display_text=display_text,
                     spoken_text=text,
                     lang_hint=lang_hint,
                     character_id=char.id,
@@ -969,7 +980,7 @@ async def _seed_book(
                 session.add(sl)
             else:
                 sl.line_index = line_idx
-                sl.display_text = text
+                sl.display_text = display_text
                 sl.spoken_text = text
                 sl.lang_hint = lang_hint
                 sl.character_id = char.id
@@ -1007,7 +1018,12 @@ async def _seed_book(
 
 
 async def main() -> None:
-    _ = Settings()  # ensures .env validation path stays compatible
+    base_settings = Settings()
+    remaster_settings = base_settings.model_copy(
+        update={
+            "tts_model_version": SAMPLE_MODEL_VERSION,
+        }
+    )
     database_url = os.environ["DATABASE_URL"]
     storage = R2StorageBackend(
         bucket_name=os.environ["R2_BUCKET_NAME"],
@@ -1023,7 +1039,21 @@ async def main() -> None:
                 # 1. Remove leftover mock smoke-test book from live DB
                 await session.execute(delete(Book).where(Book.id == SMOKE_BOOK_ID))
 
-                # 2. Ensure starter voices are loaded
+                # 2. Re-master all 23 starter voice clips + Harbor Lights demo chapter
+                boot = await bootstrap_neural_starter_voices_and_demo(
+                    session,
+                    storage=storage,
+                    settings=remaster_settings,
+                    rerender_demo=True,
+                )
+                print(
+                    f"Re-mastered starter pack: {boot['clips_synthesized']} clips, "
+                    f"demo {boot['demo_lines_rendered']} lines, "
+                    f"{(boot['demo_duration_ms'] or 0) / 1000:.1f}s",
+                    flush=True,
+                )
+
+                # 3. Load starter voices & unconditionally re-export Harbor Lights M4B
                 await seed_starter_voices(session)
                 voices = list(
                     (
@@ -1036,13 +1066,10 @@ async def main() -> None:
                 )
                 voices_by_id = {v.id: v for v in voices}
 
-                # 3. Export M4B for Harbor Lights if missing
                 harbor = await session.get(Book, DEMO_BOOK_ID)
-                if harbor is not None and (
-                    not harbor.m4b_r2_key or not storage.object_exists(harbor.m4b_r2_key)
-                ):
+                if harbor is not None:
                     m4b_key = await export_m4b(session, DEMO_BOOK_ID, storage)
-                    print(f"Exported Harbor Lights M4B: {m4b_key}", flush=True)
+                    print(f"Re-exported Harbor Lights M4B: {m4b_key}", flush=True)
 
             # Commit each sample book independently so progress is durable
             results: list[dict[str, Any]] = []

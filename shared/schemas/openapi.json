@@ -603,6 +603,38 @@
               "format": "uuid",
               "title": "Voice Id"
             }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-user-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-User-Id"
+            }
           }
         ],
         "requestBody": {
@@ -3474,7 +3506,8 @@
           },
           "ref_text": {
             "type": "string",
-            "title": "Ref Text"
+            "title": "Ref Text",
+            "default": ""
           },
           "ref_lang": {
             "type": "string",
@@ -3489,14 +3522,37 @@
           "duration_ms": {
             "type": "integer",
             "exclusiveMinimum": 0.0,
-            "title": "Duration Ms"
+            "title": "Duration Ms",
+            "default": 6000
+          },
+          "trim_start_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trim Start Ms"
+          },
+          "trim_end_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trim End Ms"
           }
         },
         "type": "object",
         "required": [
-          "r2_wav_key",
-          "ref_text",
-          "duration_ms"
+          "r2_wav_key"
         ],
         "title": "UpsertEmotionClipRequest"
       },

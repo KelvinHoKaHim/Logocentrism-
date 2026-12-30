@@ -104,9 +104,11 @@ class UpdateVoiceRequest(BaseModel):
 
 class UpsertEmotionClipRequest(BaseModel):
     r2_wav_key: str
-    ref_text: str
+    ref_text: str = ""
     ref_lang: LangCode = "en"
-    duration_ms: int = Field(gt=0)
+    duration_ms: int = Field(default=6000, gt=0)
+    trim_start_ms: int | None = Field(default=None, ge=0)
+    trim_end_ms: int | None = Field(default=None, gt=0)
 
 
 class PreviewVoiceRequest(BaseModel):

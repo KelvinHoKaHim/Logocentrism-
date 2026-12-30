@@ -37,18 +37,14 @@ class VoiceProfile(BaseModel):
 
 
 def _decode_to_mono_16k(audio_bytes: bytes) -> np.ndarray:
-    """Decode WAV via soundfile, falling back to ffmpeg for M4A/MP3/AAC uploads."""
-    try:
-        samples, sample_rate = sf.read(io.BytesIO(audio_bytes), dtype="float32", always_2d=True)
-        mono = samples.mean(axis=1)
-        if sample_rate != TARGET_SAMPLE_RATE and len(mono) > 0:
-            new_len = max(1, round(len(mono) * TARGET_SAMPLE_RATE / sample_rate))
-            x_old = np.linspace(0.0, 1.0, num=len(mono), endpoint=False)
-            x_new = np.linspace(0.0, 1.0, num=new_len, endpoint=False)
-            mono = np.interp(x_new, x_old, mono).astype(np.float32)
-        return mono
-    except Exception:
-        pass
+    """Decode WAV/M4A/MP3/AAC to mono 16 kHz float32 with anti-aliased ffmpeg resampling."""
+    if audio_bytes[:4] == b"RIFF":
+        try:
+            samples, sample_rate = sf.read(io.BytesIO(audio_bytes), dtype="float32", always_2d=True)
+            if sample_rate == TARGET_SAMPLE_RATE:
+                return samples.mean(axis=1)
+        except Exception:
+            pass
 
     proc = subprocess.run(
         [
@@ -58,6 +54,8 @@ def _decode_to_mono_16k(audio_bytes: bytes) -> np.ndarray:
             "error",
             "-i",
             "pipe:0",
+            "-af",
+            "aresample=resampler=swr",
             "-ac",
             "1",
             "-ar",
@@ -198,3 +196,124 @@ async def categorize_voice_sample(
         )
     except Exception:
         return _fallback_profile(lang_hint, "omni_classification_failed")
+
+
+class ClipTranscription(BaseModel):
+    """Verbatim transcript and primary language returned by Qwen3.8-Omni-Flash."""
+
+    transcript: str = ""
+    lang: Literal["en", "zh", "yue"] = "yue"
+
+
+_TRANSCRIBE_SYSTEM_PROMPT = (
+    "Transcribe the spoken audio verbatim in its original script "
+    "(Traditional Chinese for Cantonese preserving any code-switched English words, "
+    "English for English, Simplified or Traditional Chinese for Mandarin) "
+    "and identify the primary language code ('en', 'zh', or 'yue'). "
+    "Return strictly the ClipTranscription JSON object."
+)
+
+
+def extract_clean_reference_clip(
+    audio_bytes: bytes,
+    *,
+    trim_start_ms: int | None = None,
+    trim_end_ms: int | None = None,
+    target_seconds: float = 6.0,
+    max_seconds: float = 8.0,
+) -> tuple[bytes, int]:
+    """Decode any audio format, trim or auto-pick the cleanest 4-8s speech window, and master."""
+    from app.services.audio_master import (
+        CEILING_DBTP,
+        MASTER_SAMPLE_RATE,
+        TARGET_LUFS,
+        normalize_wav_ebu_r128,
+    )
+    from app.services.starter_pack import decode_audio_to_wav_bytes
+
+    decoded_wav = decode_audio_to_wav_bytes(audio_bytes, sample_rate=MASTER_SAMPLE_RATE)
+    mono, sr = sf.read(io.BytesIO(decoded_wav), dtype="float32", always_2d=False)
+    if mono.ndim > 1:
+        mono = mono.mean(axis=1)
+    total_samples = int(mono.size)
+    if total_samples == 0:
+        raise ValueError("Audio clip contains zero samples.")
+
+    if trim_start_ms is not None or trim_end_ms is not None:
+        start_sample = max(0, min(total_samples - 1, round((trim_start_ms or 0) * sr / 1000.0)))
+        if trim_end_ms is not None:
+            end_sample = max(start_sample + 1, min(total_samples, round(trim_end_ms * sr / 1000.0)))
+        else:
+            end_sample = min(total_samples, start_sample + round(12.0 * sr))
+        max_win_samples = round(12.0 * sr)
+        if end_sample - start_sample > max_win_samples:
+            end_sample = start_sample + max_win_samples
+        min_win_samples = min(total_samples, round(0.5 * sr))
+        if end_sample - start_sample < min_win_samples:
+            if start_sample + min_win_samples <= total_samples:
+                end_sample = start_sample + min_win_samples
+            else:
+                start_sample = max(0, total_samples - min_win_samples)
+                end_sample = total_samples
+        sliced = mono[start_sample:end_sample]
+    elif total_samples > round(max_seconds * sr):
+        window_size = min(total_samples, round(target_seconds * sr))
+        step = max(1, sr // 2)
+        best_clean_start: int | None = None
+        best_clean_energy = -1.0
+        best_any_start = 0
+        best_any_energy = -1.0
+        for start in range(0, total_samples - window_size + 1, step):
+            seg = mono[start : start + window_size]
+            energy = float(np.mean(np.square(seg, dtype=np.float64)))
+            if energy > best_any_energy:
+                best_any_energy = energy
+                best_any_start = start
+            peak = float(np.max(np.abs(seg))) if seg.size > 0 else 0.0
+            if peak < 0.995 and energy > best_clean_energy:
+                best_clean_energy = energy
+                best_clean_start = start
+        chosen_start = best_clean_start if best_clean_start is not None else best_any_start
+        sliced = mono[chosen_start : chosen_start + window_size]
+    else:
+        sliced = mono
+
+    raw_buf = io.BytesIO()
+    sf.write(raw_buf, sliced, sr, format="WAV", subtype="PCM_16")
+    mastered = normalize_wav_ebu_r128(
+        raw_buf.getvalue(),
+        target_lufs=TARGET_LUFS,
+        ceiling_dbtp=CEILING_DBTP,
+        sample_rate=MASTER_SAMPLE_RATE,
+    )
+    out_buf = io.BytesIO()
+    sf.write(out_buf, mastered, MASTER_SAMPLE_RATE, format="WAV", subtype="PCM_16")
+    duration_ms = max(1, round(mastered.size * 1000.0 / MASTER_SAMPLE_RATE))
+    return out_buf.getvalue(), duration_ms
+
+
+async def transcribe_reference_clip(
+    wav_bytes: bytes,
+    *,
+    lang_hint: Literal["en", "zh", "yue"] = "yue",
+    qwen_client: QwenClient | None = None,
+    llm_mode: Literal["mock", "qwen", "openrouter"] = "mock",
+) -> tuple[str, Literal["en", "zh", "yue"]]:
+    """Transcribe a short reference clip verbatim via Qwen3.8-Omni-Flash."""
+    if llm_mode == "mock" or qwen_client is None:
+        return "Reference voice sample.", lang_hint
+
+    try:
+        audio_b64 = base64.b64encode(wav_bytes).decode("ascii")
+        result = await qwen_client.complete_audio_json(
+            ClipTranscription,
+            system_prompt=_TRANSCRIBE_SYSTEM_PROMPT,
+            user_prompt=(
+                f"Transcribe this audio clip verbatim (optional language hint: {lang_hint})."
+            ),
+            audio_b64=audio_b64,
+            audio_format="wav",
+        )
+        return result.transcript.strip(), result.lang
+    except Exception:
+        return "", lang_hint
