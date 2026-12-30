@@ -46,28 +46,32 @@ def _decode_to_mono_16k(audio_bytes: bytes) -> np.ndarray:
         except Exception:
             pass
 
-    proc = subprocess.run(
-        [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-            "pipe:0",
-            "-af",
-            "aresample=resampler=swr",
-            "-ac",
-            "1",
-            "-ar",
-            str(TARGET_SAMPLE_RATE),
-            "-f",
-            "f32le",
-            "pipe:1",
-        ],
-        input=audio_bytes,
-        capture_output=True,
-        check=False,
-    )
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(suffix=".audio") as tmp_in:
+        tmp_in.write(audio_bytes)
+        tmp_in.flush()
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                tmp_in.name,
+                "-af",
+                "aresample=resampler=swr",
+                "-ac",
+                "1",
+                "-ar",
+                str(TARGET_SAMPLE_RATE),
+                "-f",
+                "f32le",
+                "pipe:1",
+            ],
+            capture_output=True,
+            check=False,
+        )
     if proc.returncode != 0 or not proc.stdout:
         raise ValueError("Unable to decode audio sample.")
     return np.frombuffer(proc.stdout, dtype=np.float32).copy()

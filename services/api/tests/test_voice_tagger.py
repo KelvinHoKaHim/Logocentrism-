@@ -271,3 +271,41 @@ def test_create_voice_empty_ref_text_auto_slices_and_transcribes(
     finally:
         asyncio.run(fake_http.aclose())
         asyncio.run(engine.dispose())
+
+
+def test_extract_clean_reference_clip_decodes_large_m4a(tmp_path) -> None:
+    import subprocess
+
+    from app.services.voice_tagger import extract_clean_reference_clip, slice_reference_window
+
+    m4a_path = tmp_path / "memo22.m4a"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=220:duration=22",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            str(m4a_path),
+        ],
+        check=True,
+    )
+    m4a_bytes = m4a_path.read_bytes()
+    assert len(m4a_bytes) > 100_000
+
+    _swav, dur_s, _rms = slice_reference_window(m4a_bytes)
+    assert 10.0 <= dur_s <= 15.0
+
+    ref_wav, ref_ms = extract_clean_reference_clip(m4a_bytes)
+    assert 5500 <= ref_ms <= 6500
+    data, sr = sf.read(io.BytesIO(ref_wav))
+    assert sr == 32_000
+    assert 5.5 <= len(data) / sr <= 6.5

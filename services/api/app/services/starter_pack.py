@@ -64,28 +64,32 @@ def decode_audio_to_wav_bytes(
         except Exception:
             pass
 
-    proc = subprocess.run(
-        [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-            "pipe:0",
-            "-af",
-            "aresample=resampler=swr",
-            "-ac",
-            "1",
-            "-ar",
-            str(sample_rate),
-            "-f",
-            "f32le",
-            "pipe:1",
-        ],
-        input=raw_audio_bytes,
-        capture_output=True,
-        check=False,
-    )
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(suffix=".audio") as tmp_in:
+        tmp_in.write(raw_audio_bytes)
+        tmp_in.flush()
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                tmp_in.name,
+                "-af",
+                "aresample=resampler=swr",
+                "-ac",
+                "1",
+                "-ar",
+                str(sample_rate),
+                "-f",
+                "f32le",
+                "pipe:1",
+            ],
+            capture_output=True,
+            check=False,
+        )
     if proc.returncode != 0 or not proc.stdout:
         stderr = proc.stderr.decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"ffmpeg failed to decode audio bytes: {stderr}")
