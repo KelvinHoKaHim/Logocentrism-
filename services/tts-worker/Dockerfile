@@ -2,7 +2,7 @@
 # Stateless container: lean v2Pro base weights + CUDA FP16 config are baked in
 # for FlashBoot; custom weights & emotion WAVs are cached ephemerally from R2.
 
-FROM pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime
+FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
