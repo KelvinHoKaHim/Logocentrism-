@@ -1,16 +1,19 @@
-# Audiobook Studio — VoxCPM 2 / Nano-vLLM-VoxCPM worker image (T6.1)
+# Audiobook Studio — VoxCPM 2 / Nano-vLLM-VoxCPM worker + LoRA trainer (T6.1 / T6.2)
 # Not used by .github/workflows/tts-worker-ghcr.yml. Do not publish as :latest.
-# A human deploy (T6.4) must build this file and point a new endpoint at it.
+# A human deploy (T6.4) must build this file and tag :voxcpm (or another non-latest tag).
 
-FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
+FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-devel
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     VOXCPM_BASE_DIR=/opt/voxcpm2/weights \
+    VOXCPM_REPO_DIR=/opt/voxcpm \
     R2_LOCAL_CACHE_DIR=/tmp/r2_cache \
     MODEL_VERSION=voxcpm2-1.0 \
-    TTS_WORKER_ENGINE=voxcpm
+    TTS_WORKER_ENGINE=voxcpm \
+    PYTHONPATH=/app \
+    TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9;9.0"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
@@ -18,23 +21,43 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     curl \
     ca-certificates \
+    ninja-build \
+    build-essential \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
 COPY requirements.txt /app/requirements.txt
-RUN pip install --upgrade pip && pip install -r /app/requirements.txt
+COPY requirements-voxcpm.txt /app/requirements-voxcpm.txt
+RUN pip install --upgrade pip && \
+    pip install -r /app/requirements.txt && \
+    pip install ninja packaging && \
+    pip install flash-attn --no-build-isolation && \
+    pip install -r /app/requirements-voxcpm.txt
 
+# OpenBMB VoxCPM (LoRA training scripts + voxcpm Python package).
+RUN git clone --depth 1 https://github.com/OpenBMB/VoxCPM.git "${VOXCPM_REPO_DIR}" && \
+    pip install -e "${VOXCPM_REPO_DIR}"
+
+COPY voxcpm /app/voxcpm
 COPY voxcpm/handler.py /app/handler.py
+COPY voxcpm/engine.py /app/engine.py
 COPY voxcpm/train_voxcpm_lora.py /app/train_voxcpm_lora.py
-RUN chmod +x /app/handler.py && mkdir -p "${VOXCPM_BASE_DIR}" "${R2_LOCAL_CACHE_DIR}"
+RUN chmod +x /app/handler.py /app/train_voxcpm_lora.py && \
+    mkdir -p "${VOXCPM_BASE_DIR}" "${R2_LOCAL_CACHE_DIR}"
 
+# Weight bake is opt-in. Default is off so CI / local syntax builds stay small.
+# T6.4: docker build --build-arg DOWNLOAD_VOXCPM_WEIGHTS=true \
+#   --build-arg VOXCPM_WEIGHTS_URL=https://.../voxcpm2-safetensors.tgz
 ARG DOWNLOAD_VOXCPM_WEIGHTS="false"
 ARG VOXCPM_WEIGHTS_URL=""
 RUN if [ "${DOWNLOAD_VOXCPM_WEIGHTS}" = "true" ] && [ -n "${VOXCPM_WEIGHTS_URL}" ]; then \
         curl -fsSL "${VOXCPM_WEIGHTS_URL}" -o /tmp/voxcpm2-weights.tgz && \
         tar -xzf /tmp/voxcpm2-weights.tgz -C "${VOXCPM_BASE_DIR}" && \
         rm -f /tmp/voxcpm2-weights.tgz; \
+    elif [ "${DOWNLOAD_VOXCPM_WEIGHTS}" = "true" ]; then \
+        echo "DOWNLOAD_VOXCPM_WEIGHTS=true requires VOXCPM_WEIGHTS_URL (safetensors tarball with config.json)." >&2; \
+        exit 1; \
     fi
 
 CMD ["python3", "-u", "/app/handler.py"]

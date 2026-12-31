@@ -99,5 +99,10 @@ def test_train_lora_requires_five_dataset_clips(tmp_path: Path) -> None:
             assert body["model_type"] == "lora_voxcpm2"
             assert body["dataset_clip_count"] == 5
             assert body["lora_version"] >= 1
+            for clip_idx in range(5):
+                txt_key = f"voices/{voice_id}/dataset/{clip_idx:03d}.txt"
+                assert storage.object_exists(txt_key), txt_key
+                assert storage.get_bytes(txt_key).decode("utf-8").strip()
+            assert storage.object_exists(f"voices/{voice_id}/dataset/transcripts.json")
     finally:
         asyncio.run(engine.dispose())

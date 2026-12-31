@@ -7,10 +7,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+import handler as worker_handler
 from app.routers.webhooks import verify_runpod_hmac
 from botocore.exceptions import ClientError
-
-import handler as worker_handler
 
 
 class _FakeR2S3:

@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     runpod_api_key: str = ""
     runpod_tts_endpoint_id: str = ""
     runpod_training_image: str = ""
+    # VoxCPM LoRA pods must not default to the live GPT-SoVITS :latest image.
+    runpod_voxcpm_training_image: str = "ghcr.io/kelvinhokahim/logocentrism-tts-worker:voxcpm"
     runpod_training_gpu_type: str = "NVIDIA L4"
     runpod_webhook_secret: str = ""
     public_webhook_base_url: str = ""

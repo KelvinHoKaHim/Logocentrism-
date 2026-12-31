@@ -125,6 +125,7 @@ async def test_ondemand_training_pod_command_auto_terminates() -> None:
     cfg = Settings(
         runpod_api_key="rp-key",
         runpod_training_gpu_type="NVIDIA L4",
+        runpod_training_image="ghcr.io/kelvinhokahim/logocentrism-tts-worker:latest",
         public_webhook_base_url="https://api.example.com",
     )
     async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
@@ -139,6 +140,8 @@ async def test_ondemand_training_pod_command_auto_terminates() -> None:
     assert captured[0]["gpu"] == {"id": "NVIDIA L4", "count": 1, "minCudaVersion": "12.4"}
     assert captured[0]["cloud"] == "SECURE"
     assert "runpodctl remove pod" in captured[0]["args"]
+    assert captured[0]["image"] == "ghcr.io/kelvinhokahim/logocentrism-tts-worker:voxcpm"
+    assert not captured[0]["image"].endswith(":latest")
 
 
 def test_tts_provider_matrix_keeps_live_gptsovits_and_opt_in_voxcpm() -> None:
@@ -545,6 +548,10 @@ def test_format_line_payload_clones_when_lora_key_is_unset() -> None:
         ref_wav_r2_key="voices/v/emotions/neutral.wav",
         lora_r2_key=None,
         lora_version=0,
+        ref_text=(
+            "The ledger rested undisturbed beside the brass reading lamp "
+            "as dusk settled over the library."
+        ),
     )
     payload = format_line_payload(
         line_id="l-0",
@@ -556,6 +563,8 @@ def test_format_line_payload_clones_when_lora_key_is_unset() -> None:
     assert payload["mode"] == "clone"
     assert payload["lora_r2_key"] is None
     assert payload["ref_wav_r2_key"].endswith("emotions/neutral.wav")
+    assert payload["prompt_text"].startswith("The ledger rested undisturbed")
+    assert payload["ref_text"] == payload["prompt_text"]
 
 
 def test_tts_provider_fallback_to_mock_and_chapter_webhook_restitch(tmp_path: Path) -> None:

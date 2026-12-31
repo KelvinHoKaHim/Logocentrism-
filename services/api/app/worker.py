@@ -86,6 +86,7 @@ async def voice_train_task(
             voice_id=uuid.UUID(voice_id),
             settings=ctx["settings"],
             job_id=uuid.UUID(job_id) if job_id else None,
+            storage=ctx.get("storage"),
         )
         await session.commit()
     return voice_id

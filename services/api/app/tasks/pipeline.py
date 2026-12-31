@@ -34,6 +34,8 @@ from app.services.storage import (
     StorageBackend,
     get_storage_backend,
     upload_cover_key,
+    voice_dataset_clip_key,
+    voice_dataset_transcript_key,
     voice_emotion_key,
     voice_lora_key,
     voice_ref_wav_key,
@@ -265,6 +267,14 @@ async def run_voice_tag_job(
             existing_clip.ref_lang = final_lang
             existing_clip.duration_ms = duration_ms
 
+        clip0 = voice_dataset_clip_key(voice.id, 0)
+        if storage.object_exists(clip0) and final_text.strip():
+            storage.put_bytes(
+                voice_dataset_transcript_key(voice.id, 0),
+                final_text.strip().encode("utf-8"),
+                content_type="text/plain",
+            )
+
         if job is not None:
             job.status = "succeeded"
         await session.flush()
@@ -283,11 +293,37 @@ async def run_voice_train_job(
     voice_id: uuid.UUID,
     settings: Settings,
     job_id: uuid.UUID | None = None,
+    storage: StorageBackend | None = None,
 ) -> Voice:
     voice = await session.get(Voice, voice_id)
     if voice is None:
         raise ValueError(f"Voice not found: {voice_id}")
     job = await session.get(Job, job_id) if job_id else None
+    backend = storage or get_storage_backend(settings)
+    from app.services.lora_dataset import ensure_dataset_clip_transcripts
+    from app.services.voice_tagger import transcribe_reference_clip
+
+    lang_hint: Literal["en", "zh", "yue"] = "en"
+    profile = voice.profile_json or {}
+    langs = profile.get("languages_detected") or []
+    if langs and langs[0] in {"en", "zh", "yue"}:
+        lang_hint = langs[0]
+    qwen_client = get_qwen_client_dep(settings)
+
+    async def _transcribe(wav_bytes: bytes) -> tuple[str, Literal["en", "zh", "yue"]]:
+        return await transcribe_reference_clip(
+            wav_bytes,
+            lang_hint=lang_hint,
+            qwen_client=qwen_client,
+            llm_mode=settings.llm_mode,
+        )
+
+    await ensure_dataset_clip_transcripts(
+        backend,
+        voice.id,
+        transcribe=_transcribe,
+        lang_hint=lang_hint,
+    )
 
     if settings.tts_provider == "mock":
         voice.model_type = "lora_voxcpm2"

@@ -1,0 +1,252 @@
+"""Nano-vLLM-VoxCPM 2 inference adapter used by the unpublished VoxCPM worker."""
+
+from __future__ import annotations
+
+import io
+import logging
+import os
+import shutil
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import soundfile as sf
+
+logger = logging.getLogger(__name__)
+
+ATTENTION_LORA_TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj"]
+DEFAULT_OUTPUT_SAMPLE_RATE = 48000
+
+
+def compose_target_text(
+    spoken_text: str,
+    *,
+    style_prompt: str = "",
+    voice_design_prompt: str | None = None,
+    mode: str = "clone",
+) -> str:
+    """Prefix spoken text with a parenthetical instruction for VoxCPM 2."""
+    spoken = spoken_text.strip()
+    instruction = ""
+    if mode == "voice_design":
+        instruction = (voice_design_prompt or style_prompt or "").strip()
+    else:
+        instruction = (style_prompt or "").strip()
+    if instruction.startswith("(") and instruction.endswith(")") and len(instruction) >= 2:
+        instruction = instruction[1:-1].strip()
+    if spoken.startswith("("):
+        return spoken
+    if instruction:
+        return f"({instruction}){spoken}"
+    return spoken
+
+
+def prepare_lora_checkpoint_dir(adapter_path: Path) -> Path:
+    """Map R2 `adapter.safetensors` onto the directory layout Nano-vLLM expects."""
+    if adapter_path.is_dir():
+        weights = adapter_path / "lora_weights.safetensors"
+        if weights.is_file():
+            return adapter_path
+        adapter_file = adapter_path / "adapter.safetensors"
+        if adapter_file.is_file():
+            dest = adapter_path / "lora_weights.safetensors"
+            shutil.copy2(adapter_file, dest)
+            return adapter_path
+        raise FileNotFoundError(f"LoRA directory has no weights: {adapter_path}")
+
+    lora_dir = adapter_path.parent / f"{adapter_path.stem}_nanovllm"
+    lora_dir.mkdir(parents=True, exist_ok=True)
+    dest = lora_dir / "lora_weights.safetensors"
+    if not dest.is_file() or dest.stat().st_mtime < adapter_path.stat().st_mtime:
+        shutil.copy2(adapter_path, dest)
+    config_src = adapter_path.parent / "lora_config.json"
+    if config_src.is_file():
+        shutil.copy2(config_src, lora_dir / "lora_config.json")
+    return lora_dir
+
+
+def float_pcm_to_wav_bytes(audio: np.ndarray, sample_rate: int) -> bytes:
+    """Encode float PCM as 48 kHz (or native) 16-bit WAV bytes."""
+    buf = io.BytesIO()
+    pcm = np.asarray(audio, dtype=np.float32)
+    if pcm.ndim > 1:
+        pcm = np.mean(pcm, axis=-1)
+    sf.write(buf, pcm, sample_rate, format="WAV", subtype="PCM_16")
+    return buf.getvalue()
+
+
+def build_generate_kwargs(
+    *,
+    target_text: str,
+    prompt_latents: bytes | None,
+    prompt_text: str,
+    ref_audio_latents: bytes | None,
+    lora_name: str | None,
+) -> dict[str, Any]:
+    """Match Nano-vLLM-VoxCPM generate() rules from add_request().
+
+    Prompt text is rejected when prompt latents are absent, and required when
+    latents are present. Never send a stored transcript without latents.
+    """
+    kwargs: dict[str, Any] = {
+        "target_text": target_text,
+        "ref_audio_latents": ref_audio_latents,
+        "lora_name": lora_name,
+        "prompt_latents": None,
+        "prompt_text": "",
+    }
+    if prompt_latents is None:
+        return kwargs
+    text = (prompt_text or "").strip()
+    if not text:
+        raise ValueError("Prompt text is required when prompt latents are provided")
+    kwargs["prompt_latents"] = prompt_latents
+    kwargs["prompt_text"] = text
+    return kwargs
+
+
+def resolve_model_source(base_dir: Path) -> str:
+    """Prefer baked local weights; otherwise a HuggingFace repo id (runtime download)."""
+    config = base_dir / "config.json"
+    if config.is_file():
+        return str(base_dir)
+    hf_id = os.environ.get("VOXCPM_HF_MODEL", "openbmb/VoxCPM2").strip()
+    if not hf_id:
+        raise FileNotFoundError(
+            f"VoxCPM 2 weights missing at {base_dir} (no config.json) and VOXCPM_HF_MODEL is empty. "
+            "Bake weights with Dockerfile.voxcpm DOWNLOAD_VOXCPM_WEIGHTS=true VOXCPM_WEIGHTS_URL=..., "
+            "or set VOXCPM_HF_MODEL=openbmb/VoxCPM2 on a GPU host that can reach HuggingFace."
+        )
+    logger.warning(
+        "No baked VoxCPM weights at %s; Nano-vLLM will resolve HuggingFace id %s at runtime.",
+        base_dir,
+        hf_id,
+    )
+    return hf_id
+
+
+class NanoVllmVoxCPMEngine:
+    """Production engine wrapping `nanovllm_voxcpm.VoxCPM` (sync server pool)."""
+
+    def __init__(self, server: Any | None = None) -> None:
+        self._server = server
+        self._loaded_lora: str | None = None
+        self.base_loads = 0
+        self.lora_loads: list[str | None] = []
+        self.sample_rate = DEFAULT_OUTPUT_SAMPLE_RATE
+
+    def load_base_weights(self, base_dir: Path) -> None:
+        if self._server is not None:
+            self.base_loads += 1
+            return
+        try:
+            from nanovllm_voxcpm import VoxCPM
+            from nanovllm_voxcpm.models.voxcpm2.config import LoRAConfig
+        except ImportError as exc:
+            raise RuntimeError(
+                "nano-vllm-voxcpm is not installed in this image. Build services/tts-worker/"
+                "Dockerfile.voxcpm (not the live GPT-SoVITS Dockerfile) on a CUDA host."
+            ) from exc
+
+        model_source = resolve_model_source(Path(base_dir))
+        max_rank = int(os.environ.get("VOXCPM_LORA_RANK", "32"))
+        lora_config = LoRAConfig(
+            enable_lm=True,
+            enable_dit=True,
+            enable_proj=False,
+            max_loras=int(os.environ.get("VOXCPM_MAX_LORAS", "1")),
+            max_lora_rank=max_rank,
+            target_modules_lm=ATTENTION_LORA_TARGETS,
+            target_modules_dit=ATTENTION_LORA_TARGETS,
+            target_proj_modules=[],
+        )
+        devices_raw = os.environ.get("VOXCPM_DEVICES", "0")
+        devices = [int(part) for part in devices_raw.split(",") if part.strip().isdigit()]
+        self._server = VoxCPM.from_pretrained(
+            model=model_source,
+            devices=devices or [0],
+            max_num_batched_tokens=int(os.environ.get("VOXCPM_MAX_BATCHED_TOKENS", "8192")),
+            max_num_seqs=int(os.environ.get("VOXCPM_MAX_NUM_SEQS", "8")),
+            max_model_len=int(os.environ.get("VOXCPM_MAX_MODEL_LEN", "4096")),
+            gpu_memory_utilization=float(os.environ.get("VOXCPM_GPU_MEMORY_UTILIZATION", "0.85")),
+            lora_config=lora_config,
+        )
+        info = getattr(self._server, "get_model_info", None)
+        if callable(info):
+            model_info = info()
+            self.sample_rate = int(
+                model_info.get("output_sample_rate")
+                or model_info.get("sample_rate")
+                or DEFAULT_OUTPUT_SAMPLE_RATE
+            )
+        self.base_loads += 1
+
+    def load_lora(self, lora_path: Path | None) -> None:
+        if lora_path is None:
+            self.lora_loads.append(None)
+            return
+        if self._server is None:
+            raise RuntimeError("load_base_weights must run before load_lora.")
+        lora_dir = prepare_lora_checkpoint_dir(Path(lora_path))
+        name = f"voice_{lora_dir.name}"
+        if self._loaded_lora == name:
+            self.lora_loads.append(Path(lora_path).name)
+            return
+        previous = self._loaded_lora
+        if previous and hasattr(self._server, "unregister_lora"):
+            try:
+                self._server.unregister_lora(previous)
+            except Exception:
+                logger.exception("Failed to unregister previous LoRA %s", previous)
+        self._server.register_lora(name, str(lora_dir))
+        self._loaded_lora = name
+        self.lora_loads.append(Path(lora_path).name)
+
+    def synthesize_single_line(
+        self,
+        *,
+        text: str,
+        lang: str,
+        style_prompt: str,
+        ref_wav_path: Path | None,
+        voice_design_prompt: str | None,
+        mode: str,
+        prompt_text: str = "",
+    ) -> bytes:
+        del lang
+        if self._server is None:
+            raise RuntimeError("VoxCPM engine is not loaded; call load_base_weights first.")
+        target = compose_target_text(
+            text,
+            style_prompt=style_prompt,
+            voice_design_prompt=voice_design_prompt,
+            mode=mode,
+        )
+        prompt_latents: bytes | None = None
+        ref_latents: bytes | None = None
+        stored_prompt = (prompt_text or "").strip()
+        if ref_wav_path is not None and Path(ref_wav_path).is_file():
+            wav_bytes = Path(ref_wav_path).read_bytes()
+            wav_format = Path(ref_wav_path).suffix.lstrip(".") or "wav"
+            encoded = self._server.encode_latents(wav_bytes, wav_format)
+            ref_latents = encoded
+            # Continuation cloning needs both latents and the matching transcript.
+            if stored_prompt:
+                prompt_latents = encoded
+            else:
+                stored_prompt = ""
+        else:
+            stored_prompt = ""
+        lora_name = self._loaded_lora if mode == "lora" else None
+        generate_kwargs = build_generate_kwargs(
+            target_text=target,
+            prompt_latents=prompt_latents,
+            prompt_text=stored_prompt,
+            ref_audio_latents=ref_latents,
+            lora_name=lora_name,
+        )
+        chunks = list(self._server.generate(**generate_kwargs))
+        if not chunks:
+            raise RuntimeError("Nano-vLLM-VoxCPM generate() returned no audio chunks.")
+        wav = np.concatenate(chunks, axis=0)
+        return float_pcm_to_wav_bytes(wav, self.sample_rate)
