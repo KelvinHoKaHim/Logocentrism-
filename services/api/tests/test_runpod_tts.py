@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -168,11 +169,26 @@ def test_tts_provider_matrix_keeps_live_gptsovits_and_opt_in_voxcpm() -> None:
     vox_cfg = Settings(
         tts_provider="runpod_voxcpm",
         runpod_api_key="k",
-        runpod_tts_endpoint_id="ep",
+        runpod_tts_endpoint_id="gptsovits-ep",
+        runpod_voxcpm_endpoint_id="voxcpm-ep",
     )
-    assert isinstance(get_tts_provider_dep(vox_cfg), RunPodVoxCPMProvider)
+    vox_provider = get_tts_provider_dep(vox_cfg)
+    assert isinstance(vox_provider, RunPodVoxCPMProvider)
+    assert vox_provider.endpoint_id == "voxcpm-ep"
+    assert get_tts_provider_dep(live_cfg).endpoint_id == "ep"
     doubao_book = resolve_tts_provider(vox_cfg, tts_engine="doubao_pro")
     assert isinstance(doubao_book, DoubaoTTSProvider)
+
+
+def test_runpod_voxcpm_refuses_live_gptsovits_endpoint_id() -> None:
+    with pytest.raises(RuntimeError, match="RUNPOD_VOXCPM_ENDPOINT_ID"):
+        get_tts_provider_dep(
+            Settings(
+                tts_provider="runpod_voxcpm",
+                runpod_api_key="k",
+                runpod_tts_endpoint_id="gptsovits-ep",
+            )
+        )
 
 
 def test_gptsovits_uses_stored_emotion_clip_ref_text_not_empty_prompt() -> None:
@@ -574,9 +590,11 @@ def test_tts_provider_fallback_to_mock_and_chapter_webhook_restitch(tmp_path: Pa
     rp_cfg = Settings(
         tts_provider="runpod_voxcpm",
         runpod_api_key="k",
-        runpod_tts_endpoint_id="ep",
+        runpod_tts_endpoint_id="gptsovits-ep",
+        runpod_voxcpm_endpoint_id="voxcpm-ep",
     )
     assert isinstance(get_tts_provider_dep(rp_cfg), RunPodVoxCPMProvider)
+    assert get_tts_provider_dep(rp_cfg).endpoint_id == "voxcpm-ep"
 
     db_path = tmp_path / "wh.db"
     storage = LocalDiskStorageBackend(tmp_path / "r2")

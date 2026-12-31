@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import io
 import logging
 import os
+import queue
 import shutil
+import threading
+from collections.abc import Callable, Mapping
+from concurrent.futures import Future
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import numpy as np
 import soundfile as sf
@@ -16,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 ATTENTION_LORA_TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj"]
 DEFAULT_OUTPUT_SAMPLE_RATE = 48000
+
+T = TypeVar("T")
 
 
 def compose_target_text(
@@ -114,7 +122,8 @@ def resolve_model_source(base_dir: Path) -> str:
     if not hf_id:
         raise FileNotFoundError(
             f"VoxCPM 2 weights missing at {base_dir} (no config.json) and VOXCPM_HF_MODEL is empty. "
-            "Bake weights with Dockerfile.voxcpm DOWNLOAD_VOXCPM_WEIGHTS=true VOXCPM_WEIGHTS_URL=..., "
+            "Bake weights with Dockerfile.voxcpm DOWNLOAD_VOXCPM_WEIGHTS=true "
+            "(public openbmb/VoxCPM2, or VOXCPM_WEIGHTS_URL for a tarball), "
             "or set VOXCPM_HF_MODEL=openbmb/VoxCPM2 on a GPU host that can reach HuggingFace."
         )
     logger.warning(
@@ -125,22 +134,182 @@ def resolve_model_source(base_dir: Path) -> str:
     return hf_id
 
 
-class NanoVllmVoxCPMEngine:
-    """Production engine wrapping `nanovllm_voxcpm.VoxCPM` (sync server pool)."""
+def has_running_event_loop() -> bool:
+    """True when asyncio.get_running_loop() succeeds (RunPod sync handlers often do)."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
 
-    def __init__(self, server: Any | None = None) -> None:
+
+def model_info_to_mapping(info: Any) -> Mapping[str, Any]:
+    """Normalize Nano-vLLM get_model_info() dict / pydantic / dataclass returns."""
+    if info is None:
+        return {}
+    if isinstance(info, Mapping):
+        return info
+    dump = getattr(info, "model_dump", None) or getattr(info, "dict", None)
+    if callable(dump):
+        dumped = dump()
+        if isinstance(dumped, Mapping):
+            return dumped
+    out: dict[str, Any] = {}
+    for key in ("output_sample_rate", "sample_rate", "encoder_sample_rate"):
+        if hasattr(info, key):
+            out[key] = getattr(info, key)
+    return out
+
+
+def sample_rate_from_model_info(info: Any, default: int = DEFAULT_OUTPUT_SAMPLE_RATE) -> int:
+    mapping = model_info_to_mapping(info)
+    raw = mapping.get("output_sample_rate") or mapping.get("sample_rate") or default
+    return int(raw)
+
+
+def materialize_server_result(result: Any) -> Any:
+    """Resolve coroutines / async generators that SyncVoxCPM2 callers must not receive.
+
+    Must run on a thread with no *running* asyncio loop. A dedicated inference
+    thread satisfies that; the RunPod handler thread often does not.
+    """
+    if inspect.iscoroutine(result):
+        return asyncio.run(result)
+    if inspect.isasyncgen(result):
+        async def _collect() -> list[Any]:
+            return [item async for item in result]
+
+        return asyncio.run(_collect())
+    if inspect.isgenerator(result):
+        return list(result)
+    return result
+
+
+class IsolatedInferenceThread:
+    """Serialize VoxCPM calls onto a thread that never has a running asyncio loop.
+
+    nano-vllm-voxcpm 2.0.5 `VoxCPM.from_pretrained` returns AsyncVoxCPM2ServerPool
+    when `asyncio.get_running_loop()` succeeds, else SyncVoxCPM2ServerPool.
+    RunPod's sync handler is invoked from the worker's running loop, so loading
+    on that thread would yield an async pool whose generate() is an async
+    generator. SyncVoxCPM2ServerPool.generate() uses loop.run_until_complete on
+    a private loop, which also fails when any loop is already running in-thread.
+    """
+
+    def __init__(self, *, name: str = "voxcpm-infer") -> None:
+        self._jobs: queue.Queue[tuple[Callable[[], Any], Future[Any]] | None] = queue.Queue()
+        self._thread = threading.Thread(target=self._run, name=name, daemon=True)
+        self._ready = threading.Event()
+        self._thread.start()
+        self._ready.wait()
+
+    def _run(self) -> None:
+        self._ready.set()
+        while True:
+            item = self._jobs.get()
+            if item is None:
+                return
+            fn, fut = item
+            try:
+                fut.set_result(fn())
+            except Exception as exc:  # noqa: BLE001 — marshal worker failures onto Future
+                fut.set_exception(exc)
+
+    def submit(self, fn: Callable[[], T]) -> T:
+        fut: Future[T] = Future()
+        self._jobs.put((fn, fut))
+        return fut.result()
+
+
+def create_pretrained_server(
+    *,
+    model_source: str,
+    lora_config: Any,
+    devices: list[int],
+) -> Any:
+    """Load Nano-vLLM VoxCPM. Must not run on a thread with a running asyncio loop."""
+    if has_running_event_loop():
+        raise RuntimeError(
+            "VoxCPM.from_pretrained must not run on a thread with a running asyncio loop. "
+            "nano-vllm-voxcpm 2.0.5 would return AsyncVoxCPM2ServerPool, and a sync "
+            "RunPod handler cannot consume its coroutines / async generator."
+        )
+    from nanovllm_voxcpm import VoxCPM
+    from nanovllm_voxcpm.models.voxcpm2.config import LoRAConfig
+
+    del LoRAConfig  # imported to fail fast if the voxcpm2 extra is missing
+    return VoxCPM.from_pretrained(
+        model=model_source,
+        devices=devices or [0],
+        max_num_batched_tokens=int(os.environ.get("VOXCPM_MAX_BATCHED_TOKENS", "8192")),
+        max_num_seqs=int(os.environ.get("VOXCPM_MAX_NUM_SEQS", "8")),
+        max_model_len=int(os.environ.get("VOXCPM_MAX_MODEL_LEN", "4096")),
+        gpu_memory_utilization=float(os.environ.get("VOXCPM_GPU_MEMORY_UTILIZATION", "0.85")),
+        lora_config=lora_config,
+    )
+
+
+class NanoVllmVoxCPMEngine:
+    """Production engine wrapping `nanovllm_voxcpm.VoxCPM`.
+
+    Inference is isolated onto a dedicated thread so RunPod serverless (sync
+    handler on an asyncio loop) still gets SyncVoxCPM2ServerPool semantics.
+    Injected test servers default to in-thread calls unless isolate_inference=True.
+    """
+
+    def __init__(
+        self,
+        server: Any | None = None,
+        *,
+        isolate_inference: bool | None = None,
+    ) -> None:
         self._server = server
         self._loaded_lora: str | None = None
         self.base_loads = 0
         self.lora_loads: list[str | None] = []
         self.sample_rate = DEFAULT_OUTPUT_SAMPLE_RATE
+        self._isolate = isolate_inference if isolate_inference is not None else server is None
+        self._thread: IsolatedInferenceThread | None = IsolatedInferenceThread() if self._isolate else None
+
+    def _call(self, fn: Callable[[], T]) -> T:
+        if self._thread is not None:
+            return self._thread.submit(fn)
+        return fn()
+
+    def _invoke(self, method_name: str, *args: Any, **kwargs: Any) -> Any:
+        def _do() -> Any:
+            method = getattr(self._server, method_name)
+            return materialize_server_result(method(*args, **kwargs))
+
+        return self._call(_do)
+
+    def _read_sample_rate(self) -> int:
+        info_fn = getattr(self._server, "get_model_info", None)
+        if not callable(info_fn):
+            return self.sample_rate
+        info = self._invoke("get_model_info")
+        return sample_rate_from_model_info(info, self.sample_rate)
+
+    def _wait_until_ready(self) -> None:
+        ready = getattr(self._server, "wait_for_ready", None)
+        if not callable(ready):
+            return
+        self._invoke("wait_for_ready")
 
     def load_base_weights(self, base_dir: Path) -> None:
         if self._server is not None:
             self.base_loads += 1
+            try:
+                self._wait_until_ready()
+            except (AttributeError, TypeError, RuntimeError):
+                logger.debug("Injected server has no wait_for_ready()", exc_info=True)
+            try:
+                self.sample_rate = self._read_sample_rate()
+            except (AttributeError, TypeError, RuntimeError, KeyError):
+                logger.debug("Injected server has no usable get_model_info()", exc_info=True)
             return
+
         try:
-            from nanovllm_voxcpm import VoxCPM
             from nanovllm_voxcpm.models.voxcpm2.config import LoRAConfig
         except ImportError as exc:
             raise RuntimeError(
@@ -162,23 +331,17 @@ class NanoVllmVoxCPMEngine:
         )
         devices_raw = os.environ.get("VOXCPM_DEVICES", "0")
         devices = [int(part) for part in devices_raw.split(",") if part.strip().isdigit()]
-        self._server = VoxCPM.from_pretrained(
-            model=model_source,
-            devices=devices or [0],
-            max_num_batched_tokens=int(os.environ.get("VOXCPM_MAX_BATCHED_TOKENS", "8192")),
-            max_num_seqs=int(os.environ.get("VOXCPM_MAX_NUM_SEQS", "8")),
-            max_model_len=int(os.environ.get("VOXCPM_MAX_MODEL_LEN", "4096")),
-            gpu_memory_utilization=float(os.environ.get("VOXCPM_GPU_MEMORY_UTILIZATION", "0.85")),
-            lora_config=lora_config,
-        )
-        info = getattr(self._server, "get_model_info", None)
-        if callable(info):
-            model_info = info()
-            self.sample_rate = int(
-                model_info.get("output_sample_rate")
-                or model_info.get("sample_rate")
-                or DEFAULT_OUTPUT_SAMPLE_RATE
+
+        def _load() -> Any:
+            return create_pretrained_server(
+                model_source=model_source,
+                lora_config=lora_config,
+                devices=devices,
             )
+
+        self._server = self._call(_load)
+        self._wait_until_ready()
+        self.sample_rate = self._read_sample_rate()
         self.base_loads += 1
 
     def load_lora(self, lora_path: Path | None) -> None:
@@ -195,10 +358,10 @@ class NanoVllmVoxCPMEngine:
         previous = self._loaded_lora
         if previous and hasattr(self._server, "unregister_lora"):
             try:
-                self._server.unregister_lora(previous)
+                self._invoke("unregister_lora", previous)
             except Exception:
                 logger.exception("Failed to unregister previous LoRA %s", previous)
-        self._server.register_lora(name, str(lora_dir))
+        self._invoke("register_lora", name, str(lora_dir))
         self._loaded_lora = name
         self.lora_loads.append(Path(lora_path).name)
 
@@ -228,9 +391,8 @@ class NanoVllmVoxCPMEngine:
         if ref_wav_path is not None and Path(ref_wav_path).is_file():
             wav_bytes = Path(ref_wav_path).read_bytes()
             wav_format = Path(ref_wav_path).suffix.lstrip(".") or "wav"
-            encoded = self._server.encode_latents(wav_bytes, wav_format)
+            encoded = self._invoke("encode_latents", wav_bytes, wav_format)
             ref_latents = encoded
-            # Continuation cloning needs both latents and the matching transcript.
             if stored_prompt:
                 prompt_latents = encoded
             else:
@@ -245,7 +407,9 @@ class NanoVllmVoxCPMEngine:
             ref_audio_latents=ref_latents,
             lora_name=lora_name,
         )
-        chunks = list(self._server.generate(**generate_kwargs))
+        chunks = self._invoke("generate", **generate_kwargs)
+        if inspect.isgenerator(chunks):
+            chunks = list(chunks)
         if not chunks:
             raise RuntimeError("Nano-vLLM-VoxCPM generate() returned no audio chunks.")
         wav = np.concatenate(chunks, axis=0)

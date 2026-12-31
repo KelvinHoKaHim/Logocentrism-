@@ -35,9 +35,15 @@ def main() -> int:
     if args.provider == "mock":
         provider = MockTTSProvider()
     else:
+        endpoint_id = (settings.runpod_voxcpm_endpoint_id or "").strip()
+        if not endpoint_id:
+            raise SystemExit(
+                "RUNPOD_VOXCPM_ENDPOINT_ID is required for --provider runpod "
+                "(do not reuse RUNPOD_TTS_ENDPOINT_ID / GPT-SoVITS)."
+            )
         provider = RunPodVoxCPMProvider(
             api_key=settings.runpod_api_key,
-            endpoint_id=settings.runpod_tts_endpoint_id,
+            endpoint_id=endpoint_id,
             storage=get_storage_backend(settings),
             model_version=settings.tts_model_version,
             webhook_base_url=settings.public_webhook_base_url,

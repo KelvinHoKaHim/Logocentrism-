@@ -34,6 +34,8 @@ try:
         NanoVllmVoxCPMEngine,
         build_generate_kwargs,
         compose_target_text,
+        create_pretrained_server,
+        has_running_event_loop,
         prepare_lora_checkpoint_dir,
     )
 except ImportError:  # /app/handler.py next to copied engine.py
@@ -41,6 +43,8 @@ except ImportError:  # /app/handler.py next to copied engine.py
         NanoVllmVoxCPMEngine,
         build_generate_kwargs,
         compose_target_text,
+        create_pretrained_server,
+        has_running_event_loop,
         prepare_lora_checkpoint_dir,
     )
 
@@ -300,8 +304,10 @@ __all__ = [
     "build_generate_kwargs",
     "compose_target_text",
     "compute_clip_hash",
+    "create_pretrained_server",
     "get_engine",
     "handler",
+    "has_running_event_loop",
     "prepare_lora_checkpoint_dir",
     "process_lines",
     "set_engine",

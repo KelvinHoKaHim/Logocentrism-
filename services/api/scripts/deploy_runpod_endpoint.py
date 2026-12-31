@@ -36,7 +36,13 @@ def main() -> int:
         "--write-env",
         type=Path,
         default=None,
-        help="Optional path to persist RUNPOD_TTS_ENDPOINT_ID (0600 permissions).",
+        help="Optional path to persist the endpoint id (0600 permissions).",
+    )
+    parser.add_argument(
+        "--env-key",
+        default="",
+        help="Env var to write. Defaults to RUNPOD_VOXCPM_ENDPOINT_ID when the "
+        "image tag is :voxcpm, else RUNPOD_TTS_ENDPOINT_ID (GPT-SoVITS).",
     )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -57,10 +63,18 @@ def main() -> int:
 
     settings = get_settings()
     result = asyncio.run(deploy_serverless_endpoint(settings=settings, **payload))
+    env_key = args.env_key.strip()
+    if not env_key:
+        image = str(args.image)
+        env_key = (
+            "RUNPOD_VOXCPM_ENDPOINT_ID"
+            if image.endswith(":voxcpm") or ":voxcpm-" in image
+            else "RUNPOD_TTS_ENDPOINT_ID"
+        )
     if args.write_env is not None:
-        upsert_env_file(args.write_env, {"RUNPOD_TTS_ENDPOINT_ID": result["endpoint_id"]})
+        upsert_env_file(args.write_env, {env_key: result["endpoint_id"]})
     print(json.dumps(result, indent=2))
-    print(f"RUNPOD_TTS_ENDPOINT_ID={result['endpoint_id']}")
+    print(f"{env_key}={result['endpoint_id']}")
     return 0
 
 
