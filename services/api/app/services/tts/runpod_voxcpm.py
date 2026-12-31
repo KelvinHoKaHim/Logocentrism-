@@ -39,6 +39,11 @@ def format_line_payload(
         mode = "lora"
     elif voice_config.ref_wav_r2_key:
         mode = "clone"
+    # Controllable cloning: omit the stored ref transcript whenever a style
+    # prompt is present. Sending prompt_text + latents is Hi-Fi mode, which
+    # makes VoxCPM speak the parenthetical instead of using it as delivery.
+    styled = bool((style_prompt or "").strip())
+    hifi_transcript = "" if styled else (voice_config.ref_text or "")
     return {
         "line_id": str(line_id),
         "text": text.strip(),
@@ -50,8 +55,8 @@ def format_line_payload(
         "lora_r2_key": voice_config.lora_r2_key if has_lora else None,
         "lora_version": voice_config.lora_version if has_lora else 0,
         "voice_design_prompt": voice_config.voice_design_prompt,
-        "prompt_text": voice_config.ref_text or "",
-        "ref_text": voice_config.ref_text or "",
+        "prompt_text": hifi_transcript,
+        "ref_text": hifi_transcript,
     }
 
 

@@ -26,6 +26,14 @@ DEFAULT_OUTPUT_SAMPLE_RATE = 48000
 T = TypeVar("T")
 
 
+def normalize_control_instruction(raw: str | None) -> str:
+    """Strip wrapping parentheses from a VoxCPM style / voice-design prompt."""
+    instruction = (raw or "").strip()
+    if instruction.startswith("(") and instruction.endswith(")") and len(instruction) >= 2:
+        instruction = instruction[1:-1].strip()
+    return instruction
+
+
 def compose_target_text(
     spoken_text: str,
     *,
@@ -33,15 +41,18 @@ def compose_target_text(
     voice_design_prompt: str | None = None,
     mode: str = "clone",
 ) -> str:
-    """Prefix spoken text with a parenthetical instruction for VoxCPM 2."""
+    """Prefix spoken text with a parenthetical delivery instruction.
+
+    VoxCPM 2 treats ``(instruction)sentence`` as a control prefix only in
+    controllable cloning / voice design (``ref_audio_latents``, no prompt
+    transcript). Hi-Fi cloning (``prompt_latents`` + ``prompt_text``) ignores
+    the prefix and the model reads it as words to speak.
+    """
     spoken = spoken_text.strip()
-    instruction = ""
     if mode == "voice_design":
-        instruction = (voice_design_prompt or style_prompt or "").strip()
+        instruction = normalize_control_instruction(voice_design_prompt or style_prompt)
     else:
-        instruction = (style_prompt or "").strip()
-    if instruction.startswith("(") and instruction.endswith(")") and len(instruction) >= 2:
-        instruction = instruction[1:-1].strip()
+        instruction = normalize_control_instruction(style_prompt)
     if spoken.startswith("("):
         return spoken
     if instruction:
@@ -422,7 +433,9 @@ class NanoVllmVoxCPMEngine:
             wav_format = Path(ref_wav_path).suffix.lstrip(".") or "wav"
             encoded = self._invoke("encode_latents", wav_bytes, wav_format)
             ref_latents = encoded
-            if stored_prompt:
+            # Hi-Fi continuation (prompt_latents + prompt_text) disables style
+            # control and causes the parenthetical to be spoken (OpenBMB/VoxCPM#210).
+            if stored_prompt and not target.startswith("("):
                 prompt_latents = encoded
             else:
                 stored_prompt = ""
