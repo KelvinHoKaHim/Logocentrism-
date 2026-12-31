@@ -27,7 +27,7 @@ from app.services.audio_master import (
     normalize_wav_ebu_r128,
     re_stitch_chapter,
 )
-from app.services.storage import StorageBackend, clip_cache_key
+from app.services.storage import StorageBackend, clip_cache_key, voice_lora_key
 from app.services.tts import MockTTSProvider, TTSProvider, VoiceConfig, compute_clip_hash
 
 SynthesizerFn = Callable[[str, str, float], Awaitable[bytes]]
@@ -281,12 +281,17 @@ async def import_starter_voices_from_dir(
             break
 
         lora_file = voice_dir / "lora" / "adapter.safetensors"
-        if lora_file.is_file() and voice.lora_r2_key:
+        if lora_file.is_file():
+            lora_version = max(1, voice.lora_version or 0)
+            lora_key = voice.lora_r2_key or voice_lora_key(voice.id, lora_version)
             storage.put_bytes(
-                voice.lora_r2_key,
+                lora_key,
                 lora_file.read_bytes(),
                 content_type="application/octet-stream",
             )
+            voice.lora_r2_key = lora_key
+            voice.lora_version = lora_version
+            voice.model_type = "lora_voxcpm2"
             imported_weights += 1
 
     await session.flush()

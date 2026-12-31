@@ -1,0 +1,43 @@
+# Audiobook Studio — VoxCPM 2 / Nano-vLLM-VoxCPM worker image (T6.1)
+# Not published from this PR. A human deploy (T6.4) must build and point
+# RUNPOD_TTS_ENDPOINT_ID / TTS_PROVIDER=runpod_voxcpm at the new image.
+# Until Nano-vLLM-VoxCPM is installed, handler.py falls back to MockNanoVllmEngine.
+
+FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    VOXCPM_BASE_DIR=/opt/voxcpm2/weights \
+    R2_LOCAL_CACHE_DIR=/tmp/r2_cache \
+    MODEL_VERSION=voxcpm2-1.0 \
+    TTS_WORKER_ENGINE=voxcpm
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    libsndfile1 \
+    git \
+    curl \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.txt /app/requirements.txt
+RUN pip install --upgrade pip && pip install -r /app/requirements.txt
+
+# Real Nano-vLLM-VoxCPM install is deferred until the runtime package and
+# base-weight URLs are pinned for production. Set DOWNLOAD_VOXCPM_WEIGHTS=true
+# and VOXCPM_WEIGHTS_URL when building the deploy image.
+COPY handler.py train_voxcpm_lora.py /app/
+RUN chmod +x /app/handler.py && mkdir -p "${VOXCPM_BASE_DIR}" "${R2_LOCAL_CACHE_DIR}"
+
+ARG DOWNLOAD_VOXCPM_WEIGHTS="false"
+ARG VOXCPM_WEIGHTS_URL=""
+RUN if [ "${DOWNLOAD_VOXCPM_WEIGHTS}" = "true" ] && [ -n "${VOXCPM_WEIGHTS_URL}" ]; then \
+        curl -fsSL "${VOXCPM_WEIGHTS_URL}" -o /tmp/voxcpm2-weights.tgz && \
+        tar -xzf /tmp/voxcpm2-weights.tgz -C "${VOXCPM_BASE_DIR}" && \
+        rm -f /tmp/voxcpm2-weights.tgz; \
+    fi
+
+CMD ["python3", "-u", "/app/handler.py"]

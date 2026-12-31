@@ -11,6 +11,15 @@ import React, {
 import { apiClient } from '@/api/client';
 import { DEMO_BOOKS, DEMO_SYNC_MANIFEST } from '@/api/demoData';
 import type { BookResponse, ChapterSyncManifest } from '@/api/generated';
+import {
+  loadBgmStem,
+  pauseBgmStem,
+  playBgmStem,
+  seekBgmStem,
+  setBgmMuted as applyBgmMuted,
+  setBgmVolume as applyBgmVolume,
+  stopBgmStem,
+} from '@/audio/bgmStemPlayer';
 import { ensurePlayerReady, getTrackPlayer } from '@/audio/trackPlayerService';
 import { findActiveLineIndex } from '@/utils/syncSearch';
 
@@ -34,6 +43,11 @@ interface AudioPlayerContextValue {
   skipByMs: (deltaMs: number) => Promise<void>;
   setPlaybackRate: (rate: number) => Promise<void>;
   setSleepTimer: (minutes: SleepTimerMinutes) => void;
+  bgmVolume: number;
+  bgmMuted: boolean;
+  hasBgmStem: boolean;
+  setBgmVolume: (volume: number) => void;
+  setBgmMuted: (muted: boolean) => void;
 }
 
 const AudioPlayerContext = createContext<AudioPlayerContextValue | null>(null);
@@ -49,6 +63,9 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
   const [positionMs, setPositionMs] = useState<number>(0);
   const [playbackRate, setPlaybackRateState] = useState<number>(1.0);
   const [sleepTimerMinutes, setSleepTimerMinutes] = useState<SleepTimerMinutes>(null);
+  const [bgmVolume, setBgmVolumeState] = useState<number>(0.35);
+  const [bgmMuted, setBgmMutedState] = useState<boolean>(false);
+  const [hasBgmStem, setHasBgmStem] = useState<boolean>(false);
   const nativeActiveRef = useRef<boolean>(false);
 
   const durationMs = manifest.duration_ms || 60000;
@@ -103,6 +120,7 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       if (TP && nativeActiveRef.current) {
         void TP.pause();
       }
+      void pauseBgmStem();
       setSleepTimerMinutes(null);
     }, sleepTimerMinutes * 60 * 1000);
     return () => clearTimeout(timeout);
@@ -121,6 +139,9 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
     if (pb.sync_manifest) {
       setManifest(pb.sync_manifest);
     }
+    const bgmUrl = pb.bgm_audio_url ?? null;
+    setHasBgmStem(Boolean(bgmUrl));
+    await loadBgmStem(bgmUrl);
     const ready = pb.audio_url ? await ensurePlayerReady() : false;
     const TP = getTrackPlayer();
     if (ready && TP && pb.audio_url) {
@@ -197,7 +218,13 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
         }
       }
     }
-  }, [isPlaying, activeBook, activeChapterIndex, loadChapter]);
+    if (nextPlaying) {
+      await playBgmStem();
+      await seekBgmStem(positionMs);
+    } else {
+      await pauseBgmStem();
+    }
+  }, [isPlaying, activeBook, activeChapterIndex, loadChapter, positionMs]);
 
   const seekToMs = useCallback(
     async (ms: number) => {
@@ -211,6 +238,7 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
           // Ignore on mock timer
         }
       }
+      await seekBgmStem(clamped);
     },
     [durationMs],
   );
@@ -221,6 +249,22 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
     },
     [positionMs, seekToMs],
   );
+
+  const setBgmVolume = useCallback((next: number) => {
+    setBgmVolumeState(next);
+    applyBgmVolume(next);
+  }, []);
+
+  const setBgmMuted = useCallback((next: boolean) => {
+    setBgmMutedState(next);
+    applyBgmMuted(next);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      void stopBgmStem();
+    };
+  }, []);
 
   const setPlaybackRate = useCallback(async (rate: number) => {
     const clamped = Math.max(0.75, Math.min(2.0, rate));
@@ -261,6 +305,11 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       skipByMs,
       setPlaybackRate,
       setSleepTimer: setSleepTimerMinutes,
+      bgmVolume,
+      bgmMuted,
+      hasBgmStem,
+      setBgmVolume,
+      setBgmMuted,
     }),
     [
       activeBook,
@@ -279,6 +328,11 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       seekToMs,
       skipByMs,
       setPlaybackRate,
+      bgmVolume,
+      bgmMuted,
+      hasBgmStem,
+      setBgmVolume,
+      setBgmMuted,
     ],
   );
 

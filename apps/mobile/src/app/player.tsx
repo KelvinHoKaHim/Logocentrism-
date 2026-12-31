@@ -45,6 +45,11 @@ export default function PlayerScreen() {
     skipByMs,
     setPlaybackRate,
     setSleepTimer,
+    bgmVolume,
+    bgmMuted,
+    hasBgmStem,
+    setBgmVolume,
+    setBgmMuted,
   } = useAudioPlayer();
 
   const [viewMode, setViewMode] = useState<'cover' | 'text'>('text');
@@ -330,7 +335,15 @@ export default function PlayerScreen() {
         onClose={() => setTocVisible(false)}
       />
 
-      <TypographySheet visible={typoVisible} onClose={() => setTypoVisible(false)} />
+      <TypographySheet
+        visible={typoVisible}
+        onClose={() => setTypoVisible(false)}
+        bgmVolume={bgmVolume}
+        bgmMuted={bgmMuted}
+        hasBgmStem={hasBgmStem}
+        onBgmVolumeChange={setBgmVolume}
+        onBgmMutedChange={setBgmMuted}
+      />
 
       <FixLineSheet
         visible={editingLine !== null}

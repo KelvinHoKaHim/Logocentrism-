@@ -33,8 +33,9 @@ def format_line_payload(
     style_prompt: str,
 ) -> dict[str, Any]:
     """Format a single pre-chunked sentence for Nano-vLLM-VoxCPM."""
+    has_lora = bool(voice_config.lora_r2_key) and voice_config.lora_version >= 1
     mode = "voice_design"
-    if voice_config.lora_r2_key:
+    if has_lora:
         mode = "lora"
     elif voice_config.ref_wav_r2_key:
         mode = "clone"
@@ -46,8 +47,8 @@ def format_line_payload(
         "style_prompt": style_prompt,
         "mode": mode,
         "ref_wav_r2_key": voice_config.ref_wav_r2_key or voice_ref_wav_key(voice_config.voice_id),
-        "lora_r2_key": voice_config.lora_r2_key,
-        "lora_version": voice_config.lora_version,
+        "lora_r2_key": voice_config.lora_r2_key if has_lora else None,
+        "lora_version": voice_config.lora_version if has_lora else 0,
         "voice_design_prompt": voice_config.voice_design_prompt,
     }
 
@@ -130,6 +131,16 @@ class RunPodVoxCPMProvider(TTSProvider):
             voice_config=voice_config,
             style_prompt=style_prompt,
         )
+        lora_key = line_payload.get("lora_r2_key")
+        if (
+            line_payload.get("mode") == "lora"
+            and lora_key
+            and self.storage is not None
+            and not self.storage.object_exists(str(lora_key))
+        ):
+            line_payload["mode"] = "clone"
+            line_payload["lora_r2_key"] = None
+            line_payload["lora_version"] = 0
         request_body = {
             "input": {
                 "model_version": voice_config.model_version or self.model_version,

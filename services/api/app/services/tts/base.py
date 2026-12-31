@@ -21,9 +21,20 @@ class VoiceConfig(BaseModel):
     lora_r2_key: str | None = None
     lora_version: int = 0
     voice_design_prompt: str | None = None
+    gpt_ckpt_r2_key: str | None = None
+    sovits_pth_r2_key: str | None = None
     model_version: str = "voxcpm2-1.0"
     gender: str | None = None
     primary_lang: str | None = None
+
+
+class EmotionClipConfig(BaseModel):
+    """GPT-SoVITS emotion-reference clip (live RunPod worker still uses this)."""
+
+    slot: str = "neutral"
+    r2_wav_key: str
+    ref_text: str = ""
+    ref_lang: str = "en"
 
 
 class CachedClipResult(BaseModel):

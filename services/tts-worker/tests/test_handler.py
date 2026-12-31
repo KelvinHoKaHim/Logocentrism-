@@ -132,3 +132,31 @@ def test_missing_lora_falls_back_to_voice_design(tmp_path: Path, monkeypatch: An
     result = worker_handler.process_lines(job, s3_client=s3)
     assert result["status"] == "succeeded"
     assert len(result["results"]) == 1
+
+
+def test_missing_lora_adapter_falls_back_to_ref_wav(tmp_path: Path, monkeypatch: Any) -> None:
+    ref_key = "voices/v1/emotions/neutral.wav"
+    s3 = _FakeR2S3({ref_key: b"RIFF-REF"})
+    monkeypatch.setattr(worker_handler, "DEFAULT_CACHE_DIR", tmp_path / "r2_cache")
+    engine = worker_handler.MockNanoVllmEngine()
+    worker_handler.set_engine(engine)
+    job = {
+        "job_id": "job-starter",
+        "lines": [
+            {
+                "line_id": "l0",
+                "text": "Starter clone line.",
+                "lang": "en",
+                "voice_id": "v1",
+                "style_prompt": "(calm, measured, natural)",
+                "mode": "lora",
+                "lora_r2_key": "voices/v1/lora/v1/adapter.safetensors",
+                "lora_version": 1,
+                "ref_wav_r2_key": ref_key,
+            }
+        ],
+    }
+    result = worker_handler.process_lines(job, s3_client=s3)
+    assert result["status"] == "succeeded"
+    assert engine.lora_loads == []
+    assert (tmp_path / "r2_cache" / ref_key).is_file()

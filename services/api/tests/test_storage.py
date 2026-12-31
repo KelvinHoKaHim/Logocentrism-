@@ -25,8 +25,11 @@ from app.services.storage import (
     upload_cover_key,
     upload_source_key,
     voice_dataset_clip_key,
+    voice_emotion_key,
+    voice_gpt_weights_key,
     voice_lora_key,
     voice_ref_wav_key,
+    voice_sovits_weights_key,
 )
 
 
@@ -73,6 +76,9 @@ def test_key_builders_match_spec_section_6_2() -> None:
     assert upload_source_key(uid, bid, ".PDF") == f"uploads/{uid}/{bid}/source.pdf"
     assert upload_cover_key(uid, bid) == f"uploads/{uid}/{bid}/cover.jpg"
     assert voice_ref_wav_key(vid) == f"voices/{vid}/ref.wav"
+    assert voice_emotion_key(vid, "neutral") == f"voices/{vid}/emotions/neutral.wav"
+    assert voice_gpt_weights_key(vid) == f"voices/{vid}/weights/gpt.ckpt"
+    assert voice_sovits_weights_key(vid) == f"voices/{vid}/weights/sovits.pth"
     assert voice_dataset_clip_key(vid, 3) == f"voices/{vid}/dataset/003.wav"
     assert voice_lora_key(vid, 2) == f"voices/{vid}/lora/v2/adapter.safetensors"
     assert sound_vault_key("bgm", "noir_tension") == "sound_vault/bgm/noir_tension.wav"

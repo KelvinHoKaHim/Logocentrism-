@@ -30,7 +30,9 @@ class Voice(Base):
     __tablename__ = "voices"
     __table_args__ = (
         CheckConstraint(
-            "model_type IN ('zero_shot', 'lora_voxcpm2', 'voice_design', 'doubao_preset')",
+            "model_type IN ("
+            "'zero_shot', 'lora_voxcpm2', 'voice_design', 'doubao_preset', 'finetuned_v2pro'"
+            ")",
             name="ck_voices_model_type",
         ),
         CheckConstraint(
@@ -50,6 +52,8 @@ class Voice(Base):
     lora_r2_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     lora_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     voice_design_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    gpt_ckpt_r2_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sovits_pth_r2_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     profile_json: Mapped[dict[str, Any]] = mapped_column(JSONBCompat, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow

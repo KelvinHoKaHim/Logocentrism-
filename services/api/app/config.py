@@ -22,7 +22,9 @@ class Settings(BaseSettings):
     storage_mode: Literal["local", "r2"] = "local"
     local_storage_path: str = "./.storage_local"
     llm_mode: Literal["mock", "qwen", "openrouter"] = "mock"
-    tts_provider: Literal["mock", "edge", "runpod", "runpod_voxcpm", "doubao"] = "mock"
+    tts_provider: Literal[
+        "mock", "edge", "runpod", "runpod_gptsovits", "runpod_voxcpm", "doubao"
+    ] = "mock"
     tts_model_version: str = "voxcpm2-1.0"
     auto_seed_demo: bool = True
     job_execution_mode: Literal["inline", "arq"] = "inline"

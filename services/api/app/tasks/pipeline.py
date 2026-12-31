@@ -39,6 +39,7 @@ from app.services.tts import (
     DoubaoTTSProvider,
     EdgeTTSProvider,
     MockTTSProvider,
+    RunPodGPTSoVITSProvider,
     RunPodVoxCPMProvider,
     TTSProvider,
     VoiceConfig,
@@ -51,20 +52,25 @@ def get_storage_dep() -> StorageBackend:
     return get_storage_backend()
 
 
-def get_tts_provider_dep(
-    settings: Settings = Depends(get_settings),  # noqa: B008
-) -> TTSProvider:
-    """Dependency returning configured TTSProvider (mock by default)."""
-    if settings.tts_provider == "mock":
-        return MockTTSProvider()
-    if settings.tts_provider == "edge":
-        return EdgeTTSProvider()
-    if settings.tts_provider == "doubao":
-        return DoubaoTTSProvider(
-            api_key=settings.doubao_api_key,
-            base_url=settings.doubao_base_url,
-            model=settings.doubao_model,
-        )
+def _doubao_provider(settings: Settings) -> DoubaoTTSProvider:
+    return DoubaoTTSProvider(
+        api_key=settings.doubao_api_key,
+        base_url=settings.doubao_base_url,
+        model=settings.doubao_model,
+    )
+
+
+def _gptsovits_provider(settings: Settings) -> RunPodGPTSoVITSProvider:
+    return RunPodGPTSoVITSProvider(
+        api_key=settings.runpod_api_key,
+        endpoint_id=settings.runpod_tts_endpoint_id,
+        storage=get_storage_backend(settings),
+        model_version=settings.tts_model_version,
+        webhook_base_url=settings.public_webhook_base_url,
+    )
+
+
+def _voxcpm_provider(settings: Settings) -> RunPodVoxCPMProvider:
     return RunPodVoxCPMProvider(
         api_key=settings.runpod_api_key,
         endpoint_id=settings.runpod_tts_endpoint_id,
@@ -72,6 +78,51 @@ def get_tts_provider_dep(
         model_version=settings.tts_model_version,
         webhook_base_url=settings.public_webhook_base_url,
     )
+
+
+def resolve_tts_provider(
+    settings: Settings,
+    *,
+    tts_engine: str | None = None,
+) -> TTSProvider:
+    """Select a TTS provider without silently switching the live GPT-SoVITS worker.
+
+    Process-wide TTS_PROVIDER=mock always wins (local vertical slice).
+    TTS_PROVIDER=runpod and runpod_gptsovits keep the live GPT-SoVITS RunPod worker.
+    VoxCPM is opt-in via TTS_PROVIDER=runpod_voxcpm.
+    book.tts_engine=doubao_pro selects Doubao when not in mock mode.
+    """
+    if settings.tts_provider == "mock":
+        return MockTTSProvider()
+    if settings.tts_provider == "edge":
+        return EdgeTTSProvider()
+    if tts_engine == "doubao_pro" or settings.tts_provider == "doubao":
+        return _doubao_provider(settings)
+    if settings.tts_provider in {"runpod", "runpod_gptsovits"}:
+        return _gptsovits_provider(settings)
+    if settings.tts_provider == "runpod_voxcpm":
+        return _voxcpm_provider(settings)
+    return MockTTSProvider()
+
+
+def get_tts_provider_dep(
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> TTSProvider:
+    """Dependency returning configured TTSProvider (mock by default)."""
+    return resolve_tts_provider(settings)
+
+
+def provider_for_book(
+    settings: Settings,
+    tts_engine: str | None,
+    fallback: TTSProvider,
+) -> TTSProvider:
+    """Honor book.tts_engine=doubao_pro without overriding mock or live GPT-SoVITS."""
+    if settings.tts_provider == "mock":
+        return fallback
+    if tts_engine == "doubao_pro":
+        return _doubao_provider(settings)
+    return fallback
 
 
 def get_qwen_client_dep(settings: Settings | None = None) -> QwenClient | None:
@@ -93,6 +144,8 @@ def build_voice_config(voice: Voice, settings: Settings) -> VoiceConfig:
         lora_r2_key=voice.lora_r2_key,
         lora_version=voice.lora_version,
         voice_design_prompt=voice.voice_design_prompt,
+        gpt_ckpt_r2_key=voice.gpt_ckpt_r2_key,
+        sovits_pth_r2_key=voice.sovits_pth_r2_key,
         model_version=settings.tts_model_version,
         gender=str(profile.get("gender") or "") or None,
         primary_lang=str(langs[0]) if langs else None,
@@ -473,6 +526,12 @@ async def run_chapter_render_job(
         raise ValueError(f"Chapter not found: {chapter_id}")
     chapter.status = "rendering"
     await session.flush()
+    book = await session.get(Book, chapter.book_id)
+    tts_provider = provider_for_book(
+        settings,
+        book.tts_engine if book is not None else None,
+        tts_provider,
+    )
 
     stmt = (
         select(ScriptLine)
@@ -556,6 +615,7 @@ async def run_book_render_job(
     }
 
     try:
+        tts_provider = provider_for_book(settings, book.tts_engine, tts_provider)
         book.status = "rendering"
         chapters = list(
             (
@@ -651,6 +711,14 @@ async def run_line_regen_job(
         ).scalar_one()
 
     voice_cfg = build_voice_config(voice, settings)
+    chapter = await session.get(Chapter, sl.chapter_id)
+    if chapter is not None:
+        book = await session.get(Book, chapter.book_id)
+        tts_provider = provider_for_book(
+            settings,
+            book.tts_engine if book is not None else None,
+            tts_provider,
+        )
     text_to_speak = (sl.pronunciation_override or sl.spoken_text).strip()
     lang_for_tts = sl.lang_hint if sl.lang_hint in {"en", "zh", "yue"} else "yue"
 

@@ -64,11 +64,15 @@ def _assert_starter_voices(voices: list[Voice]) -> None:
         assert REQUIRED_PROFILE_KEYS.issubset(voice.profile_json.keys())
         languages.update(voice.profile_json["languages_detected"])
         assert voice.ref_wav_r2_key
+        ref_key = voice.ref_wav_r2_key
+        assert ref_key.endswith("/emotions/neutral.wav") or ref_key.endswith("/ref.wav")
         if voice.model_type == "lora_voxcpm2":
             assert voice.lora_r2_key == f"voices/{voice.id}/lora/v1/adapter.safetensors"
             assert voice.lora_version >= 1
         else:
-            assert voice.model_type == "zero_shot"
+            assert voice.model_type in {"zero_shot", "finetuned_v2pro"}
+            assert voice.lora_r2_key is None
+            assert voice.lora_version == 0
 
     assert {"en", "zh", "yue"}.issubset(languages)
 

@@ -25,6 +25,29 @@ from app.services.tts.base import (
 )
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
+_STYLE_SLOT_MARKERS: tuple[tuple[str, str], ...] = (
+    ("warm", "warm"),
+    ("tense", "tense"),
+    ("sad", "sad"),
+    ("excited", "excited"),
+)
+
+
+def _emotion_from_style(
+    style_prompt: str,
+    voice_config: VoiceConfig,
+    lang: str,
+) -> EmotionClipConfig:
+    slot = "neutral"
+    lowered = style_prompt.lower()
+    for marker, mapped in _STYLE_SLOT_MARKERS:
+        if marker in lowered:
+            slot = mapped
+            break
+    r2_key = voice_config.ref_wav_r2_key or voice_emotion_key(voice_config.voice_id, slot)
+    return EmotionClipConfig(slot=slot, r2_wav_key=r2_key, ref_text="", ref_lang=lang)
+
+
 RUNPOD_API_BASE = "https://api.runpod.ai/v2"
 RUNPOD_REST_API_BASE = "https://api.runpod.io/v2"
 RUNPOD_USER_AGENT = "runpod-python/2.5.0"
@@ -133,9 +156,10 @@ class RunPodGPTSoVITSProvider(TTSProvider):
         text: str,
         lang: str,
         voice_config: VoiceConfig,
-        emotion_clip: EmotionClipConfig | None,
-        speed_factor: float,
+        style_prompt: str,
     ) -> bytes:
+        emotion_clip = _emotion_from_style(style_prompt, voice_config, lang)
+        speed_factor = 1.0
         line_payload = format_line_payload(
             line_id=uuid.uuid4(),
             text=text,
@@ -164,10 +188,10 @@ class RunPodGPTSoVITSProvider(TTSProvider):
                 return self.storage.get_bytes(r2_key)
 
         expected_hash = compute_clip_hash(
-            normalized_text=text,
+            spoken_text=text,
             voice_id=voice_config.voice_id,
-            emotion_slot=emotion_clip.slot if emotion_clip else "neutral",
-            speed_factor=speed_factor,
+            lora_version=voice_config.lora_version,
+            style_prompt=style_prompt,
             model_version=voice_config.model_version or self.model_version,
         )
         fallback_key = f"clips/{expected_hash}.wav"

@@ -59,6 +59,19 @@ def voice_ref_wav_key(voice_id: uuid.UUID | str) -> str:
     return _validate_key(f"voices/{voice_id}/ref.wav")
 
 
+def voice_emotion_key(voice_id: uuid.UUID | str, slot: str) -> str:
+    """Live starter/reference WAVs shipped as voices/{id}/emotions/{slot}.wav."""
+    return _validate_key(f"voices/{voice_id}/emotions/{slot}.wav")
+
+
+def voice_gpt_weights_key(voice_id: uuid.UUID | str) -> str:
+    return _validate_key(f"voices/{voice_id}/weights/gpt.ckpt")
+
+
+def voice_sovits_weights_key(voice_id: uuid.UUID | str) -> str:
+    return _validate_key(f"voices/{voice_id}/weights/sovits.pth")
+
+
 def voice_dataset_clip_key(voice_id: uuid.UUID | str, clip_idx: int) -> str:
     if clip_idx < 0:
         raise ValueError("clip_idx must be >= 0.")

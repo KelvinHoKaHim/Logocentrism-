@@ -20,13 +20,19 @@ from app.db import Base, Book, Chapter, ScriptLine, create_db_engine
 from app.db.session import get_db_session
 from app.main import create_app
 from app.services.storage import LocalDiskStorageBackend
-from app.services.tts import MockTTSProvider, RunPodVoxCPMProvider, VoiceConfig
+from app.services.tts import (
+    DoubaoTTSProvider,
+    MockTTSProvider,
+    RunPodGPTSoVITSProvider,
+    RunPodVoxCPMProvider,
+    VoiceConfig,
+)
 from app.services.tts.runpod_voxcpm import (
     build_training_pod_command,
     format_line_payload,
     launch_ondemand_training_pod,
 )
-from app.tasks.pipeline import get_storage_dep, get_tts_provider_dep
+from app.tasks.pipeline import get_storage_dep, get_tts_provider_dep, resolve_tts_provider
 
 
 async def test_runpod_provider_retries_503_and_formats_single_line_payload(tmp_path: Path) -> None:
@@ -129,6 +135,58 @@ async def test_ondemand_training_pod_command_auto_terminates() -> None:
     assert captured[0]["gpu"] == {"id": "NVIDIA L4", "count": 1, "minCudaVersion": "12.4"}
     assert captured[0]["cloud"] == "SECURE"
     assert "runpodctl remove pod" in captured[0]["args"]
+
+
+def test_tts_provider_matrix_keeps_live_gptsovits_and_opt_in_voxcpm() -> None:
+    mock_cfg = Settings(tts_provider="mock")
+    assert isinstance(get_tts_provider_dep(mock_cfg), MockTTSProvider)
+    assert isinstance(
+        resolve_tts_provider(mock_cfg, tts_engine="doubao_pro"),
+        MockTTSProvider,
+    )
+
+    live_cfg = Settings(
+        tts_provider="runpod",
+        runpod_api_key="k",
+        runpod_tts_endpoint_id="ep",
+    )
+    assert isinstance(get_tts_provider_dep(live_cfg), RunPodGPTSoVITSProvider)
+    legacy_cfg = Settings(
+        tts_provider="runpod_gptsovits",
+        runpod_api_key="k",
+        runpod_tts_endpoint_id="ep",
+    )
+    assert isinstance(get_tts_provider_dep(legacy_cfg), RunPodGPTSoVITSProvider)
+
+    vox_cfg = Settings(
+        tts_provider="runpod_voxcpm",
+        runpod_api_key="k",
+        runpod_tts_endpoint_id="ep",
+    )
+    assert isinstance(get_tts_provider_dep(vox_cfg), RunPodVoxCPMProvider)
+    doubao_book = resolve_tts_provider(vox_cfg, tts_engine="doubao_pro")
+    assert isinstance(doubao_book, DoubaoTTSProvider)
+
+
+def test_format_line_payload_clones_when_lora_key_is_unset() -> None:
+    voice = VoiceConfig(
+        voice_id=uuid.uuid4(),
+        name="Starter",
+        model_type="zero_shot",
+        ref_wav_r2_key="voices/v/emotions/neutral.wav",
+        lora_r2_key=None,
+        lora_version=0,
+    )
+    payload = format_line_payload(
+        line_id="l-0",
+        text="Hello.",
+        lang="en",
+        voice_config=voice,
+        style_prompt="(calm, measured, natural)",
+    )
+    assert payload["mode"] == "clone"
+    assert payload["lora_r2_key"] is None
+    assert payload["ref_wav_r2_key"].endswith("emotions/neutral.wav")
 
 
 def test_tts_provider_fallback_to_mock_and_chapter_webhook_restitch(tmp_path: Path) -> None:

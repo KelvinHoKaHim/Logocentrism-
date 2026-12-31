@@ -13,12 +13,16 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import importlib
 import json
+import logging
 import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
+
+logger = logging.getLogger(__name__)
 
 import boto3
 import httpx
@@ -101,10 +105,60 @@ _BASE_STATE = BaseWeightState(base_dir=BASE_WEIGHTS_DIR)
 _ENGINE: InferenceEngine | None = None
 
 
+def _try_load_nano_vllm_engine() -> InferenceEngine | None:
+    """Load a real Nano-vLLM-VoxCPM engine when the runtime is installed.
+
+    The published live image is still GPT-SoVITS; this import only succeeds after a
+    human-built VoxCPM worker image ships the runtime. Until then we use the mock.
+    """
+    if os.environ.get("VOXCPM_FORCE_MOCK", "").lower() in {"1", "true", "yes"}:
+        return None
+    candidates = (
+        ("nano_vllm_voxcpm", "NanoVllmVoxCPMEngine"),
+        ("nano_vllm_voxcpm", "VoxCPMEngine"),
+        ("voxcpm", "VoxCPM"),
+    )
+    for module_name, attr in candidates:
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError:
+            continue
+        engine_cls = getattr(module, attr, None)
+        if engine_cls is None:
+            continue
+        try:
+            engine = engine_cls()
+        except TypeError:
+            try:
+                engine = engine_cls(base_dir=str(BASE_WEIGHTS_DIR))
+            except Exception:
+                logger.exception("Failed to construct %s.%s", module_name, attr)
+                continue
+        except Exception:
+            logger.exception("Failed to construct %s.%s", module_name, attr)
+            continue
+        if all(
+            hasattr(engine, name)
+            for name in ("load_base_weights", "load_lora", "synthesize_single_line")
+        ):
+            return engine  # type: ignore[no-any-return]
+        logger.warning(
+            "Imported %s.%s but it does not match InferenceEngine; using mock.",
+            module_name,
+            attr,
+        )
+    return None
+
+
 def get_engine() -> InferenceEngine:
     global _ENGINE
     if _ENGINE is None:
-        _ENGINE = MockNanoVllmEngine()
+        _ENGINE = _try_load_nano_vllm_engine() or MockNanoVllmEngine()
+        if isinstance(_ENGINE, MockNanoVllmEngine):
+            logger.warning(
+                "Nano-vLLM-VoxCPM runtime is not installed; using MockNanoVllmEngine. "
+                "A real VoxCPM worker image and T6.4 deploy are still required."
+            )
     if not _BASE_STATE.loaded:
         _ENGINE.load_base_weights(_BASE_STATE.base_dir)
         _BASE_STATE.loaded = True
@@ -187,11 +241,17 @@ def process_lines(job: dict[str, Any], *, s3_client: Any | None = None) -> dict[
         lora_path = None
         ref_path = None
         if line.get("lora_r2_key"):
-            lora_path = cache_r2_object(str(line["lora_r2_key"]), cache_dir, client)
-            engine.load_lora(lora_path)
-        elif line.get("ref_wav_r2_key"):
+            try:
+                lora_path = cache_r2_object(str(line["lora_r2_key"]), cache_dir, client)
+                engine.load_lora(lora_path)
+            except FileNotFoundError:
+                lora_path = None
+                mode = "clone" if line.get("ref_wav_r2_key") else "voice_design"
+        if lora_path is None and line.get("ref_wav_r2_key"):
             try:
                 ref_path = cache_r2_object(str(line["ref_wav_r2_key"]), cache_dir, client)
+                if mode == "lora":
+                    mode = "clone"
             except FileNotFoundError:
                 ref_path = None
         wav = engine.synthesize_single_line(

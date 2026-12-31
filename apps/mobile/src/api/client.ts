@@ -260,6 +260,7 @@ export const apiClient = {
       return {
         ...res,
         audio_url: normalizeMediaUrl(res.audio_url) ?? res.audio_url,
+        bgm_audio_url: normalizeMediaUrl(res.bgm_audio_url) ?? res.bgm_audio_url,
         sync_json_url: normalizeMediaUrl(res.sync_json_url) ?? res.sync_json_url,
       };
     } catch {
