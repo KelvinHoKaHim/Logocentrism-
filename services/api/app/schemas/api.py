@@ -119,7 +119,7 @@ class PreviewVoiceRequest(BaseModel):
     text: str = Field(min_length=1, max_length=300)
     lang: LangCode = "en"
     style_prompt: str = "(calm, measured, natural)"
-    emotion_slot: EmotionSlot = "neutral"
+    emotion_slot: EmotionSlot | None = None
     speed_factor: float = Field(default=1.0, ge=0.85, le=1.15)
 
 

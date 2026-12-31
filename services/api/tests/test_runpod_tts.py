@@ -16,9 +16,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings, get_settings
-from app.db import Base, Book, Chapter, ScriptLine, create_db_engine
+from app.db import Base, Book, Chapter, ScriptLine, Voice, VoiceEmotionClip, create_db_engine
 from app.db.session import get_db_session
 from app.main import create_app
+from app.schemas.api import PreviewVoiceRequest
 from app.services.storage import LocalDiskStorageBackend
 from app.services.tts import (
     DoubaoTTSProvider,
@@ -245,6 +246,221 @@ def test_gptsovits_new_voice_without_emotion_clips_uses_ref_wav_and_transcript()
     assert payload["ref_text"] == "STORED REFERENCE TRANSCRIPT"
     assert payload["emotion_slot"] == "tense"
     assert payload["speed_factor"] == 0.95
+
+
+def test_preview_body_without_emotion_slot_selects_style_prompt_clip() -> None:
+    body = PreviewVoiceRequest.model_validate(
+        {
+            "text": "Hello from the sandbox.",
+            "lang": "en",
+            "style_prompt": "(warm, intimate, gentle)",
+        }
+    )
+    assert "emotion_slot" not in body.model_dump(exclude_unset=True)
+    assert body.emotion_slot is None
+    vid = uuid.uuid4()
+    voice = VoiceConfig(
+        voice_id=vid,
+        name="Preview",
+        model_type="finetuned_v2pro",
+        ref_wav_r2_key=f"voices/{vid}/ref.wav",
+        emotion_clips=[
+            EmotionClipConfig(
+                slot="neutral",
+                r2_wav_key=f"voices/{vid}/emotions/neutral.wav",
+                ref_text="NEUTRAL CLIP",
+                ref_lang="en",
+            ),
+            EmotionClipConfig(
+                slot="warm",
+                r2_wav_key=f"voices/{vid}/emotions/warm.wav",
+                ref_text="WARM CLIP",
+                ref_lang="en",
+            ),
+        ],
+    )
+    clip = resolve_emotion_clip(
+        voice,
+        body.style_prompt,
+        body.lang,
+        emotion_slot=body.emotion_slot,
+    )
+    assert clip.slot == "warm"
+    assert clip.ref_text == "WARM CLIP"
+    assert clip.r2_wav_key.endswith("/emotions/warm.wav")
+
+
+def test_preview_body_explicit_emotion_slot_wins_over_style_prompt() -> None:
+    body = PreviewVoiceRequest.model_validate(
+        {
+            "text": "Hello from the sandbox.",
+            "lang": "en",
+            "style_prompt": "(tense, restrained, slightly faster)",
+            "emotion_slot": "sad",
+        }
+    )
+    assert body.emotion_slot == "sad"
+    vid = uuid.uuid4()
+    voice = VoiceConfig(
+        voice_id=vid,
+        name="Preview",
+        model_type="finetuned_v2pro",
+        ref_wav_r2_key=f"voices/{vid}/ref.wav",
+        emotion_clips=[
+            EmotionClipConfig(
+                slot="tense",
+                r2_wav_key=f"voices/{vid}/emotions/tense.wav",
+                ref_text="TENSE CLIP",
+                ref_lang="en",
+            ),
+            EmotionClipConfig(
+                slot="sad",
+                r2_wav_key=f"voices/{vid}/emotions/sad.wav",
+                ref_text="SAD CLIP",
+                ref_lang="en",
+            ),
+        ],
+    )
+    clip = resolve_emotion_clip(
+        voice,
+        body.style_prompt,
+        body.lang,
+        emotion_slot=body.emotion_slot,
+    )
+    assert clip.slot == "sad"
+    assert clip.ref_text == "SAD CLIP"
+    assert clip.r2_wav_key.endswith("/emotions/sad.wav")
+
+
+class _ClipCaptureTTS(MockTTSProvider):
+    def __init__(self) -> None:
+        super().__init__()
+        self.clips: list[EmotionClipConfig] = []
+
+    async def synthesize_line(
+        self,
+        text: str,
+        lang: str,
+        voice_config: VoiceConfig,
+        style_prompt: str,
+        emotion_slot: str | None = None,
+        speed_factor: float = 1.0,
+    ) -> bytes:
+        self.clips.append(
+            resolve_emotion_clip(
+                voice_config,
+                style_prompt,
+                lang,
+                emotion_slot=emotion_slot,
+            )
+        )
+        return await super().synthesize_line(
+            text,
+            lang,
+            voice_config,
+            style_prompt,
+            emotion_slot=emotion_slot,
+            speed_factor=speed_factor,
+        )
+
+
+def _preview_client_with_emotion_clips(
+    tmp_path: Path, provider: _ClipCaptureTTS
+) -> tuple[TestClient, uuid.UUID]:
+    vid = uuid.uuid4()
+    storage = LocalDiskStorageBackend(tmp_path / "r2", public_base_url="http://testserver")
+    engine = create_db_engine(f"sqlite+aiosqlite:///{tmp_path / 'preview.db'}")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def _seed() -> None:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            session.add(
+                Voice(
+                    id=vid,
+                    name="Preview Bank",
+                    is_starter=True,
+                    model_type="finetuned_v2pro",
+                    training_status="ready",
+                    ref_wav_r2_key=f"voices/{vid}/ref.wav",
+                    profile_json={"gender": "male", "languages_detected": ["en"]},
+                )
+            )
+            await session.flush()
+            for slot, transcript in (
+                ("neutral", "NEUTRAL CLIP"),
+                ("warm", "WARM CLIP"),
+                ("tense", "TENSE CLIP"),
+                ("sad", "SAD CLIP"),
+            ):
+                session.add(
+                    VoiceEmotionClip(
+                        voice_id=vid,
+                        slot=slot,
+                        r2_wav_key=f"voices/{vid}/emotions/{slot}.wav",
+                        ref_text=transcript,
+                        ref_lang="en",
+                        duration_ms=6000,
+                    )
+                )
+            await session.commit()
+
+    asyncio.run(_seed())
+    app = create_app()
+
+    async def _override_db() -> AsyncIterator[AsyncSession]:
+        async with factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db_session] = _override_db
+    app.dependency_overrides[get_storage_dep] = lambda: storage
+    app.dependency_overrides[get_tts_provider_dep] = lambda: provider
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        app_env="test",
+        storage_mode="local",
+        local_storage_path=str(tmp_path / "r2"),
+        auto_seed_demo=False,
+        tts_provider="mock",
+    )
+    return TestClient(app), vid
+
+
+def test_preview_endpoint_omitted_emotion_slot_selects_style_clip(tmp_path: Path) -> None:
+    provider = _ClipCaptureTTS()
+    client, vid = _preview_client_with_emotion_clips(tmp_path, provider)
+    with client:
+        resp = client.post(
+            f"/v1/voices/{vid}/preview",
+            json={
+                "text": "Hello from the sandbox.",
+                "lang": "en",
+                "style_prompt": "(warm, intimate, gentle)",
+            },
+        )
+    assert resp.status_code == 200, resp.text
+    assert provider.clips[0].slot == "warm"
+    assert provider.clips[0].r2_wav_key.endswith("/emotions/warm.wav")
+    assert provider.clips[0].ref_text == "WARM CLIP"
+
+
+def test_preview_endpoint_explicit_emotion_slot_wins_over_style(tmp_path: Path) -> None:
+    provider = _ClipCaptureTTS()
+    client, vid = _preview_client_with_emotion_clips(tmp_path, provider)
+    with client:
+        resp = client.post(
+            f"/v1/voices/{vid}/preview",
+            json={
+                "text": "Hello from the sandbox.",
+                "lang": "en",
+                "style_prompt": "(tense, restrained, slightly faster)",
+                "emotion_slot": "sad",
+            },
+        )
+    assert resp.status_code == 200, resp.text
+    assert provider.clips[0].slot == "sad"
+    assert provider.clips[0].r2_wav_key.endswith("/emotions/sad.wav")
+    assert provider.clips[0].ref_text == "SAD CLIP"
 
 
 def test_gptsovits_explicit_emotion_slot_beats_style_prompt_words() -> None:
