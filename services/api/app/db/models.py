@@ -59,10 +59,45 @@ class Voice(Base):
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
 
+    emotion_clips: Mapped[list["VoiceEmotionClip"]] = relationship(
+        back_populates="voice",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
     assigned_characters: Mapped[list["Character"]] = relationship(
         back_populates="assigned_voice",
         passive_deletes=True,
     )
+
+
+class VoiceEmotionClip(Base):
+    """Reference WAV clip belonging to a voice's 5-slot emotion bank (live GPT-SoVITS)."""
+
+    __tablename__ = "voice_emotion_clips"
+    __table_args__ = (
+        UniqueConstraint("voice_id", "slot", name="uq_voice_emotion_clips_voice_slot"),
+        CheckConstraint(
+            "slot IN ('neutral', 'warm', 'tense', 'sad', 'excited')",
+            name="ck_voice_emotion_clips_slot",
+        ),
+        CheckConstraint(
+            "ref_lang IN ('en', 'zh', 'yue')",
+            name="ck_voice_emotion_clips_ref_lang",
+        ),
+        CheckConstraint("duration_ms > 0", name="ck_voice_emotion_clips_duration_ms"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    voice_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("voices.id", ondelete="CASCADE"), nullable=False
+    )
+    slot: Mapped[str] = mapped_column(Text, nullable=False)
+    r2_wav_key: Mapped[str] = mapped_column(Text, nullable=False)
+    ref_text: Mapped[str] = mapped_column(Text, nullable=False)
+    ref_lang: Mapped[str] = mapped_column(Text, nullable=False)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    voice: Mapped["Voice"] = relationship(back_populates="emotion_clips")
 
 
 class Book(Base):

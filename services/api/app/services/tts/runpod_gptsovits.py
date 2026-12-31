@@ -33,19 +33,36 @@ _STYLE_SLOT_MARKERS: tuple[tuple[str, str], ...] = (
 )
 
 
+def _slot_from_style(style_prompt: str) -> str:
+    lowered = style_prompt.lower()
+    for marker, mapped in _STYLE_SLOT_MARKERS:
+        if marker in lowered:
+            return mapped
+    return "neutral"
+
+
 def _emotion_from_style(
     style_prompt: str,
     voice_config: VoiceConfig,
     lang: str,
 ) -> EmotionClipConfig:
-    slot = "neutral"
-    lowered = style_prompt.lower()
-    for marker, mapped in _STYLE_SLOT_MARKERS:
-        if marker in lowered:
-            slot = mapped
-            break
-    r2_key = voice_config.ref_wav_r2_key or voice_emotion_key(voice_config.voice_id, slot)
-    return EmotionClipConfig(slot=slot, r2_wav_key=r2_key, ref_text="", ref_lang=lang)
+    """Use stored voice_emotion_clips transcripts; never send an empty prompt when a clip exists."""
+    slot = _slot_from_style(style_prompt)
+    by_slot = {clip.slot: clip for clip in voice_config.emotion_clips}
+    chosen = by_slot.get(slot) or by_slot.get("neutral")
+    if chosen is not None:
+        return EmotionClipConfig(
+            slot=chosen.slot,
+            r2_wav_key=chosen.r2_wav_key,
+            ref_text=chosen.ref_text,
+            ref_lang=chosen.ref_lang,
+        )
+    return EmotionClipConfig(
+        slot=slot,
+        r2_wav_key=voice_emotion_key(voice_config.voice_id, slot),
+        ref_text="",
+        ref_lang=lang,
+    )
 
 
 RUNPOD_API_BASE = "https://api.runpod.ai/v2"

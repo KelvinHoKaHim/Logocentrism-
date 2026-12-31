@@ -268,6 +268,24 @@ async def test_postgres_raw_sql_migrations_and_orm_compatibility() -> None:
         "003_voxcpm2_audio_drama.sql",
     ]
 
+    human_transcript = "HUMAN STARTER TRANSCRIPT KEEP"
+    arthur_neutral_clip = uuid.UUID("00000000-0000-4000-8000-000000001101")
+    admin_conn = await asyncpg.connect(raw_dsn)
+    try:
+        await admin_conn.execute(
+            "UPDATE voice_emotion_clips SET ref_text = $1 WHERE id = $2",
+            human_transcript,
+            arthur_neutral_clip,
+        )
+        await run_postgres_migrations(test_pg_url)
+        kept = await admin_conn.fetchval(
+            "SELECT ref_text FROM voice_emotion_clips WHERE id = $1",
+            arthur_neutral_clip,
+        )
+        assert kept == human_transcript
+    finally:
+        await admin_conn.close()
+
     # Inspect schema, FKs, and indexes directly in PostgreSQL
     engine = create_db_engine(test_pg_url)
     try:

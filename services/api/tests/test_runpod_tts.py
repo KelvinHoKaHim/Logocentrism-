@@ -22,11 +22,14 @@ from app.main import create_app
 from app.services.storage import LocalDiskStorageBackend
 from app.services.tts import (
     DoubaoTTSProvider,
+    EmotionClipConfig,
     MockTTSProvider,
     RunPodGPTSoVITSProvider,
     RunPodVoxCPMProvider,
     VoiceConfig,
 )
+from app.services.tts.runpod_gptsovits import _emotion_from_style
+from app.services.tts.runpod_gptsovits import format_line_payload as format_gptsovits_line_payload
 from app.services.tts.runpod_voxcpm import (
     build_training_pod_command,
     format_line_payload,
@@ -166,6 +169,46 @@ def test_tts_provider_matrix_keeps_live_gptsovits_and_opt_in_voxcpm() -> None:
     assert isinstance(get_tts_provider_dep(vox_cfg), RunPodVoxCPMProvider)
     doubao_book = resolve_tts_provider(vox_cfg, tts_engine="doubao_pro")
     assert isinstance(doubao_book, DoubaoTTSProvider)
+
+
+def test_gptsovits_uses_stored_emotion_clip_ref_text_not_empty_prompt() -> None:
+    vid = uuid.uuid4()
+    voice = VoiceConfig(
+        voice_id=vid,
+        name="Arthur Pendelton",
+        model_type="finetuned_v2pro",
+        ref_wav_r2_key=f"voices/{vid}/emotions/neutral.wav",
+        emotion_clips=[
+            EmotionClipConfig(
+                slot="neutral",
+                r2_wav_key=f"voices/{vid}/emotions/neutral.wav",
+                ref_text="SEED NEUTRAL",
+                ref_lang="en",
+            ),
+            EmotionClipConfig(
+                slot="tense",
+                r2_wav_key=f"voices/{vid}/emotions/tense.wav",
+                ref_text="HUMAN TENSE TRANSCRIPT",
+                ref_lang="yue",
+            ),
+        ],
+    )
+    clip = _emotion_from_style("(tense, restrained, slightly faster)", voice, "en")
+    assert clip.ref_text == "HUMAN TENSE TRANSCRIPT"
+    assert clip.ref_lang == "yue"
+    assert clip.r2_wav_key.endswith("/emotions/tense.wav")
+    payload = format_gptsovits_line_payload(
+        line_id="l-0",
+        text="Keep going.",
+        lang="yue",
+        voice_config=voice,
+        emotion_clip=clip,
+        speed_factor=1.0,
+    )
+    assert payload["ref_text"] == "HUMAN TENSE TRANSCRIPT"
+    assert payload["ref_lang"] == "yue"
+    assert payload["emotion_r2_wav_key"].endswith("/emotions/tense.wav")
+    assert payload["emotion_r2_wav_key"] != voice.ref_wav_r2_key
 
 
 def test_format_line_payload_clones_when_lora_key_is_unset() -> None:

@@ -38,6 +38,7 @@ from app.services.storage import (
 from app.services.tts import (
     DoubaoTTSProvider,
     EdgeTTSProvider,
+    EmotionClipConfig,
     MockTTSProvider,
     RunPodGPTSoVITSProvider,
     RunPodVoxCPMProvider,
@@ -136,6 +137,15 @@ def get_qwen_client_dep(settings: Settings | None = None) -> QwenClient | None:
 def build_voice_config(voice: Voice, settings: Settings) -> VoiceConfig:
     profile = voice.profile_json or {}
     langs = profile.get("languages_detected") or []
+    clips = [
+        EmotionClipConfig(
+            slot=clip.slot,
+            r2_wav_key=clip.r2_wav_key,
+            ref_text=clip.ref_text,
+            ref_lang=clip.ref_lang,
+        )
+        for clip in getattr(voice, "emotion_clips", []) or []
+    ]
     return VoiceConfig(
         voice_id=voice.id,
         name=voice.name,
@@ -146,6 +156,7 @@ def build_voice_config(voice: Voice, settings: Settings) -> VoiceConfig:
         voice_design_prompt=voice.voice_design_prompt,
         gpt_ckpt_r2_key=voice.gpt_ckpt_r2_key,
         sovits_pth_r2_key=voice.sovits_pth_r2_key,
+        emotion_clips=clips,
         model_version=settings.tts_model_version,
         gender=str(profile.get("gender") or "") or None,
         primary_lang=str(langs[0]) if langs else None,
@@ -537,7 +548,9 @@ async def run_chapter_render_job(
         select(ScriptLine)
         .where(ScriptLine.chapter_id == chapter_id)
         .options(
-            selectinload(ScriptLine.character).selectinload(Character.assigned_voice)
+            selectinload(ScriptLine.character)
+            .selectinload(Character.assigned_voice)
+            .selectinload(Voice.emotion_clips)
         )
         .order_by(ScriptLine.line_index.asc())
     )
@@ -547,6 +560,7 @@ async def run_chapter_render_job(
         await session.execute(
             select(Voice)
             .where(Voice.training_status == "ready")
+            .options(selectinload(Voice.emotion_clips))
             .limit(1)
         )
     ).scalar_one_or_none()
@@ -689,7 +703,9 @@ async def run_line_regen_job(
             select(ScriptLine)
             .where(ScriptLine.id == line_id)
             .options(
-                selectinload(ScriptLine.character).selectinload(Character.assigned_voice)
+                selectinload(ScriptLine.character)
+                .selectinload(Character.assigned_voice)
+                .selectinload(Voice.emotion_clips)
             )
         )
     ).scalar_one_or_none()
@@ -706,6 +722,7 @@ async def run_line_regen_job(
             await session.execute(
                 select(Voice)
                 .where(Voice.training_status == "ready")
+                .options(selectinload(Voice.emotion_clips))
                 .limit(1)
             )
         ).scalar_one()

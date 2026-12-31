@@ -7,6 +7,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.auth import get_current_user_id, get_optional_user_id
 from app.config import Settings, get_settings
@@ -306,7 +307,9 @@ async def preview_voice(
 ) -> PreviewVoiceResponse:
     voice = (
         await session.execute(
-            select(Voice).where(Voice.id == voice_id)
+            select(Voice)
+            .where(Voice.id == voice_id)
+            .options(selectinload(Voice.emotion_clips))
         )
     ).scalar_one_or_none()
     if voice is None:

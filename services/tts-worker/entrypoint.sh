@@ -10,7 +10,7 @@ set -euo pipefail
 SKIP_SERVER="${SKIP_API_SERVER:-0}"
 for arg in "$@"; do
   case "$arg" in
-    *train_gptsovits.py*|*train_voxcpm_lora.py*|*download_weights.py*)
+    *train_gptsovits.py*|*download_weights.py*)
       SKIP_SERVER="1"
       break
       ;;
