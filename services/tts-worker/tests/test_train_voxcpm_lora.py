@@ -10,8 +10,10 @@ from typing import Any
 import httpx
 from app.services.tts.runpod_voxcpm import build_training_pod_command
 from voxcpm.train_voxcpm_lora import (
+    FasterWhisperTranscriber,
     VoxCPMLoRATrainer,
     build_train_manifest,
+    fill_missing_transcripts,
     run_training_job,
     write_lora_train_yaml,
 )
@@ -156,6 +158,67 @@ def test_run_training_job_does_not_upload_placeholder_on_failure() -> None:
     )
     assert result["status"] == "failed"
     assert out_key not in s3.uploaded_keys
+
+
+class _AsrTranscriber:
+    def transcribe(self, wav_path: Path) -> str:
+        return f"asr-{wav_path.stem}"
+
+
+def test_run_training_job_transcribes_wav_only_dataset() -> None:
+    voice_id = "00000000-0000-4000-8000-000000000904"
+    prefix = f"voices/{voice_id}/dataset/"
+    out_key = f"voices/{voice_id}/lora/v1/adapter.safetensors"
+    s3 = _FakeS3({f"{prefix}{idx:03d}.wav": b"RIFF" for idx in range(5)})
+    trainer = _MockTrainer()
+    result = run_training_job(
+        voice_id=voice_id,
+        dataset_prefix=prefix,
+        out_lora_key=out_key,
+        job_id="job-asr",
+        webhook_url="",
+        lora_rank=32,
+        lora_version=1,
+        bucket_name="audiobook-studio",
+        s3_client=s3,
+        trainer=trainer,
+        transcriber=_AsrTranscriber(),
+    )
+    assert result["status"] == "succeeded"
+    assert out_key in s3.uploaded_keys
+    assert len(trainer.received_wavs) == 5
+
+
+def test_fill_missing_transcripts_writes_sidecars(tmp_path: Path) -> None:
+    wavs = []
+    for idx in range(2):
+        path = tmp_path / f"{idx:03d}.wav"
+        path.write_bytes(b"RIFF")
+        wavs.append(path)
+    filled = fill_missing_transcripts(wavs, {}, _AsrTranscriber())
+    assert filled["000.wav"] == "asr-000"
+    assert (tmp_path / "000.txt").read_text(encoding="utf-8") == "asr-000"
+
+
+def test_faster_whisper_transcriber_errors_without_runtime(tmp_path: Path, monkeypatch: Any) -> None:
+    import builtins
+
+    wav = tmp_path / "000.wav"
+    wav.write_bytes(b"RIFF")
+    real_import = builtins.__import__
+
+    def _blocked(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "faster_whisper":
+            raise ImportError("blocked")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _blocked)
+    try:
+        FasterWhisperTranscriber().transcribe(wav)
+    except RuntimeError as exc:
+        assert "faster-whisper" in str(exc)
+    else:
+        raise AssertionError("expected missing faster-whisper error")
 
 
 def test_build_train_manifest_requires_transcripts(tmp_path: Path) -> None:

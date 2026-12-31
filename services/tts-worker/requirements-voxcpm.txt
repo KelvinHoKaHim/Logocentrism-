@@ -7,3 +7,4 @@ safetensors>=0.4.0
 tensorboardX>=2.6
 argbind>=0.3.2
 datasets>=2.20.0
+faster-whisper>=1.0.0

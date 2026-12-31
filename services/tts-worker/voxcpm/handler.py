@@ -32,12 +32,14 @@ from botocore.exceptions import ClientError
 try:
     from voxcpm.engine import (
         NanoVllmVoxCPMEngine,
+        build_generate_kwargs,
         compose_target_text,
         prepare_lora_checkpoint_dir,
     )
 except ImportError:  # /app/handler.py next to copied engine.py
     from engine import (  # type: ignore[no-redef]
         NanoVllmVoxCPMEngine,
+        build_generate_kwargs,
         compose_target_text,
         prepare_lora_checkpoint_dir,
     )
@@ -277,10 +279,25 @@ def handler(event: dict[str, Any]) -> dict[str, Any]:
     return process_lines(job)
 
 
+def start_serverless(runpod_module: Any | None = None) -> None:
+    """Block on the RunPod Serverless job loop (same contract as GPT-SoVITS handler.py)."""
+    if runpod_module is not None:
+        runpod_module.serverless.start({"handler": handler})
+        return
+    import runpod  # type: ignore[import-not-found]
+
+    runpod.serverless.start({"handler": handler})
+
+
+if __name__ == "__main__":
+    start_serverless()
+
+
 # Re-exported for unit tests.
 __all__ = [
     "MockNanoVllmEngine",
     "NanoVllmVoxCPMEngine",
+    "build_generate_kwargs",
     "compose_target_text",
     "compute_clip_hash",
     "get_engine",
@@ -289,4 +306,5 @@ __all__ = [
     "process_lines",
     "set_engine",
     "sign_webhook",
+    "start_serverless",
 ]

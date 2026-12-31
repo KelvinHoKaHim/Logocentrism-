@@ -34,6 +34,8 @@ def test_voxcpm_handler_lives_outside_live_image_copy() -> None:
     assert "MockNanoVllmEngine" in voxcpm_handler
     assert "VOXCPM_FORCE_MOCK" in voxcpm_handler
     assert "NanoVllmVoxCPMEngine" in voxcpm_handler
+    assert "runpod.serverless.start" in voxcpm_handler
+    assert "start_serverless" in voxcpm_handler
     assert "COPY voxcpm/handler.py /app/handler.py" in dockerfile_voxcpm
     assert "COPY voxcpm/train_voxcpm_lora.py /app/train_voxcpm_lora.py" in dockerfile_voxcpm
     assert "requirements-voxcpm.txt" in dockerfile_voxcpm

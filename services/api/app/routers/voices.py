@@ -418,7 +418,13 @@ async def train_voice(
         await session.commit()
         await enqueue_arq_job(settings, "voice_train_task", str(voice_id), str(job.id))
     else:
-        await run_voice_train_job(session, voice_id=voice_id, settings=settings, job_id=job.id)
+        await run_voice_train_job(
+            session,
+            voice_id=voice_id,
+            settings=settings,
+            job_id=job.id,
+            storage=storage,
+        )
         record_user_usage(user_id, gpu_seconds=600.0)
         await session.commit()
     await session.refresh(voice)

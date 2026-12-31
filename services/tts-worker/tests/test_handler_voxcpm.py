@@ -5,9 +5,11 @@ from __future__ import annotations
 import io
 import json
 import os
+import types
 from pathlib import Path
 from typing import Any, Self
 
+import numpy as np
 from app.routers.webhooks import verify_runpod_hmac
 from botocore.exceptions import ClientError
 from voxcpm import handler as worker_handler
@@ -218,3 +220,131 @@ def test_process_lines_forwards_stored_prompt_text(tmp_path: Path, monkeypatch: 
         s3_client=s3,
     )
     assert engine.prompt_texts[0].startswith("The ledger rested undisturbed")
+
+
+class _ContractNanoServer:
+    """Stands in for SyncVoxCPM2ServerPool without importing nano-vLLM."""
+
+    def __init__(self) -> None:
+        self.generate_calls: list[dict[str, Any]] = []
+
+    def encode_latents(self, wav: bytes, wav_format: str) -> bytes:
+        del wav, wav_format
+        return np.ones(8, dtype=np.float32).tobytes()
+
+    def generate(self, **kwargs: Any) -> Any:
+        prompt_latents = kwargs.get("prompt_latents")
+        prompt_text = kwargs.get("prompt_text") or ""
+        if prompt_latents is None and len(prompt_text) > 0:
+            raise ValueError("Prompt text is not allowed when prompt latents are not provided")
+        if prompt_latents is not None and len(prompt_text) == 0:
+            raise ValueError("Prompt text is required when prompt latents are provided")
+        self.generate_calls.append(kwargs)
+        yield np.zeros(4800, dtype=np.float32)
+
+
+def test_nanovllm_engine_omits_prompt_text_without_latents(tmp_path: Path) -> None:
+    server = _ContractNanoServer()
+    engine = worker_handler.NanoVllmVoxCPMEngine(server=server)
+    engine.load_base_weights(tmp_path)
+    wav = engine.synthesize_single_line(
+        text="Welcome.",
+        lang="en",
+        style_prompt="(calm, measured, natural)",
+        ref_wav_path=None,
+        voice_design_prompt="an elderly raspy tavern keeper",
+        mode="voice_design",
+        prompt_text="The ledger rested undisturbed.",
+    )
+    assert wav[:4] == b"RIFF"
+    call = server.generate_calls[0]
+    assert call["prompt_latents"] is None
+    assert call["prompt_text"] == ""
+
+
+def test_nanovllm_engine_sends_prompt_text_only_with_latents(tmp_path: Path) -> None:
+    server = _ContractNanoServer()
+    engine = worker_handler.NanoVllmVoxCPMEngine(server=server)
+    engine.load_base_weights(tmp_path)
+    ref = tmp_path / "ref.wav"
+    ref.write_bytes(b"RIFF-REF")
+    engine.synthesize_single_line(
+        text="Hello.",
+        lang="en",
+        style_prompt="(calm, measured, natural)",
+        ref_wav_path=ref,
+        voice_design_prompt=None,
+        mode="lora",
+        prompt_text="The ledger rested undisturbed.",
+    )
+    call = server.generate_calls[0]
+    assert call["prompt_latents"]
+    assert call["prompt_text"] == "The ledger rested undisturbed."
+    assert call["lora_name"] is None  # load_lora not called
+
+
+def test_build_generate_kwargs_matches_nanovllm_contract() -> None:
+    empty = worker_handler.build_generate_kwargs(
+        target_text="Hi",
+        prompt_latents=None,
+        prompt_text="should be dropped",
+        ref_audio_latents=None,
+        lora_name=None,
+    )
+    assert empty["prompt_text"] == ""
+    assert empty["prompt_latents"] is None
+    paired = worker_handler.build_generate_kwargs(
+        target_text="Hi",
+        prompt_latents=b"lat",
+        prompt_text=" transcript ",
+        ref_audio_latents=None,
+        lora_name="voice_a",
+    )
+    assert paired["prompt_text"] == "transcript"
+    try:
+        worker_handler.build_generate_kwargs(
+            target_text="Hi",
+            prompt_latents=b"lat",
+            prompt_text="  ",
+            ref_audio_latents=None,
+            lora_name=None,
+        )
+    except ValueError as exc:
+        assert "required" in str(exc).lower()
+    else:
+        raise AssertionError("latents without transcript must fail")
+
+
+def test_start_serverless_registers_handler_and_serves_real_engine(tmp_path: Path) -> None:
+    server = _ContractNanoServer()
+    engine = worker_handler.NanoVllmVoxCPMEngine(server=server)
+    worker_handler.set_engine(engine)
+    started: list[dict[str, Any]] = []
+    fake_runpod = types.SimpleNamespace(
+        serverless=types.SimpleNamespace(start=lambda cfg: started.append(cfg))
+    )
+    worker_handler.start_serverless(fake_runpod)
+    assert started[0]["handler"] is worker_handler.handler
+
+    s3 = _FakeR2S3({})
+    worker_handler.DEFAULT_CACHE_DIR = tmp_path / "r2_cache"
+    result = worker_handler.process_lines(
+        {
+            "lines": [
+                {
+                    "line_id": "l0",
+                    "text": "Designed line.",
+                    "voice_id": "v1",
+                    "style_prompt": "(calm, measured, natural)",
+                    "mode": "voice_design",
+                    "voice_design_prompt": "young narrator",
+                    "prompt_text": "stored transcript must not be sent without latents",
+                }
+            ]
+        },
+        s3_client=s3,
+    )
+    assert result["status"] == "succeeded"
+    assert server.generate_calls[0]["prompt_text"] == ""
+    assert server.generate_calls[0]["prompt_latents"] is None
+    worker_handler.set_engine(None)

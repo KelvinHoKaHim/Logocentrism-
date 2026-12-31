@@ -79,6 +79,12 @@ def voice_dataset_clip_key(voice_id: uuid.UUID | str, clip_idx: int) -> str:
     return _validate_key(f"voices/{voice_id}/dataset/{clip_idx:03d}.wav")
 
 
+def voice_dataset_transcript_key(voice_id: uuid.UUID | str, clip_idx: int) -> str:
+    if clip_idx < 0:
+        raise ValueError("clip_idx must be >= 0.")
+    return _validate_key(f"voices/{voice_id}/dataset/{clip_idx:03d}.txt")
+
+
 def voice_raw_clip_key(voice_id: uuid.UUID | str, clip_id: uuid.UUID | str) -> str:
     """Legacy helper used by existing upload routes; maps to dataset-style keys."""
     return _validate_key(f"voices/{voice_id}/dataset/{clip_id}.wav")

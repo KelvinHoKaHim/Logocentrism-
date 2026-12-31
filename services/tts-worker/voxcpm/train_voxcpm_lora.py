@@ -43,6 +43,59 @@ class TrainingEngine(Protocol):
         """Train a LoRA and return the local adapter.safetensors path."""
 
 
+class ClipTranscriber(Protocol):
+    def transcribe(self, wav_path: Path) -> str:
+        """Return a verbatim transcript for one dataset WAV."""
+
+
+class FasterWhisperTranscriber:
+    """GPU-pod ASR fallback when the API did not write dataset .txt sidecars."""
+
+    def transcribe(self, wav_path: Path) -> str:
+        try:
+            from faster_whisper import WhisperModel
+        except ImportError as exc:
+            raise RuntimeError(
+                "Dataset clips have no transcripts and faster-whisper is not installed. "
+                "The API should write dataset/*.txt before launching this pod."
+            ) from exc
+        model_name = os.environ.get("VOXCPM_ASR_MODEL", "base")
+        device = os.environ.get("VOXCPM_ASR_DEVICE", "cuda")
+        model = WhisperModel(model_name, device=device)
+        segments, _info = model.transcribe(str(wav_path))
+        return " ".join(seg.text.strip() for seg in segments if getattr(seg, "text", "")).strip()
+
+
+def lookup_transcript(wav_path: Path, transcripts: dict[str, str]) -> str:
+    base_stem = _strip_index_prefix(wav_path.stem)
+    return (
+        transcripts.get(wav_path.name)
+        or transcripts.get(wav_path.stem)
+        or transcripts.get(base_stem)
+        or ""
+    )
+
+
+def fill_missing_transcripts(
+    wav_paths: list[Path],
+    transcripts: dict[str, str],
+    transcriber: ClipTranscriber,
+) -> dict[str, str]:
+    """ASR any WAV that has no sidecar / transcripts.json entry."""
+    filled = dict(transcripts)
+    for wav_path in wav_paths:
+        if lookup_transcript(wav_path, filled).strip():
+            continue
+        text = transcriber.transcribe(wav_path).strip()
+        if not text:
+            raise RuntimeError(f"Transcription produced empty text for {wav_path.name}.")
+        filled[wav_path.name] = text
+        filled[wav_path.stem] = text
+        filled[_strip_index_prefix(wav_path.stem)] = text
+        wav_path.with_suffix(".txt").write_text(text, encoding="utf-8")
+    return filled
+
+
 def _strip_index_prefix(stem: str) -> str:
     parts = stem.split("_", 1)
     if len(parts) == 2 and parts[0].isdigit() and len(parts[0]) == 4:
@@ -77,13 +130,7 @@ def build_train_manifest(
     lines: list[str] = []
     missing: list[str] = []
     for wav_path in wav_paths:
-        base_stem = _strip_index_prefix(wav_path.stem)
-        text = (
-            transcripts.get(wav_path.name)
-            or transcripts.get(wav_path.stem)
-            or transcripts.get(base_stem)
-            or ""
-        )
+        text = lookup_transcript(wav_path, transcripts)
         if not text:
             missing.append(wav_path.name)
             continue
@@ -287,6 +334,7 @@ def run_training_job(
     trainer: TrainingEngine,
     webhook_secret: str = "",
     http_client: httpx.Client | None = None,
+    transcriber: ClipTranscriber | None = None,
 ) -> dict[str, Any]:
     """Download dataset clips, train a real LoRA, upload adapter.safetensors, webhook."""
     work_dir = Path(tempfile.mkdtemp(prefix=f"voxcpm_lora_{voice_id[:8]}_"))
@@ -317,7 +365,11 @@ def run_training_job(
             dest = raw_dir / Path(key).name
             obj = s3_client.get_object(Bucket=bucket_name, Key=key)
             dest.write_bytes(bytes(obj["Body"].read()))
-        transcripts = load_transcripts_map(raw_dir)
+        transcripts = fill_missing_transcripts(
+            local_wavs,
+            load_transcripts_map(raw_dir),
+            transcriber or FasterWhisperTranscriber(),
+        )
         adapter_path = trainer.train(
             voice_id,
             local_wavs,

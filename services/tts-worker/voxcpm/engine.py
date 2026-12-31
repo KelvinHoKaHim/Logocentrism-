@@ -75,6 +75,36 @@ def float_pcm_to_wav_bytes(audio: np.ndarray, sample_rate: int) -> bytes:
     return buf.getvalue()
 
 
+def build_generate_kwargs(
+    *,
+    target_text: str,
+    prompt_latents: bytes | None,
+    prompt_text: str,
+    ref_audio_latents: bytes | None,
+    lora_name: str | None,
+) -> dict[str, Any]:
+    """Match Nano-vLLM-VoxCPM generate() rules from add_request().
+
+    Prompt text is rejected when prompt latents are absent, and required when
+    latents are present. Never send a stored transcript without latents.
+    """
+    kwargs: dict[str, Any] = {
+        "target_text": target_text,
+        "ref_audio_latents": ref_audio_latents,
+        "lora_name": lora_name,
+        "prompt_latents": None,
+        "prompt_text": "",
+    }
+    if prompt_latents is None:
+        return kwargs
+    text = (prompt_text or "").strip()
+    if not text:
+        raise ValueError("Prompt text is required when prompt latents are provided")
+    kwargs["prompt_latents"] = prompt_latents
+    kwargs["prompt_text"] = text
+    return kwargs
+
+
 def resolve_model_source(base_dir: Path) -> str:
     """Prefer baked local weights; otherwise a HuggingFace repo id (runtime download)."""
     config = base_dir / "config.json"
@@ -194,25 +224,28 @@ class NanoVllmVoxCPMEngine:
         )
         prompt_latents: bytes | None = None
         ref_latents: bytes | None = None
+        stored_prompt = (prompt_text or "").strip()
         if ref_wav_path is not None and Path(ref_wav_path).is_file():
             wav_bytes = Path(ref_wav_path).read_bytes()
             wav_format = Path(ref_wav_path).suffix.lstrip(".") or "wav"
             encoded = self._server.encode_latents(wav_bytes, wav_format)
-            if mode == "clone" and prompt_text.strip():
+            ref_latents = encoded
+            # Continuation cloning needs both latents and the matching transcript.
+            if stored_prompt:
                 prompt_latents = encoded
-                ref_latents = encoded
             else:
-                ref_latents = encoded
+                stored_prompt = ""
+        else:
+            stored_prompt = ""
         lora_name = self._loaded_lora if mode == "lora" else None
-        chunks = list(
-            self._server.generate(
-                target_text=target,
-                prompt_latents=prompt_latents,
-                prompt_text=prompt_text.strip(),
-                ref_audio_latents=ref_latents,
-                lora_name=lora_name,
-            )
+        generate_kwargs = build_generate_kwargs(
+            target_text=target,
+            prompt_latents=prompt_latents,
+            prompt_text=stored_prompt,
+            ref_audio_latents=ref_latents,
+            lora_name=lora_name,
         )
+        chunks = list(self._server.generate(**generate_kwargs))
         if not chunks:
             raise RuntimeError("Nano-vLLM-VoxCPM generate() returned no audio chunks.")
         wav = np.concatenate(chunks, axis=0)
