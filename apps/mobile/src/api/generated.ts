@@ -15,6 +15,7 @@ export interface BookCostEstimateRequest {
   line_count?: number | null;
   chapter_count?: number;
   mode?: "fiction" | "nonfiction";
+  tts_engine?: "voxcpm2" | "doubao_pro" | null;
 }
 
 export interface BookCostEstimateResponse {
@@ -141,6 +142,17 @@ export interface DailyUsageResponse {
   gpu_seconds_limit: number;
 }
 
+export interface EmotionClipResponse {
+  id: string;
+  voice_id: string;
+  slot: "neutral" | "warm" | "tense" | "sad" | "excited";
+  r2_wav_key: string;
+  audio_url?: string | null;
+  ref_text: string;
+  ref_lang: "en" | "zh" | "yue";
+  duration_ms: number;
+}
+
 export interface ExportM4bResponse {
   book_id: string;
   m4b_r2_key: string;
@@ -174,6 +186,8 @@ export interface PreviewVoiceRequest {
   text: string;
   lang?: "en" | "zh" | "yue";
   style_prompt?: string;
+  emotion_slot?: "neutral" | "warm" | "tense" | "sad" | "excited" | null;
+  speed_factor?: number;
 }
 
 export interface PreviewVoiceResponse {
@@ -200,9 +214,12 @@ export interface PronunciationRuleResponse {
 export interface RegenerateLineRequest {
   character_id?: string | null;
   style_prompt?: string | null;
+  emotion_slot?: "neutral" | "warm" | "tense" | "sad" | "excited" | null;
+  speed_factor?: number | null;
   pause_after_ms?: number | null;
   pronunciation_override?: string | null;
   sfx_cue?: SfxCue | Record<string, unknown> | null;
+  clear_sfx?: boolean;
 }
 
 export interface RegenerateLineResponse {
@@ -258,6 +275,7 @@ export interface SyncManifestLine {
   display_text: string;
   start_ms: number;
   end_ms: number;
+  sfx_cue?: Record<string, unknown> | null;
 }
 
 export interface UpdateCharacterVoiceRequest {
@@ -269,6 +287,15 @@ export interface UpdateCharacterVoiceRequest {
 export interface UpdateVoiceRequest {
   name?: string | null;
   profile_json?: VoiceProfile | Record<string, unknown> | null;
+}
+
+export interface UpsertEmotionClipRequest {
+  r2_wav_key: string;
+  ref_text?: string;
+  ref_lang?: "en" | "zh" | "yue";
+  duration_ms?: number;
+  trim_start_ms?: number | null;
+  trim_end_ms?: number | null;
 }
 
 export interface ValidationError {
@@ -283,6 +310,7 @@ export interface VoicePresignRequest {
   voice_id?: string | null;
   filename?: string;
   content_type?: string;
+  clip_idx?: number | null;
 }
 
 export interface VoiceProfile {
@@ -308,5 +336,6 @@ export interface VoiceResponse {
   voice_design_prompt?: string | null;
   profile_json?: Record<string, unknown>;
   sample_url?: string | null;
+  dataset_clip_count?: number;
   created_at: string;
 }

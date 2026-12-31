@@ -417,6 +417,100 @@
         }
       }
     },
+    "/v1/voices/{voice_id}/emotions/{slot}": {
+      "put": {
+        "tags": [
+          "voices"
+        ],
+        "summary": "Upsert Emotion Clip",
+        "operationId": "upsert_emotion_clip_v1_voices__voice_id__emotions__slot__put",
+        "parameters": [
+          {
+            "name": "voice_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Voice Id"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slot"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-user-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-User-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertEmotionClipRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmotionClipResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/voices/{voice_id}/train": {
       "post": {
         "tags": [
@@ -1995,6 +2089,21 @@
             ],
             "title": "Mode",
             "default": "fiction"
+          },
+          "tts_engine": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "voxcpm2",
+                  "doubao_pro"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tts Engine"
           }
         },
         "type": "object",
@@ -2808,6 +2917,74 @@
         ],
         "title": "DailyUsageResponse"
       },
+      "EmotionClipResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "voice_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Voice Id"
+          },
+          "slot": {
+            "type": "string",
+            "enum": [
+              "neutral",
+              "warm",
+              "tense",
+              "sad",
+              "excited"
+            ],
+            "title": "Slot"
+          },
+          "r2_wav_key": {
+            "type": "string",
+            "title": "R2 Wav Key"
+          },
+          "audio_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Url"
+          },
+          "ref_text": {
+            "type": "string",
+            "title": "Ref Text"
+          },
+          "ref_lang": {
+            "type": "string",
+            "enum": [
+              "en",
+              "zh",
+              "yue"
+            ],
+            "title": "Ref Lang"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "title": "Duration Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "voice_id",
+          "slot",
+          "r2_wav_key",
+          "ref_text",
+          "ref_lang",
+          "duration_ms"
+        ],
+        "title": "EmotionClipResponse"
+      },
       "ExportM4bResponse": {
         "properties": {
           "book_id": {
@@ -2962,6 +3139,31 @@
             "type": "string",
             "title": "Style Prompt",
             "default": "(calm, measured, natural)"
+          },
+          "emotion_slot": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "neutral",
+                  "warm",
+                  "tense",
+                  "sad",
+                  "excited"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emotion Slot"
+          },
+          "speed_factor": {
+            "type": "number",
+            "maximum": 1.15,
+            "minimum": 0.85,
+            "title": "Speed Factor",
+            "default": 1.0
           }
         },
         "type": "object",
@@ -3098,6 +3300,37 @@
             ],
             "title": "Style Prompt"
           },
+          "emotion_slot": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "neutral",
+                  "warm",
+                  "tense",
+                  "sad",
+                  "excited"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emotion Slot"
+          },
+          "speed_factor": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.15,
+                "minimum": 0.85
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speed Factor"
+          },
           "pause_after_ms": {
             "anyOf": [
               {
@@ -3136,6 +3369,11 @@
               }
             ],
             "title": "Sfx Cue"
+          },
+          "clear_sfx": {
+            "type": "boolean",
+            "title": "Clear Sfx",
+            "default": false
           }
         },
         "type": "object",
@@ -3450,6 +3688,18 @@
           "end_ms": {
             "type": "integer",
             "title": "End Ms"
+          },
+          "sfx_cue": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sfx Cue"
           }
         },
         "type": "object",
@@ -3542,6 +3792,64 @@
         "type": "object",
         "title": "UpdateVoiceRequest"
       },
+      "UpsertEmotionClipRequest": {
+        "properties": {
+          "r2_wav_key": {
+            "type": "string",
+            "title": "R2 Wav Key"
+          },
+          "ref_text": {
+            "type": "string",
+            "title": "Ref Text",
+            "default": ""
+          },
+          "ref_lang": {
+            "type": "string",
+            "enum": [
+              "en",
+              "zh",
+              "yue"
+            ],
+            "title": "Ref Lang",
+            "default": "en"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Duration Ms",
+            "default": 6000
+          },
+          "trim_start_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trim Start Ms"
+          },
+          "trim_end_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trim End Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "r2_wav_key"
+        ],
+        "title": "UpsertEmotionClipRequest"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -3605,6 +3913,19 @@
             "type": "string",
             "title": "Content Type",
             "default": "audio/wav"
+          },
+          "clip_idx": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 49.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clip Idx"
           }
         },
         "type": "object",
@@ -3771,6 +4092,11 @@
               }
             ],
             "title": "Sample Url"
+          },
+          "dataset_clip_count": {
+            "type": "integer",
+            "title": "Dataset Clip Count",
+            "default": 0
           },
           "created_at": {
             "type": "string",

@@ -108,8 +108,20 @@ async def test_sqlite_schema_indexes_seed_and_constraints() -> None:
 
             voices = list((await session.execute(select(Voice))).scalars())
             vault = list((await session.execute(select(SoundVaultAsset))).scalars())
-            assert len(vault) >= 9
+            assert len(vault) >= 17
             _assert_starter_voices(voices)
+
+            arthur = next(
+                v
+                for v in voices
+                if v.id == uuid.UUID("00000000-0000-4000-8000-000000000101")
+            )
+            arthur.model_type = "finetuned_v2pro"
+            await session.commit()
+            async with session.begin():
+                await seed_starter_voices(session)
+            await session.refresh(arthur)
+            assert arthur.model_type == "finetuned_v2pro"
 
             # Relational graph: Book -> Chapter + Character + ScriptLine + Rule + Job
             user_id = uuid.uuid4()
@@ -266,6 +278,7 @@ async def test_postgres_raw_sql_migrations_and_orm_compatibility() -> None:
         "001_initial_schema.sql",
         "002_seed_starter_voices.sql",
         "003_voxcpm2_audio_drama.sql",
+        "004_expand_sound_vault.sql",
     ]
 
     human_transcript = "HUMAN STARTER TRANSCRIPT KEEP"
@@ -325,6 +338,12 @@ async def test_postgres_raw_sql_migrations_and_orm_compatibility() -> None:
 
             voices_after = list((await session.execute(select(Voice))).scalars())
             _assert_starter_voices(voices_after)
+            arthur = next(
+                v
+                for v in voices_after
+                if v.id == uuid.UUID("00000000-0000-4000-8000-000000000101")
+            )
+            assert arthur.model_type == "finetuned_v2pro"
 
             # Verify TEXT[] and JSONB round-trip through SQLAlchemy ORM
             user_id = uuid.uuid4()

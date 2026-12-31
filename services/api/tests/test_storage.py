@@ -20,6 +20,7 @@ from app.services.storage import (
     chapter_bgm_key,
     chapter_sync_key,
     clip_cache_key,
+    count_voice_dataset_clips,
     get_storage_backend,
     sound_vault_key,
     upload_cover_key,
@@ -53,6 +54,21 @@ class _FakeS3Client:
 
     def delete_object(self, *, Bucket: str, Key: str) -> None:
         self.objects.pop((Bucket, Key), None)
+
+    def list_objects_v2(
+        self,
+        *,
+        Bucket: str,
+        Prefix: str,
+        ContinuationToken: str | None = None,
+    ) -> dict[str, Any]:
+        del ContinuationToken
+        contents = [
+            {"Key": key}
+            for (_bucket, key) in self.objects
+            if _bucket == Bucket and key.startswith(Prefix)
+        ]
+        return {"Contents": contents, "IsTruncated": False}
 
     def generate_presigned_url(
         self,
@@ -116,6 +132,11 @@ def test_local_storage_roundtrip_existence_and_traversal_guard(tmp_path: Path) -
     with pytest.raises(ValueError):
         storage.put_bytes("../escape.wav", b"nope")
 
+    vid = uuid.uuid4()
+    storage.put_bytes(voice_dataset_clip_key(vid, 0), b"a")
+    storage.put_bytes(voice_dataset_clip_key(vid, 1), b"b")
+    assert count_voice_dataset_clips(storage, vid) == 2
+
 
 def test_r2_backend_roundtrip_and_cdn_get(tmp_path: Path) -> None:
     del tmp_path
@@ -133,6 +154,7 @@ def test_r2_backend_roundtrip_and_cdn_get(tmp_path: Path) -> None:
     assert storage.object_exists(key) is True
     assert storage.get_bytes(key) == b"loop"
     assert storage.generate_presigned_get_url(key).startswith("https://cdn.example/")
+    assert key in storage.list_keys_with_prefix("sound_vault/ambience")
 
 
 def test_get_storage_backend_local_mode(tmp_path: Path, monkeypatch: Any) -> None:

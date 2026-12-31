@@ -139,6 +139,16 @@ def test_cost_alert_threshold_and_estimate_endpoint(
     assert huge.alert_message is not None and "$3.00" in huge.alert_message
     assert any("COST_ALERT" in rec.message for rec in caplog.records)
 
+    doubao = estimate_book_cost(
+        char_count=1200,
+        chapter_count=1,
+        mode="fiction",
+        tts_engine="doubao_pro",
+        max_cost_usd=3.0,
+    )
+    assert doubao.cost_alert is True
+    assert doubao.alert_message is not None and "Doubao" in doubao.alert_message
+
     app, engine = _make_test_app(tmp_path, max_book_estimated_cost_usd=0.0001)
     user_id = str(uuid.uuid4())
     try:
@@ -257,6 +267,17 @@ def test_daily_token_and_gpu_rate_limits_return_429(tmp_path: Path) -> None:
             assert cv_b.status_code == 201
 
             # GPU limit: training requires 600s > 100s limit -> 429
+            for clip_idx in range(1, 5):
+                extra = client.post(
+                    "/v1/voices/presign-upload",
+                    json={"voice_id": voice_id, "clip_idx": clip_idx},
+                    headers=headers_a,
+                )
+                client.put(
+                    urlparse(extra.json()["upload_url"]).path,
+                    content=_build_wav_bytes(),
+                    headers={"Content-Type": "audio/wav"},
+                )
             tr_resp = client.post(f"/v1/voices/{voice_id}/train", headers=headers_a)
             assert tr_resp.status_code == 429
 

@@ -73,6 +73,8 @@ export function VoiceDetailSheet({
   const [name, setName] = useState<string>('');
   const [testSentence, setTestSentence] = useState<string>(DEFAULT_SENTENCES.yue);
   const [stylePrompt, setStylePrompt] = useState<string>('(calm, measured, natural)');
+  const [gender, setGender] = useState<string>('neutral');
+  const [ageGroup, setAgeGroup] = useState<string>('middle_aged');
   const [previewing, setPreviewing] = useState<boolean>(false);
   const [savingName, setSavingName] = useState<boolean>(false);
   const customEditedRef = useRef<boolean>(false);
@@ -80,6 +82,9 @@ export function VoiceDetailSheet({
   useEffect(() => {
     if (voice) {
       setName(voice.name);
+      const profile = (voice.profile_json ?? {}) as Record<string, unknown>;
+      setGender(String(profile.gender ?? 'neutral'));
+      setAgeGroup(String(profile.age_group ?? 'middle_aged'));
       if (!customEditedRef.current) {
         setTestSentence(DEFAULT_SENTENCES[getVoicePrimaryLang(voice)]);
       }
@@ -113,7 +118,14 @@ export function VoiceDetailSheet({
     if (!name.trim()) return;
     setSavingName(true);
     try {
-      const updated = await apiClient.updateVoice(voice.id, { name: name.trim() });
+      const updated = await apiClient.updateVoice(voice.id, {
+        name: name.trim(),
+        profile_json: {
+          ...(voice.profile_json ?? {}),
+          gender,
+          age_group: ageGroup,
+        },
+      });
       onVoiceUpdated(updated);
     } catch {
       onVoiceUpdated({ ...voice, name: name.trim() });
@@ -175,7 +187,33 @@ export function VoiceDetailSheet({
               </Pressable>
             </View>
 
-            <Text style={[styles.label, { color: colors.mutedInk }]}>TEST SENTENCE PREVIEW</Text>
+            <Text style={[styles.label, { color: colors.mutedInk }]}>TAGS</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+              {(['male', 'female', 'neutral'] as const).map((g) => (
+                <Pressable
+                  key={g}
+                  onPress={() => setGender(g)}
+                  style={[styles.miniChip, { backgroundColor: gender === g ? colors.primaryInk : colors.chipBg }]}
+                >
+                  <Text style={[styles.miniChipText, { color: gender === g ? colors.canvas : colors.primaryInk }]}>
+                    {g}
+                  </Text>
+                </Pressable>
+              ))}
+              {(['young', 'middle_aged', 'mature'] as const).map((a) => (
+                <Pressable
+                  key={a}
+                  onPress={() => setAgeGroup(a)}
+                  style={[styles.miniChip, { backgroundColor: ageGroup === a ? colors.primaryInk : colors.chipBg }]}
+                >
+                  <Text style={[styles.miniChipText, { color: ageGroup === a ? colors.canvas : colors.primaryInk }]}>
+                    {a.replace('_', ' ')}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Text style={[styles.label, { color: colors.mutedInk }]}>TEST SENTENCE + STYLE PROMPT</Text>
             <View style={[styles.previewBox, { backgroundColor: colors.canvas, borderColor: colors.border }]}>
               <TextInput
                 value={testSentence}

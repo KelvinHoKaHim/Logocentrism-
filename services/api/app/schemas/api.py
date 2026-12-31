@@ -63,6 +63,7 @@ class VoicePresignRequest(BaseModel):
     voice_id: uuid.UUID | None = None
     filename: str = "sample.wav"
     content_type: str = "audio/wav"
+    clip_idx: int | None = Field(default=None, ge=0, le=49)
 
 
 class EmotionClipResponse(BaseModel):
@@ -89,6 +90,7 @@ class VoiceResponse(BaseModel):
     voice_design_prompt: str | None = None
     profile_json: dict[str, Any] = Field(default_factory=dict)
     sample_url: str | None = None
+    dataset_clip_count: int = 0
     created_at: datetime
 
 
@@ -269,6 +271,7 @@ class BookCostEstimateRequest(BaseModel):
     line_count: int | None = Field(default=None, ge=0)
     chapter_count: int = Field(default=1, ge=1)
     mode: BookMode = "fiction"
+    tts_engine: TtsEngine | None = None
 
 
 class BookCostEstimateResponse(BaseModel):
@@ -321,6 +324,7 @@ class RegenerateLineRequest(BaseModel):
     pause_after_ms: int | None = Field(default=None, ge=200, le=1500)
     pronunciation_override: str | None = None
     sfx_cue: SfxCue | dict[str, Any] | None = None
+    clear_sfx: bool = False
 
 
 class RegenerateLineResponse(BaseModel):

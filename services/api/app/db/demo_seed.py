@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.db.models import Book, Chapter, Character, ScriptLine, Voice
-from app.db.seed import seed_sound_vault, seed_starter_voices
+from app.db.seed import seed_sound_vault, seed_starter_voices, write_missing_sound_vault_wavs
 from app.services.storage import StorageBackend, upload_source_key
 from app.services.tts import TTSProvider, VoiceConfig
 
@@ -46,6 +46,7 @@ DEMO_SCRIPT_LINES: list[dict[str, Any]] = [
         "style_prompt": "(calm, atmospheric, measured pace)",
         "lang_hint": "en",
         "pause_after_ms": 550,
+        "sfx_cue": {"sound": "distant thunder", "timing": "after", "intensity": "subtle"},
         "display_text": (
             "Rain drummed against the Tsim Sha Tsui ferry terminal glass "
             "as the midnight horn echoed."
@@ -229,6 +230,7 @@ async def seed_starter_voice_assets(
     voices = list((await session.execute(stmt)).scalars())
 
     await seed_sound_vault(session)
+    write_missing_sound_vault_wavs(storage)
     for voice in voices:
         voice_cfg = VoiceConfig(
             voice_id=voice.id,
@@ -350,7 +352,7 @@ async def seed_demo_book(
             "vocal_traits_json": {"delivery_style": "editorial_narrator"},
             "assigned_voice_id": ARTHUR_VOICE_ID,
             "match_reason": (
-                "Matched Arthur Pendelton: LoRA-trained VoxCPM 2 quality, suited for narration."
+                "Matched Arthur Pendelton: starter EN narrator, suited for atmospheric prose."
             ),
         },
         {
@@ -419,6 +421,7 @@ async def seed_demo_book(
                     pause_after_ms=line_spec["pause_after_ms"],
                     scene_bgm_mood="noir_tension",
                     scene_ambience="rain_on_window",
+                    sfx_cue_json=line_spec.get("sfx_cue"),
                 )
             )
         else:
@@ -431,6 +434,8 @@ async def seed_demo_book(
             existing_line.pause_after_ms = line_spec["pause_after_ms"]
             existing_line.scene_bgm_mood = "noir_tension"
             existing_line.scene_ambience = "rain_on_window"
+            if line_spec.get("sfx_cue") is not None:
+                existing_line.sfx_cue_json = line_spec["sfx_cue"]
     await session.flush()
 
     from app.tasks.pipeline import run_book_render_job

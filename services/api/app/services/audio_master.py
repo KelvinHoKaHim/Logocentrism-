@@ -51,6 +51,7 @@ class SyncManifestLine(BaseModel):
     display_text: str
     start_ms: int
     end_ms: int
+    sfx_cue: dict[str, object] | None = None
 
 
 class ChapterSyncManifest(BaseModel):
@@ -293,6 +294,7 @@ def master_chapter_audio(
                 display_text=line.display_text,
                 start_ms=start_ms,
                 end_ms=end_ms,
+                sfx_cue=line.sfx_cue,
             )
         )
 

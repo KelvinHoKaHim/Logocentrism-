@@ -166,6 +166,7 @@ export const DEMO_SYNC_MANIFEST: ChapterSyncManifest = {
         'Rain drummed against the Tsim Sha Tsui ferry terminal glass as the midnight horn echoed.',
       start_ms: 0,
       end_ms: 5100,
+      sfx_cue: { sound: 'distant thunder', timing: 'after', intensity: 'subtle' },
     },
     {
       line_id: '00000000-0000-4000-8000-00000000e002',

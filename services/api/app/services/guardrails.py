@@ -95,6 +95,7 @@ def estimate_book_cost(
     line_count: int | None = None,
     chapter_count: int = 1,
     mode: Literal["fiction", "nonfiction"] = "fiction",
+    tts_engine: str | None = None,
     max_cost_usd: float = 3.00,
 ) -> CostEstimate:
     """Estimate Qwen token + RunPod L4 GPU cost and flag if > max_cost_usd."""
@@ -117,18 +118,34 @@ def estimate_book_cost(
         input_tokens * _INPUT_USD_PER_1M + output_tokens * _OUTPUT_USD_PER_1M
     ) / 1_000_000.0
     gpu_cost = gpu_seconds * _RUNPOD_L4_USD_PER_SEC
+    if tts_engine == "doubao_pro":
+        gpu_cost += max(0.35, est_lines * 0.004)
     total_cost = round(llm_cost + gpu_cost, 4)
 
     cost_alert = total_cost > max_cost_usd
     alert_message: str | None = None
-    if cost_alert:
+    if tts_engine == "doubao_pro":
+        doubao_note = (
+            "Doubao Studio Pro is a paid Cloud Pro engine; confirm cost before enabling."
+        )
+        if cost_alert:
+            alert_message = (
+                f"Estimated processing cost ${total_cost:.2f} exceeds "
+                f"${max_cost_usd:.2f} alert threshold. {doubao_note}"
+            )
+        else:
+            alert_message = doubao_note
+            cost_alert = True
+    elif cost_alert:
         alert_message = (
             f"Estimated processing cost ${total_cost:.2f} exceeds "
             f"${max_cost_usd:.2f} alert threshold."
         )
+    if cost_alert and alert_message:
         logger.warning(
-            "COST_ALERT: mode=%s chapters=%d chars=%d lines=%d %s",
+            "COST_ALERT: mode=%s engine=%s chapters=%d chars=%d lines=%d %s",
             mode,
+            tts_engine or "default",
             safe_chapters,
             safe_chars,
             est_lines,
