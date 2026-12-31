@@ -33,6 +33,7 @@ type BookMode = 'fiction' | 'nonfiction';
 type LangCode = 'yue' | 'en' | 'zh';
 type CantoneseRegister = 'literary_yue' | 'adapted_yue';
 type SoundscapeMode = 'clean' | 'audio_drama';
+type TtsEngine = 'voxcpm2' | 'doubao_pro';
 type PacingPreset = 'measured' | 'balanced' | 'brisk';
 type CastScope = 'full' | 'leads_only';
 
@@ -50,6 +51,7 @@ export function ImportSettingsSheet({
   const [cantoneseRegister, setCantoneseRegister] =
     useState<CantoneseRegister>('adapted_yue');
   const [soundscapeMode, setSoundscapeMode] = useState<SoundscapeMode>('audio_drama');
+  const [ttsEngine, setTtsEngine] = useState<TtsEngine>('voxcpm2');
   const [pacing, setPacing] = useState<PacingPreset>('balanced');
   const [castScope, setCastScope] = useState<CastScope>('full');
   const [skipFootnotes, setSkipFootnotes] = useState<boolean>(true);
@@ -107,7 +109,7 @@ export function ImportSettingsSheet({
         source_format: file.format,
         mode,
         soundscape_mode: soundscapeMode,
-        tts_engine: 'voxcpm2',
+        tts_engine: ttsEngine,
         primary_lang: primaryLang,
         cantonese_register:
           primaryLang === 'en' ? 'literary_yue' : cantoneseRegister,
@@ -132,7 +134,7 @@ export function ImportSettingsSheet({
         source_format: file.format,
         mode,
         soundscape_mode: soundscapeMode,
-        tts_engine: 'voxcpm2',
+        tts_engine: ttsEngine,
         primary_lang: primaryLang,
         cantonese_register: primaryLang === 'en' ? 'literary_yue' : cantoneseRegister,
         settings_json: {
@@ -237,6 +239,34 @@ export function ImportSettingsSheet({
                 </Pressable>
               ))}
             </View>
+
+            <Text style={[styles.label, { color: colors.mutedInk }]}>ENGINE</Text>
+            <View style={[styles.segmentRow, { backgroundColor: colors.chipBg }]}>
+              {([
+                ['voxcpm2', 'VoxCPM 2 Standard'],
+                ['doubao_pro', 'Doubao Studio Pro'],
+              ] as const).map(([code, label]) => (
+                <Pressable
+                  key={code}
+                  onPress={() => setTtsEngine(code)}
+                  style={[styles.segPill, ttsEngine === code && { backgroundColor: colors.surface }]}
+                >
+                  <Text
+                    style={[
+                      styles.segText,
+                      { color: ttsEngine === code ? colors.primaryInk : colors.mutedInk },
+                    ]}
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            {ttsEngine === 'doubao_pro' && (
+              <Text style={[styles.estimateMeta, { color: colors.brandAccent, marginBottom: 12 }]}>
+                Cloud Pro costs extra. Live GPT-SoVITS is unchanged until you opt in on the worker.
+              </Text>
+            )}
 
             <Text style={[styles.label, { color: colors.mutedInk }]}>PRIMARY LANGUAGE</Text>
             <View style={styles.chipRow}>

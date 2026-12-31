@@ -6,6 +6,7 @@ Key builders follow docs/APP_SPEC.md Section 6.2 verbatim.
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import time
 import uuid
@@ -168,6 +169,10 @@ class StorageBackend(ABC):
     def generate_presigned_get_url(self, key: str, expires_in: int = 3600) -> str:
         """Return a presigned or CDN GET URL for client download/playback."""
 
+    @abstractmethod
+    def list_keys_with_prefix(self, prefix: str) -> list[str]:
+        """Return object keys under prefix (non-recursive listing of matching keys)."""
+
 
 class LocalDiskStorageBackend(StorageBackend):
     """Local filesystem mock storage used when STORAGE_MODE=local."""
@@ -244,6 +249,22 @@ class LocalDiskStorageBackend(StorageBackend):
         expires = int(time.time()) + expires_in
         encoded_key = quote(clean_key, safe="/")
         return f"{self.public_base_url}/v1/local-storage/{encoded_key}?method=GET&expires={expires}"
+
+    def list_keys_with_prefix(self, prefix: str) -> list[str]:
+        clean_prefix = _validate_key(prefix.rstrip("/")) + "/"
+        root = self._resolve_key(clean_prefix.rstrip("/"))
+        if root.is_file():
+            return [clean_prefix.rstrip("/")]
+        if not root.is_dir():
+            return []
+        matches: list[str] = []
+        for path in root.rglob("*"):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(self.base_dir).as_posix()
+            if rel.startswith(clean_prefix):
+                matches.append(rel)
+        return sorted(matches)
 
 
 class R2StorageBackend(StorageBackend):
@@ -343,6 +364,38 @@ class R2StorageBackend(StorageBackend):
                 ExpiresIn=expires_in,
             )
         )
+
+    def list_keys_with_prefix(self, prefix: str) -> list[str]:
+        clean_prefix = _validate_key(prefix.rstrip("/")) + "/"
+        keys: list[str] = []
+        continuation: str | None = None
+        while True:
+            kwargs: dict[str, Any] = {
+                "Bucket": self.bucket_name,
+                "Prefix": clean_prefix,
+            }
+            if continuation:
+                kwargs["ContinuationToken"] = continuation
+            response = self._client.list_objects_v2(**kwargs)
+            for item in response.get("Contents") or []:
+                key = str(item.get("Key") or "")
+                if key:
+                    keys.append(key)
+            if not response.get("IsTruncated"):
+                break
+            continuation = response.get("NextContinuationToken")
+            if not continuation:
+                break
+        return sorted(keys)
+
+
+_DATASET_CLIP_NAME = re.compile(r"/dataset/\d{3}\.wav$")
+
+
+def count_voice_dataset_clips(storage: StorageBackend, voice_id: uuid.UUID | str) -> int:
+    """Count numbered LoRA clips voices/{id}/dataset/000.wav .. 049.wav."""
+    prefix = f"voices/{voice_id}/dataset/"
+    return sum(1 for key in storage.list_keys_with_prefix(prefix) if _DATASET_CLIP_NAME.search(key))
 
 
 def get_storage_backend(settings: Settings | None = None) -> StorageBackend:

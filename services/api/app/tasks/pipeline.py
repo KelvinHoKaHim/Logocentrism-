@@ -564,6 +564,7 @@ async def run_book_direct_job(
             line_count=total_split_lines,
             chapter_count=max(1, total_chapters),
             mode="nonfiction" if book.mode == "nonfiction" else "fiction",
+            tts_engine=book.tts_engine,
             max_cost_usd=settings.max_book_estimated_cost_usd,
         )
 

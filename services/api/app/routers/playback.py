@@ -122,7 +122,9 @@ async def regenerate_line(
         sl.emotion_slot = body.emotion_slot
     if body.speed_factor is not None:
         sl.speed_factor = body.speed_factor
-    if body.sfx_cue is not None:
+    if body.clear_sfx:
+        sl.sfx_cue_json = None
+    elif body.sfx_cue is not None:
         sl.sfx_cue_json = (
             body.sfx_cue.model_dump() if hasattr(body.sfx_cue, "model_dump") else body.sfx_cue
         )

@@ -30,7 +30,13 @@ from app.services.guardrails import (
     enforce_daily_token_limit,
     record_user_usage,
 )
-from app.services.storage import StorageBackend, voice_emotion_key, voice_raw_clip_key
+from app.services.storage import (
+    StorageBackend,
+    count_voice_dataset_clips,
+    voice_dataset_clip_key,
+    voice_emotion_key,
+    voice_raw_clip_key,
+)
 from app.services.tts import TTSProvider
 from app.tasks.arq_client import enqueue_arq_job
 from app.tasks.pipeline import (
@@ -62,6 +68,7 @@ def _serialize_voice(voice: Voice, storage: StorageBackend) -> VoiceResponse:
         voice_design_prompt=voice.voice_design_prompt,
         profile_json=voice.profile_json,
         sample_url=sample_url,
+        dataset_clip_count=count_voice_dataset_clips(storage, voice.id),
         created_at=voice.created_at,
     )
 
@@ -143,8 +150,11 @@ async def presign_voice_upload(
 ) -> PresignUploadResponse:
     del user_id
     voice_id = body.voice_id or uuid.uuid4()
-    clip_id = uuid.uuid4()
-    key = voice_raw_clip_key(voice_id, clip_id)
+    if body.clip_idx is not None:
+        key = voice_dataset_clip_key(voice_id, body.clip_idx)
+    else:
+        clip_id = uuid.uuid4()
+        key = voice_raw_clip_key(voice_id, clip_id)
     upload_url = storage.generate_presigned_put_url(
         key,
         content_type=body.content_type,
@@ -192,6 +202,13 @@ async def create_voice(
     )
     session.add_all([voice, job])
     await session.flush()
+    dataset_zero = voice_dataset_clip_key(voice_id, 0)
+    if body.raw_r2_key != dataset_zero and storage.object_exists(body.raw_r2_key):
+        storage.put_bytes(
+            dataset_zero,
+            storage.get_bytes(body.raw_r2_key),
+            content_type="audio/wav",
+        )
 
     if settings.job_execution_mode == "arq":
         record_user_usage(user_id, tokens=1500)
@@ -378,6 +395,16 @@ async def train_voice(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
     if not voice.is_starter and voice.user_id != user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+
+    clip_count = count_voice_dataset_clips(storage, voice_id)
+    if clip_count < 5 or clip_count > 50:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "VoxCPM 2 LoRA training requires 5–50 uploaded dataset clips "
+                f"(found {clip_count})."
+            ),
+        )
 
     await enforce_daily_gpu_limit(session, user_id, settings, requested_gpu_seconds=600.0)
 

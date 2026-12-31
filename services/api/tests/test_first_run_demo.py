@@ -99,6 +99,10 @@ def test_fresh_account_receives_starter_voices_and_playable_demo_chapter(tmp_pat
             )
             assert script_resp.status_code == 200
             assert len(script_resp.json()["lines"]) == 10
+            assert script_resp.json()["lines"][0]["sfx_cue"] is not None
+            assert storage.object_exists("sound_vault/bgm/noir_tension.wav")
+            assert storage.object_exists("sound_vault/ambience/rain_on_window.wav")
+            assert storage.object_exists("sound_vault/bgm/childhood.wav")
 
             # Playback endpoint returns real mastered .m4a and 10-line sync manifest (~60s)
             pb_resp = client.get(

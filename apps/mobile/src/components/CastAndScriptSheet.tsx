@@ -291,11 +291,16 @@ export function CastAndScriptSheet({
                     </Text>
                     <Text style={[styles.scriptDetail, { color: colors.mutedInk }]}>
                       {ln.style_prompt}
-                      {ln.sfx_cue ? ' · SFX' : ''}
-                      {ln.scene_bgm_mood ? ` · BGM ${ln.scene_bgm_mood}` : ''}
                       {' · '}
                       {ln.pause_after_ms}ms
                     </Text>
+                    {(ln.scene_bgm_mood || ln.scene_ambience || ln.sfx_cue) && (
+                      <Text style={[styles.scriptDetail, { color: colors.brandAccent }]}>
+                        {ln.scene_bgm_mood ? `[BGM: ${ln.scene_bgm_mood}] ` : ''}
+                        {ln.scene_ambience ? `[AMB: ${ln.scene_ambience}] ` : ''}
+                        {ln.sfx_cue ? '[SFX: cue]' : ''}
+                      </Text>
+                    )}
                   </View>
                   <Text style={[styles.scriptText, { color: colors.primaryInk }]}>
                     {ln.display_text}

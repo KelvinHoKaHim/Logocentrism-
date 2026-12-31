@@ -39,13 +39,13 @@ async def test_vault_cache_first_fallback_and_silence_when_disabled(tmp_path: Pa
             created = await resolve_vault_asset(
                 session,
                 asset_type="sfx",
-                query="unique uncatalogued glass smash",
+                query="xylophone glissando unused cue",
                 storage=storage,
                 generative_fallback=_gen,
             )
             assert created is not None
             assert created.is_generated is True
-            assert generated_calls == ["unique uncatalogued glass smash"]
+            assert generated_calls == ["xylophone glissando unused cue"]
             assert storage.object_exists(created.r2_wav_key)
 
             silent = await resolve_vault_asset(

@@ -67,6 +67,7 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
   const [busy, setBusy] = useState<boolean>(false);
   const [draftVoice, setDraftVoice] = useState<VoiceResponse | null>(null);
   const [playingSample, setPlayingSample] = useState<boolean>(false);
+  const [datasetClipCount, setDatasetClipCount] = useState<number>(0);
 
   // Editable auto-tag & auto-transcript fields
   const [voiceName, setVoiceName] = useState<string>('');
@@ -99,6 +100,7 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
     setStep('capture');
     setBusy(false);
     setDraftVoice(null);
+    setDatasetClipCount(0);
     setCustomTranscript('');
     setEditedRefText('');
     setInitialRefText('');
@@ -124,7 +126,11 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
     setStep('review');
   };
 
-  const uploadAndTagAudio = async (uri: string, filename: string, contentType: string) => {
+  const uploadAndTagAudio = async (
+    uri: string,
+    filename: string,
+    contentType: string,
+  ): Promise<VoiceResponse | null> => {
     setBusy(true);
     try {
       const presign = await apiClient.presignVoiceUpload({ filename, content_type: contentType });
@@ -138,7 +144,6 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
       if (!putResp.ok) {
         throw new Error(`Upload failed (HTTP ${putResp.status}).`);
       }
-      // Always pass user-provided transcript or empty string (auto-transcribed by backend).
       const created = await apiClient.createVoice({
         id: presign.resource_id,
         name: `My ${lang.toUpperCase()} Voice`,
@@ -148,6 +153,8 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
         model_type: 'zero_shot',
       });
       populateReview(created);
+      setDatasetClipCount(created.dataset_clip_count ?? 1);
+      return created;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('API 401')) {
@@ -155,11 +162,37 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
           'Sign in required',
           'Tap the account icon at the top right of Library to sign in before saving custom voices.',
         );
-        return;
+        return null;
       }
       notify('Voice import failed', msg);
+      return null;
     } finally {
       setBusy(false);
+    }
+  };
+
+  const uploadDatasetClip = async (
+    voiceId: string,
+    clipIdx: number,
+    uri: string,
+    filename: string,
+    contentType: string,
+  ) => {
+    const presign = await apiClient.presignVoiceUpload({
+      voice_id: voiceId,
+      filename,
+      content_type: contentType,
+      clip_idx: clipIdx,
+    });
+    const fileResp = await fetch(uri);
+    const blob = await fileResp.blob();
+    const putResp = await fetch(presign.upload_url, {
+      method: 'PUT',
+      headers: { 'Content-Type': contentType },
+      body: blob,
+    });
+    if (!putResp.ok) {
+      throw new Error(`Dataset clip ${clipIdx} upload failed (HTTP ${putResp.status}).`);
     }
   };
 
@@ -194,10 +227,34 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
     const result = await DocumentPicker.getDocumentAsync({
       type: ['audio/*'],
       copyToCacheDirectory: true,
+      multiple: true,
     });
     if (result.canceled || !result.assets?.[0]) return;
-    const asset = result.assets[0];
-    await uploadAndTagAudio(asset.uri, asset.name, asset.mimeType ?? 'audio/wav');
+    const [first, ...rest] = result.assets.slice(0, 50);
+    const created = await uploadAndTagAudio(
+      first.uri,
+      first.name,
+      first.mimeType ?? 'audio/wav',
+    );
+    if (!created || rest.length === 0) return;
+    setBusy(true);
+    try {
+      for (let i = 0; i < rest.length; i += 1) {
+        const asset = rest[i];
+        await uploadDatasetClip(
+          created.id,
+          i + 1,
+          asset.uri,
+          asset.name,
+          asset.mimeType ?? 'audio/wav',
+        );
+      }
+      setDatasetClipCount(1 + rest.length);
+    } catch (err) {
+      notify('Extra clips failed', err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleToggleLangChip = (code: LangCode) => {
@@ -432,7 +489,7 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
                     >
                       <Ionicons name="cloud-upload-outline" size={18} color="#FFFFFF" />
                       <Text style={styles.primaryBtnText}>
-                        Choose Audio File (MP3 / M4A / WAV / AAC)
+                        Choose 1–50 Audio Files (MP3 / M4A / WAV / AAC)
                       </Text>
                     </Pressable>
                   ) : (
@@ -596,6 +653,10 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
                 ]}
               />
 
+              <Text style={[styles.helperCaption, { color: colors.mutedInk }]}>
+                {datasetClipCount} dataset clip{datasetClipCount === 1 ? '' : 's'} uploaded.
+                LoRA training unlocks at 5 clips.
+              </Text>
               <View style={styles.actionStack}>
                 <Pressable
                   onPress={() => void handleFinalize(false)}
@@ -606,16 +667,24 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
                   ]}
                 >
                   <Text style={[styles.secondaryBtnText, { color: colors.primaryInk }]}>
-                    Save as Zero-Shot
+                    Save as Zero-Shot (Ready Now)
                   </Text>
                 </Pressable>
                 <Pressable
                   onPress={() => void handleFinalize(true)}
-                  disabled={busy}
-                  style={[styles.primaryBtn, { backgroundColor: colors.brandAccent }]}
+                  disabled={busy || datasetClipCount < 5}
+                  style={[
+                    styles.primaryBtn,
+                    {
+                      backgroundColor: colors.brandAccent,
+                      opacity: datasetClipCount < 5 ? 0.45 : 1,
+                    },
+                  ]}
                 >
                   <Ionicons name="sparkles" size={16} color="#FFFFFF" />
-                  <Text style={styles.primaryBtnText}>Train Fine-Tuned Voice</Text>
+                  <Text style={styles.primaryBtnText}>
+                    Train VoxCPM 2 LoRA (~10 min)
+                  </Text>
                 </Pressable>
               </View>
             </ScrollView>

@@ -48,6 +48,7 @@ export function FixLineSheet({
   const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
   const [stylePrompt, setStylePrompt] = useState<string>('(calm, measured, natural)');
   const [pronunciationOverride, setPronunciationOverride] = useState<string>('');
+  const [removeSfx, setRemoveSfx] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
 
   useEffect(() => {
@@ -55,6 +56,7 @@ export function FixLineSheet({
     setSelectedCharId(line.character_id);
     setStylePrompt(line.style_prompt || '(calm, measured, natural)');
     setPronunciationOverride('');
+    setRemoveSfx(false);
   }, [line]);
 
   if (!line) {
@@ -68,6 +70,7 @@ export function FixLineSheet({
         character_id: selectedCharId,
         style_prompt: stylePrompt,
         pronunciation_override: pronunciationOverride.trim() || null,
+        clear_sfx: removeSfx,
       });
       onRegenerated(resp.sync_manifest, resp.audio_url);
       onClose();
@@ -179,6 +182,15 @@ export function FixLineSheet({
               );
             })}
           </ScrollView>
+
+          <Pressable
+            onPress={() => setRemoveSfx((prev) => !prev)}
+            style={[styles.chip, { backgroundColor: removeSfx ? colors.brandAccent : colors.chipBg, marginBottom: 16 }]}
+          >
+            <Text style={[styles.chipText, { color: removeSfx ? '#FFFFFF' : colors.primaryInk }]}>
+              {line.sfx_cue && !removeSfx ? 'Toggle/Remove SFX (on)' : 'Toggle/Remove SFX (off)'}
+            </Text>
+          </Pressable>
 
           <Text style={[styles.label, { color: colors.mutedInk }]}>OVERRIDE PRONUNCIATION</Text>
           <TextInput

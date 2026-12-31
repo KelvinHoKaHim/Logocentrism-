@@ -127,14 +127,7 @@ VALUES
             "summary": "Gentle bilingual Mandarin-English voice ideal for literary fiction and reflective passages."
         }'::jsonb
     )
-ON CONFLICT (id) DO UPDATE SET
-    name = EXCLUDED.name,
-    is_starter = EXCLUDED.is_starter,
-    model_type = EXCLUDED.model_type,
-    training_status = EXCLUDED.training_status,
-    gpt_ckpt_r2_key = EXCLUDED.gpt_ckpt_r2_key,
-    sovits_pth_r2_key = EXCLUDED.sovits_pth_r2_key,
-    profile_json = EXCLUDED.profile_json;
+ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO voice_emotion_clips (
     id,
@@ -175,6 +168,4 @@ VALUES
     ('00000000-0000-4000-8000-000000001601', '00000000-0000-4000-8000-000000000106', 'neutral', 'voices/00000000-0000-4000-8000-000000000106/emotions/neutral.wav', '清晨的微风穿过竹林，把石阶上的薄雾一点点吹散。', 'zh', 5100),
     ('00000000-0000-4000-8000-000000001602', '00000000-0000-4000-8000-000000000106', 'warm',    'voices/00000000-0000-4000-8000-000000000106/emotions/warm.wav',    '别担心，无论路上遇到什么，我都会陪你慢慢走完这一程。', 'zh', 5000),
     ('00000000-0000-4000-8000-000000001603', '00000000-0000-4000-8000-000000000106', 'sad',     'voices/00000000-0000-4000-8000-000000000106/emotions/sad.wav',     '信纸折好了又打开，终究还是没能写下最后那句告别。', 'zh', 5400)
-ON CONFLICT (voice_id, slot) DO UPDATE SET
-    r2_wav_key = EXCLUDED.r2_wav_key,
-    duration_ms = EXCLUDED.duration_ms;
+ON CONFLICT (voice_id, slot) DO NOTHING;

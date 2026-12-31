@@ -172,7 +172,7 @@ export const apiClient = {
   },
 
   async trainVoice(voiceId: string): Promise<VoiceResponse> {
-    const res = await requestJson<VoiceResponse>(`/v1/voices/${voiceId}/train`, {
+    const res = await requestJson<VoiceResponse>(`/v1/voices/${voiceId}/train-lora`, {
       method: 'POST',
     });
     return normalizeVoice(res);

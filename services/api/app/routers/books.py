@@ -262,6 +262,7 @@ async def estimate_book_processing_cost(
         line_count=body.line_count,
         chapter_count=body.chapter_count,
         mode=body.mode,
+        tts_engine=body.tts_engine,
         max_cost_usd=settings.max_book_estimated_cost_usd,
     )
     return BookCostEstimateResponse(**estimate.model_dump())

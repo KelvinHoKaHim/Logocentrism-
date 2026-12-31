@@ -99,11 +99,11 @@
   - **Scope:** Generate TypeScript types from `shared/schemas/openapi.json`, implement API client + Supabase auth/realtime hooks for live `books`, `chapters`, and `voices` status updates.
   - **Verification:** TypeScript strict compilation passes; mock API fetch renders starter voices and demo book.
 
-- [ ] **T4.3 — `Library` Shelf & `react-native-track-player` Audio Engine**
+- [x] **T4.3 — `Library` Shelf & `react-native-track-player` Audio Engine**
   - **Scope:** Build `Library` tab (Continue Listening hero card, 2-column grid, progress bars, offline download manager using `expo-file-system`). Configure `react-native-track-player` service with lock-screen controls, `-15s`/`+30s` skip, playback rate (`0.75x`–`2.0x`), and sleep timer.
   - **Verification:** Audio plays in background on dev client; Mini-Player reflects live play/pause state across tabs.
 
-- [ ] **T4.4 — Full-Screen Synced Reader Player (`Cover` | `Text` Mode + Audio Mix)**
+- [x] **T4.4 — Full-Screen Synced Reader Player (`Cover` | `Text` Mode + Audio Mix)**
   - **Scope:** Build Player modal using `FlashList` + `useProgress(0.2)` binary search:
     - Active line `Active Line Fill` highlight + smooth scroll to `viewPosition: 0.35`
     - Fiction speaker headers + 3 px colored accent bar on turns
@@ -117,23 +117,23 @@
 
 ## Phase 5: Tab 1 (`Voices` Sandbox) & Tab 2 (`Studio` Directing & Casting)
 
-- [ ] **T5.1 — `Voices` Grid, Filter Chips & Audio Preview**
+- [x] **T5.1 — `Voices` Grid, Filter Chips & Audio Preview**
   - **Scope:** Build Tab 1 grid/list, filter chips (`All`, `My Voices`, `LoRA Trained`, `Zero-Shot`, `Cantonese`, `English`, `Mandarin`, `Male`, `Female`, `Young`, `Mature`), 1-tap sample playback, and LoRA training progress pills.
   - **Verification:** Filtering and in-card preview playback work smoothly with seeded starter voices.
 
-- [ ] **T5.2 — Streamlined `+ New Voice` Recorder/Uploader & Auto-Tag Review Sheet**
+- [x] **T5.2 — Streamlined `+ New Voice` Recorder/Uploader & Auto-Tag Review Sheet**
   - **Scope:** Build in-app audio recorder (with EN/ZH/Cantonese teleprompter + live level meter) and multi-file uploader → presigned R2 upload → instant editable `Qwen3.8-Omni-Flash` profile chips → `Save as Zero-Shot` or `Train VoxCPM 2 LoRA` (when ≥5 clips uploaded).
   - **Verification:** Recording/uploading triggers auto-tag review and saves edited tags to Postgres.
 
-- [ ] **T5.3 — Voice Detail & Live Style-Prompt Tester**
+- [x] **T5.3 — Voice Detail & Live Style-Prompt Tester**
   - **Scope:** Build Voice Detail sheet with editable attribute chips, LoRA training status, and a `"Test Sentence + Style Prompt"` box to preview Controllable Cloning live.
   - **Verification:** Submitting a test sentence + style prompt hits `/v1/voices/{id}/preview` and plays returned audio.
 
-- [ ] **T5.4 — `Studio` Import Sheet & Live Directing Queue**
+- [x] **T5.4 — `Studio` Import Sheet & Live Directing Queue**
   - **Scope:** Build Tab 2 dropzone (`expo-document-picker` for PDF/EPUB), Book Settings Sheet (Mode, Soundscape Mode `Audio Drama` vs `Clean`, Cantonese Register, optional Engine Selector, cost/time estimate), and live Supabase Realtime progress queue.
   - **Verification:** Uploading a test EPUB displays live transitions (`Parsing → Directing → Ready to Cast`).
 
-- [ ] **T5.5 — Signature `Cast & Script` Review Screen**
+- [x] **T5.5 — Signature `Cast & Script` Review Screen**
   - **Scope:** Build Cast Sheet with pinned Narrator card, line-count-sorted Character Bio cards (showing Tab 1 voice OR `Auto Voice Design` badge), Minor Characters accordion, 1-tap Voice Picker Bottom Sheet (`"Use My Voice"` pinned), `Script Preview` tab (displaying speaker, `style_prompt`, and BGM/SFX pills), and sticky `Generate Audiobook` CTA.
   - **Verification:** Swapping a character's voice persists via `PATCH` and triggers Chapter 1 priority rendering.
 
@@ -164,11 +164,13 @@
 - [ ] **T7.1 — Populate Curated R2 Sound Vault & Pre-Seed Demo Book**
   - **Scope:** Upload starter CC0/royalty-free BGM loops (15–20 moods), ambience beds (rain, street, cafe, wind), and core foley SFX to Cloudflare R2 and register them in `sound_vault_assets`. Generate 6–8 starter voices and 1 pre-synced 60-second Audio Drama demo chapter.
   - **Verification:** Fresh account login shows starter voices in Tab 1 and playable Audio Drama demo in Tab 3.
+  - **Code in repo (not live R2):** Additive catalog in `004_expand_sound_vault.sql` / `SOUND_VAULT_SEED`, placeholder WAV writer that never overwrites existing objects, demo chapter SFX cue. Live CC0 upload to production R2 remains `[HUMAN]`.
 
 - [ ] **T7.2 — `[HUMAN]` Physical iOS/Android Device Audio QA**
   - **Scope:** Build Expo Dev Client (`eas build`), test on physical phone: screen-lock playback, AirPods next/prev track, phone call interruption recovery, offline `.m4b` airplane-mode playback, BGM volume/mute control, and bilingual font rendering.
   - **Verification:** Zero audio dropouts across 30 minutes of locked-screen playback and chapter transitions.
 
-- [ ] **T7.3 — Deploy Production Backend & Cost Guardrails**
+- [ ] **T7.3 — `[HUMAN]` Deploy Production Backend & Cost Guardrails**
   - **Scope:** Deploy FastAPI + ARQ worker to Fly.io/Railway (HK/Singapore region), add per-user daily token/GPU rate limits, alert if a book exceeds $3 estimated processing cost (or warn before enabling `doubao_pro`), and verify R2 lifecycle rules for temp uploads.
   - **Verification:** Full 1-chapter real PDF/EPUB run succeeds end-to-end from mobile client to synced Audio Drama playback.
+  - **Code in repo (not Fly):** Daily token/GPU limits and `$3` + Doubao cost alerts are implemented. Production deploy and live R2 lifecycle verification remain `[HUMAN]`.
