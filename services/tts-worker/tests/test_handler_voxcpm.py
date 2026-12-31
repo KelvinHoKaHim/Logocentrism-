@@ -10,7 +10,6 @@ from typing import Any, Self
 
 from app.routers.webhooks import verify_runpod_hmac
 from botocore.exceptions import ClientError
-
 from voxcpm import handler as worker_handler
 
 
@@ -137,3 +136,85 @@ def test_missing_lora_adapter_falls_back_to_ref_wav(tmp_path: Path, monkeypatch:
     assert result["status"] == "succeeded"
     assert engine.lora_loads == []
     assert (tmp_path / "r2_cache" / ref_key).is_file()
+
+
+def test_compose_target_text_wraps_style_and_voice_design() -> None:
+    clone = worker_handler.compose_target_text(
+        "Hello.",
+        style_prompt="(calm, measured, natural)",
+        mode="clone",
+    )
+    assert clone == "(calm, measured, natural)Hello."
+    design = worker_handler.compose_target_text(
+        "Welcome.",
+        style_prompt="(ignored)",
+        voice_design_prompt="an elderly raspy tavern keeper",
+        mode="voice_design",
+    )
+    assert design.startswith("(an elderly raspy tavern keeper)")
+
+
+def test_prepare_lora_dir_renames_adapter_safetensors(tmp_path: Path) -> None:
+    adapter = tmp_path / "adapter.safetensors"
+    adapter.write_bytes(b"lora-bytes")
+    (tmp_path / "lora_config.json").write_text("{}", encoding="utf-8")
+    lora_dir = worker_handler.prepare_lora_checkpoint_dir(adapter)
+    assert (lora_dir / "lora_weights.safetensors").read_bytes() == b"lora-bytes"
+    assert (lora_dir / "lora_config.json").is_file()
+
+
+def test_get_engine_without_mock_uses_real_engine_class(monkeypatch: Any) -> None:
+    worker_handler.set_engine(None)
+    monkeypatch.delenv("VOXCPM_FORCE_MOCK", raising=False)
+    monkeypatch.setattr(worker_handler, "_BASE_STATE", worker_handler.BaseWeightState(base_dir=Path("/tmp")))
+
+    class _Boom(worker_handler.NanoVllmVoxCPMEngine):
+        def load_base_weights(self, base_dir: Path) -> None:
+            raise RuntimeError(f"missing runtime at {base_dir}")
+
+    monkeypatch.setattr(worker_handler, "NanoVllmVoxCPMEngine", _Boom)
+    try:
+        worker_handler.get_engine()
+    except RuntimeError as exc:
+        assert "missing runtime" in str(exc)
+    else:
+        raise AssertionError("production path must not fall back to MockNanoVllmEngine")
+    finally:
+        worker_handler.set_engine(None)
+
+
+def test_process_lines_forwards_stored_prompt_text(tmp_path: Path, monkeypatch: Any) -> None:
+    class _CaptureEngine(worker_handler.MockNanoVllmEngine):
+        def __init__(self) -> None:
+            super().__init__()
+            self.prompt_texts: list[str] = []
+
+        def synthesize_single_line(self, **kwargs: Any) -> bytes:  # type: ignore[no-untyped-def]
+            self.prompt_texts.append(str(kwargs.get("prompt_text") or ""))
+            return super().synthesize_single_line(**kwargs)
+
+    engine = _CaptureEngine()
+    worker_handler.set_engine(engine)
+    monkeypatch.setattr(worker_handler, "DEFAULT_CACHE_DIR", tmp_path / "r2_cache")
+    ref_key = "voices/v1/emotions/neutral.wav"
+    s3 = _FakeR2S3({ref_key: b"RIFF-REF"})
+    worker_handler.process_lines(
+        {
+            "lines": [
+                {
+                    "line_id": "l0",
+                    "text": "Line.",
+                    "voice_id": "v1",
+                    "style_prompt": "(calm, measured, natural)",
+                    "mode": "clone",
+                    "ref_wav_r2_key": ref_key,
+                    "prompt_text": (
+                        "The ledger rested undisturbed beside the brass reading lamp "
+                        "as dusk settled over the library."
+                    ),
+                }
+            ]
+        },
+        s3_client=s3,
+    )
+    assert engine.prompt_texts[0].startswith("The ledger rested undisturbed")

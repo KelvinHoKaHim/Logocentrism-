@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-
 from train_gptsovits import run_training_job
 
 
@@ -155,7 +154,6 @@ def test_run_training_job_posts_signed_failure_webhook() -> None:
 def test_gptsovits_trainer_runs_all_six_stages(tmp_path: Path) -> None:
     import numpy as np
     import soundfile as sf
-
     from train_gptsovits import GPTSoVITSTrainer
 
     repo_dir = tmp_path / "gptsovits"

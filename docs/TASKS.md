@@ -144,10 +144,12 @@
 - [x] **T6.1 — RunPod Serverless Dockerfile & Handler (`Nano-vLLM-VoxCPM`)**
   - **Scope:** Build CUDA Dockerfile baking VoxCPM 2 base weights into the image with `Nano-vLLM-VoxCPM`. Write RunPod Serverless `handler.py` that loads base weights at module startup (FlashBoot-safe), dynamically pulls/caches user LoRA adapters and reference WAVs from Cloudflare R2, supports Controllable Cloning + Voice Design + LoRA inference, uploads 48 kHz WAVs to R2, and returns hashes.
   - **Verification:** Local Python unit test mocks inference engine and verifies R2 LoRA/reference caching, batch handling, and HMAC webhook payload.
+  - **Code in repo (not live GHCR):** `Dockerfile.voxcpm` installs `nano-vllm-voxcpm` + OpenBMB/VoxCPM. Weight bake remains off unless `VOXCPM_WEIGHTS_URL` is supplied. Human T6.4 still publishes `:voxcpm` (never `:latest`) and deploys a new endpoint.
 
 - [x] **T6.2 — `RunPodVoxCPMProvider` & LoRA Training Pod Launcher**
   - **Scope:** Implement `services/api/app/services/tts/runpod_voxcpm.py` conforming to `TTSProvider`, dispatching chapter line batches to RunPod Serverless and handling completion webhooks. Add On-Demand 24 GB Pod launcher for VoxCPM 2 LoRA fine-tuning (`r=32`) that uploads `adapter.safetensors` to R2 and auto-terminates the Pod.
   - **Verification:** Integration test verifies payload formatting, retry on transient worker error, and fallback to `MockTTSProvider` when `TTS_PROVIDER=mock`.
+  - **Code in repo (not live pod):** `train_voxcpm_lora.py` runs OpenBMB `train_voxcpm_finetune.py` and uploads real adapter bytes. Training pods default to `:voxcpm`, not GPT-SoVITS `:latest`. Publishing that image remains T6.4.
 
 - [x] **T6.3 — Optional `DoubaoTTSProvider` Plug-in (Seed-TTS 3.0)**
   - **Scope:** Implement `services/api/app/services/tts/doubao_seed.py` conforming to `TTSProvider` via Volcengine/OpenRouter API, gated by `DOUBAO_API_KEY` env var and selectable when `book.tts_engine == "doubao_pro"`.

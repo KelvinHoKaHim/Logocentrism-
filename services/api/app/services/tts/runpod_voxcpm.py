@@ -50,6 +50,8 @@ def format_line_payload(
         "lora_r2_key": voice_config.lora_r2_key if has_lora else None,
         "lora_version": voice_config.lora_version if has_lora else 0,
         "voice_design_prompt": voice_config.voice_design_prompt,
+        "prompt_text": voice_config.ref_text or "",
+        "ref_text": voice_config.ref_text or "",
     }
 
 
@@ -216,7 +218,7 @@ def build_training_pod_command(
         "trap \"runpodctl remove pod \\\"$RUNPOD_POD_ID\\\"\" EXIT; "
         f"python3 /app/train_voxcpm_lora.py --voice-id {voice_id} "
         f"--dataset-prefix voices/{voice_id}/dataset/ "
-        f"--out-lora {lora_key} --lora-rank 32 "
+        f"--out-lora {lora_key} --lora-rank 32 --lora-version {lora_version} "
         f"--job-id {job_id} --webhook-url {webhook_url}"
         "'"
     )
@@ -246,7 +248,8 @@ async def launch_ondemand_training_pod(
     body: dict[str, Any] = {
         "name": f"audiobook-lora-{str(voice_id)[:8]}",
         "image": (
-            cfg.runpod_training_image or "ghcr.io/kelvinhokahim/logocentrism-tts-worker:latest"
+            cfg.runpod_voxcpm_training_image
+            or "ghcr.io/kelvinhokahim/logocentrism-tts-worker:voxcpm"
         ),
         "args": docker_args,
         "cloud": "SECURE",

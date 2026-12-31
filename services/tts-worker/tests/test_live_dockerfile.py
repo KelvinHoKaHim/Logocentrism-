@@ -30,5 +30,20 @@ def test_live_dockerfile_starts_gptsovits_handler_not_voxcpm() -> None:
 def test_voxcpm_handler_lives_outside_live_image_copy() -> None:
     voxcpm_handler = (WORKER_DIR / "voxcpm" / "handler.py").read_text(encoding="utf-8")
     dockerfile_voxcpm = (WORKER_DIR / "Dockerfile.voxcpm").read_text(encoding="utf-8")
+    script = (WORKER_DIR / "build_and_push_voxcpm.sh").read_text(encoding="utf-8")
     assert "MockNanoVllmEngine" in voxcpm_handler
+    assert "VOXCPM_FORCE_MOCK" in voxcpm_handler
+    assert "NanoVllmVoxCPMEngine" in voxcpm_handler
     assert "COPY voxcpm/handler.py /app/handler.py" in dockerfile_voxcpm
+    assert "COPY voxcpm/train_voxcpm_lora.py /app/train_voxcpm_lora.py" in dockerfile_voxcpm
+    assert "requirements-voxcpm.txt" in dockerfile_voxcpm
+    assert "nano-vllm-voxcpm" in dockerfile_voxcpm or "nano-vllm-voxcpm" in (
+        WORKER_DIR / "requirements-voxcpm.txt"
+    ).read_text(encoding="utf-8")
+    assert 'DOWNLOAD_VOXCPM_WEIGHTS="false"' in dockerfile_voxcpm
+    assert "OpenBMB/VoxCPM" in dockerfile_voxcpm
+    default_tag = script.split('IMAGE_TAG="${IMAGE_TAG:-')[1].split('}"')[0]
+    assert default_tag.endswith(":voxcpm")
+    assert not default_tag.endswith(":latest")
+    assert "Dockerfile.voxcpm" in script
+    assert "PUSH_IMAGE:-false" in script

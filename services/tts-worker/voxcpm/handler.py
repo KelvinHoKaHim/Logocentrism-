@@ -7,13 +7,15 @@ Invariants:
 - Synthesizes strictly one pre-chunked sentence per call.
 - Uploads synthesized 48 kHz WAV clips keyed by deterministic SHA-256 hash to R2
   and posts optional HMAC-SHA256 signed completion webhooks.
+
+This module is copied into the unpublished VoxCPM image only. The live GPT-SoVITS
+GHCR :latest image continues to use services/tts-worker/handler.py.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
-import importlib
 import json
 import logging
 import os
@@ -26,6 +28,19 @@ import boto3
 import httpx
 from botocore.config import Config
 from botocore.exceptions import ClientError
+
+try:
+    from voxcpm.engine import (
+        NanoVllmVoxCPMEngine,
+        compose_target_text,
+        prepare_lora_checkpoint_dir,
+    )
+except ImportError:  # /app/handler.py next to copied engine.py
+    from engine import (  # type: ignore[no-redef]
+        NanoVllmVoxCPMEngine,
+        compose_target_text,
+        prepare_lora_checkpoint_dir,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -70,11 +85,12 @@ class InferenceEngine(Protocol):
         ref_wav_path: Path | None,
         voice_design_prompt: str | None,
         mode: str,
+        prompt_text: str = "",
     ) -> bytes: ...
 
 
 class MockNanoVllmEngine:
-    """Placeholder engine used in unit tests and local handler smoke runs."""
+    """Test-only engine. Production images must not use this without VOXCPM_FORCE_MOCK."""
 
     def __init__(self) -> None:
         self.base_loads = 0
@@ -96,8 +112,9 @@ class MockNanoVllmEngine:
         ref_wav_path: Path | None,
         voice_design_prompt: str | None,
         mode: str,
+        prompt_text: str = "",
     ) -> bytes:
-        del lang, style_prompt, ref_wav_path, voice_design_prompt, mode
+        del lang, style_prompt, ref_wav_path, voice_design_prompt, mode, prompt_text
         return f"WAV:{text}".encode()
 
 
@@ -105,60 +122,17 @@ _BASE_STATE = BaseWeightState(base_dir=BASE_WEIGHTS_DIR)
 _ENGINE: InferenceEngine | None = None
 
 
-def _try_load_nano_vllm_engine() -> InferenceEngine | None:
-    """Load a real Nano-vLLM-VoxCPM engine when the runtime is installed.
-
-    The published live image is still GPT-SoVITS; this import only succeeds after a
-    human-built VoxCPM worker image ships the runtime. Until then we use the mock.
-    """
-    if os.environ.get("VOXCPM_FORCE_MOCK", "").lower() in {"1", "true", "yes"}:
-        return None
-    candidates = (
-        ("nano_vllm_voxcpm", "NanoVllmVoxCPMEngine"),
-        ("nano_vllm_voxcpm", "VoxCPMEngine"),
-        ("voxcpm", "VoxCPM"),
-    )
-    for module_name, attr in candidates:
-        try:
-            module = importlib.import_module(module_name)
-        except ImportError:
-            continue
-        engine_cls = getattr(module, attr, None)
-        if engine_cls is None:
-            continue
-        try:
-            engine = engine_cls()
-        except TypeError:
-            try:
-                engine = engine_cls(base_dir=str(BASE_WEIGHTS_DIR))
-            except Exception:
-                logger.exception("Failed to construct %s.%s", module_name, attr)
-                continue
-        except Exception:
-            logger.exception("Failed to construct %s.%s", module_name, attr)
-            continue
-        if all(
-            hasattr(engine, name)
-            for name in ("load_base_weights", "load_lora", "synthesize_single_line")
-        ):
-            return engine  # type: ignore[no-any-return]
-        logger.warning(
-            "Imported %s.%s but it does not match InferenceEngine; using mock.",
-            module_name,
-            attr,
-        )
-    return None
+def _force_mock() -> bool:
+    return os.environ.get("VOXCPM_FORCE_MOCK", "").lower() in {"1", "true", "yes"}
 
 
 def get_engine() -> InferenceEngine:
     global _ENGINE
     if _ENGINE is None:
-        _ENGINE = _try_load_nano_vllm_engine() or MockNanoVllmEngine()
-        if isinstance(_ENGINE, MockNanoVllmEngine):
-            logger.warning(
-                "Nano-vLLM-VoxCPM runtime is not installed; using MockNanoVllmEngine. "
-                "A real VoxCPM worker image and T6.4 deploy are still required."
-            )
+        if _force_mock():
+            _ENGINE = MockNanoVllmEngine()
+        else:
+            _ENGINE = NanoVllmVoxCPMEngine()
     if not _BASE_STATE.loaded:
         _ENGINE.load_base_weights(_BASE_STATE.base_dir)
         _BASE_STATE.loaded = True
@@ -231,6 +205,7 @@ def process_lines(job: dict[str, Any], *, s3_client: Any | None = None) -> dict[
     bucket = os.environ.get("R2_BUCKET_NAME", "audiobook-studio")
     model_version = str(job.get("model_version") or MODEL_VERSION)
     results: list[dict[str, Any]] = []
+    started = time.time()
 
     for line in job.get("lines") or []:
         text = str(line.get("text") or "")
@@ -238,11 +213,17 @@ def process_lines(job: dict[str, Any], *, s3_client: Any | None = None) -> dict[
         style_prompt = str(line.get("style_prompt") or "(calm, measured, natural)")
         lora_version = int(line.get("lora_version") or 0)
         mode = str(line.get("mode") or "clone")
+        prompt_text = str(line.get("prompt_text") or line.get("ref_text") or "")
         lora_path = None
         ref_path = None
         if line.get("lora_r2_key"):
             try:
                 lora_path = cache_r2_object(str(line["lora_r2_key"]), cache_dir, client)
+                config_key = str(Path(str(line["lora_r2_key"])).with_name("lora_config.json"))
+                try:
+                    cache_r2_object(config_key, cache_dir, client)
+                except FileNotFoundError:
+                    pass
                 engine.load_lora(lora_path)
             except FileNotFoundError:
                 lora_path = None
@@ -261,6 +242,7 @@ def process_lines(job: dict[str, Any], *, s3_client: Any | None = None) -> dict[
             ref_wav_path=ref_path,
             voice_design_prompt=line.get("voice_design_prompt"),
             mode=mode,
+            prompt_text=prompt_text,
         )
         clip_hash = compute_clip_hash(text, voice_id, lora_version, style_prompt, model_version)
         r2_key = f"clips/{clip_hash}.wav"
@@ -279,7 +261,7 @@ def process_lines(job: dict[str, Any], *, s3_client: Any | None = None) -> dict[
         "status": "succeeded",
         "model_version": model_version,
         "results": results,
-        "elapsed_ms": 1,
+        "elapsed_ms": int((time.time() - started) * 1000),
         "generated_at": time.time(),
     }
     webhook_url = str(job.get("webhook_url") or "")
@@ -293,3 +275,18 @@ def handler(event: dict[str, Any]) -> dict[str, Any]:
     """RunPod Serverless entrypoint."""
     job = event.get("input") or event
     return process_lines(job)
+
+
+# Re-exported for unit tests.
+__all__ = [
+    "MockNanoVllmEngine",
+    "NanoVllmVoxCPMEngine",
+    "compose_target_text",
+    "compute_clip_hash",
+    "get_engine",
+    "handler",
+    "prepare_lora_checkpoint_dir",
+    "process_lines",
+    "set_engine",
+    "sign_webhook",
+]
