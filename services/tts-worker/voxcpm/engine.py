@@ -143,6 +143,32 @@ def has_running_event_loop() -> bool:
     return True
 
 
+def env_flag(name: str, *, default: bool) -> bool:
+    """Parse a 1/true/yes/on vs 0/false/no/off environment flag."""
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def resolve_enforce_eager() -> bool:
+    """Skip CUDA-graph capture so serverless init does not JIT LoRA Triton kernels.
+
+    nano-vllm-voxcpm captures LoRA CUDA graphs whenever ``lora_config`` is set
+    (``capture_lora_graphs = lora_config is not None``), even with no adapter
+    loaded. This worker always builds ``LoRAConfig(enable_lm=True, enable_dit=True)``
+    so voice_design jobs still enter ``capture_cudagraph``. During that capture,
+    Triton's ``lora_shrink`` kernel asserts non-batch dims >= 16 for shapes
+    ``[1, 1024]`` x ``[1024, 1]`` and the RunPod job fails before any WAV is
+    written (a710128/nanovllm-voxcpm#63). ``VoxCPM.from_pretrained(enforce_eager=True)``
+    skips capture; LoRA ``register_lora`` / generate still work in eager mode
+    (fixed in nano-vllm-voxcpm 2.0.3). Default true so the published ``:voxcpm``
+    image does not require a RunPod env override. Set ``VOXCPM_ENFORCE_EAGER=0``
+    to re-enable graphs after an upstream Triton/graph fix.
+    """
+    return env_flag("VOXCPM_ENFORCE_EAGER", default=True)
+
+
 def model_info_to_mapping(info: Any) -> Mapping[str, Any]:
     """Normalize Nano-vLLM get_model_info() dict / pydantic / dataclass returns."""
     if info is None:
@@ -226,6 +252,7 @@ def create_pretrained_server(
     model_source: str,
     lora_config: Any,
     devices: list[int],
+    enforce_eager: bool | None = None,
 ) -> Any:
     """Load Nano-vLLM VoxCPM. Must not run on a thread with a running asyncio loop."""
     if has_running_event_loop():
@@ -238,6 +265,7 @@ def create_pretrained_server(
     from nanovllm_voxcpm.models.voxcpm2.config import LoRAConfig
 
     del LoRAConfig  # imported to fail fast if the voxcpm2 extra is missing
+    eager = resolve_enforce_eager() if enforce_eager is None else enforce_eager
     return VoxCPM.from_pretrained(
         model=model_source,
         devices=devices or [0],
@@ -245,6 +273,7 @@ def create_pretrained_server(
         max_num_seqs=int(os.environ.get("VOXCPM_MAX_NUM_SEQS", "8")),
         max_model_len=int(os.environ.get("VOXCPM_MAX_MODEL_LEN", "4096")),
         gpu_memory_utilization=float(os.environ.get("VOXCPM_GPU_MEMORY_UTILIZATION", "0.85")),
+        enforce_eager=eager,
         lora_config=lora_config,
     )
 

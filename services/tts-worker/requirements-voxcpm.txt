@@ -1,6 +1,7 @@
 # Dependencies unique to the unpublished VoxCPM worker / LoRA trainer image.
 # Installed by Dockerfile.voxcpm only — never copied into the live GPT-SoVITS image.
-nano-vllm-voxcpm>=2.0.0
+# 2.0.3+ keeps LoRA generate() working when enforce_eager=True (AttributeError fix).
+nano-vllm-voxcpm>=2.0.3
 voxcpm>=2.0.0
 librosa>=0.10.0
 safetensors>=0.4.0

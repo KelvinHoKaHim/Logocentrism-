@@ -54,6 +54,9 @@ def test_voxcpm_handler_lives_outside_live_image_copy() -> None:
     assert "download_voxcpm_weights.py" in dockerfile_voxcpm
     assert "openbmb/VoxCPM2" in dockerfile_voxcpm
     assert "OpenBMB/VoxCPM" in dockerfile_voxcpm
+    assert "VOXCPM_ENFORCE_EAGER=1" in dockerfile_voxcpm
+    voxcpm_reqs = (WORKER_DIR / "requirements-voxcpm.txt").read_text(encoding="utf-8")
+    assert "nano-vllm-voxcpm>=2.0.3" in voxcpm_reqs
     default_tag = script.split('IMAGE_TAG="${IMAGE_TAG:-')[1].split('}"')[0]
     assert default_tag.endswith(":voxcpm")
     assert not default_tag.endswith(":latest")
