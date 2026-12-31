@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
+import sys
 import types
 from pathlib import Path
 from typing import Any, Self
@@ -12,6 +14,7 @@ from typing import Any, Self
 import numpy as np
 from app.routers.webhooks import verify_runpod_hmac
 from botocore.exceptions import ClientError
+from voxcpm import engine as engine_mod
 from voxcpm import handler as worker_handler
 
 
@@ -348,3 +351,110 @@ def test_start_serverless_registers_handler_and_serves_real_engine(tmp_path: Pat
     assert server.generate_calls[0]["prompt_text"] == ""
     assert server.generate_calls[0]["prompt_latents"] is None
     worker_handler.set_engine(None)
+
+
+class _AsyncContractNanoServer:
+    """Stands in for AsyncVoxCPM2ServerPool (coroutines + async generator)."""
+
+    def __init__(self) -> None:
+        self.generate_calls: list[dict[str, Any]] = []
+        self.encode_calls = 0
+        self.ready = 0
+
+    async def wait_for_ready(self) -> None:
+        self.ready += 1
+
+    async def get_model_info(self) -> Any:
+        return types.SimpleNamespace(output_sample_rate=16000, sample_rate=16000)
+
+    async def encode_latents(self, wav: bytes, wav_format: str) -> bytes:
+        del wav_format
+        self.encode_calls += 1
+        return np.ones(8, dtype=np.float32).tobytes() if wav else b""
+
+    async def generate(self, **kwargs: Any) -> Any:
+        self.generate_calls.append(kwargs)
+        yield np.zeros(1600, dtype=np.float32)
+
+
+def test_async_pool_on_running_loop_materializes_via_isolated_thread(tmp_path: Path) -> None:
+    server = _AsyncContractNanoServer()
+    engine = worker_handler.NanoVllmVoxCPMEngine(server=server, isolate_inference=True)
+
+    async def _runpod_sync_handler_thread() -> bytes:
+        assert engine_mod.has_running_event_loop()
+        engine.load_base_weights(tmp_path)
+        assert engine.sample_rate == 16000
+        assert server.ready == 1
+        return engine.synthesize_single_line(
+            text="Hello.",
+            lang="en",
+            style_prompt="(calm, measured, natural)",
+            ref_wav_path=None,
+            voice_design_prompt=None,
+            mode="voice_design",
+            prompt_text="",
+        )
+
+    wav = asyncio.run(_runpod_sync_handler_thread())
+    assert wav[:4] == b"RIFF"
+    assert server.generate_calls[0]["prompt_latents"] is None
+
+
+def test_from_pretrained_does_not_see_runpod_event_loop(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    seen: dict[str, bool] = {}
+
+    class _FakeLoRAConfig:
+        def __init__(self, **kwargs: Any) -> None:
+            del kwargs
+
+    config_mod = types.ModuleType("nanovllm_voxcpm.models.voxcpm2.config")
+    config_mod.LoRAConfig = _FakeLoRAConfig  # type: ignore[attr-defined]
+    sys.modules["nanovllm_voxcpm"] = types.ModuleType("nanovllm_voxcpm")
+    sys.modules["nanovllm_voxcpm.models"] = types.ModuleType("nanovllm_voxcpm.models")
+    sys.modules["nanovllm_voxcpm.models.voxcpm2"] = types.ModuleType(
+        "nanovllm_voxcpm.models.voxcpm2"
+    )
+    sys.modules["nanovllm_voxcpm.models.voxcpm2.config"] = config_mod
+
+    def _create_pretrained_server(**kwargs: Any) -> _ContractNanoServer:
+        del kwargs
+        seen["loop"] = engine_mod.has_running_event_loop()
+        return _ContractNanoServer()
+
+    monkeypatch.setattr(engine_mod, "create_pretrained_server", _create_pretrained_server)
+
+    async def _first_job() -> None:
+        assert engine_mod.has_running_event_loop()
+        engine = engine_mod.NanoVllmVoxCPMEngine()
+        engine.load_base_weights(tmp_path)
+        engine.synthesize_single_line(
+            text="Designed.",
+            lang="en",
+            style_prompt="(calm, measured, natural)",
+            ref_wav_path=None,
+            voice_design_prompt="young narrator",
+            mode="voice_design",
+        )
+
+    asyncio.run(_first_job())
+    assert seen["loop"] is False
+
+
+def test_create_pretrained_server_rejects_running_loop() -> None:
+    async def _bad() -> None:
+        engine_mod.create_pretrained_server(
+            model_source="openbmb/VoxCPM2",
+            lora_config=None,
+            devices=[0],
+        )
+
+    try:
+        asyncio.run(_bad())
+    except RuntimeError as exc:
+        assert "AsyncVoxCPM2ServerPool" in str(exc)
+    else:
+        raise AssertionError("from_pretrained must refuse a running asyncio loop")

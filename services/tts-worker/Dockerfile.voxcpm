@@ -13,6 +13,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     MODEL_VERSION=voxcpm2-1.0 \
     TTS_WORKER_ENGINE=voxcpm \
     PYTHONPATH=/app \
+    MAX_JOBS=4 \
     TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9;9.0"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -43,21 +44,21 @@ COPY voxcpm /app/voxcpm
 COPY voxcpm/handler.py /app/handler.py
 COPY voxcpm/engine.py /app/engine.py
 COPY voxcpm/train_voxcpm_lora.py /app/train_voxcpm_lora.py
+COPY download_voxcpm_weights.py /app/download_voxcpm_weights.py
 RUN chmod +x /app/handler.py /app/train_voxcpm_lora.py && \
     mkdir -p "${VOXCPM_BASE_DIR}" "${R2_LOCAL_CACHE_DIR}"
 
-# Weight bake is opt-in. Default is off so CI / local syntax builds stay small.
-# T6.4: docker build --build-arg DOWNLOAD_VOXCPM_WEIGHTS=true \
-#   --build-arg VOXCPM_WEIGHTS_URL=https://.../voxcpm2-safetensors.tgz
+# Weight bake is opt-in. Default is off so syntax-only builds stay small.
+# DOWNLOAD_VOXCPM_WEIGHTS=true with empty VOXCPM_WEIGHTS_URL uses public
+# Hugging Face openbmb/VoxCPM2 (config, safetensors, audiovae, tokenizer files).
+# Optional VOXCPM_WEIGHTS_URL still accepts a tarball. No secrets.
 ARG DOWNLOAD_VOXCPM_WEIGHTS="false"
 ARG VOXCPM_WEIGHTS_URL=""
-RUN if [ "${DOWNLOAD_VOXCPM_WEIGHTS}" = "true" ] && [ -n "${VOXCPM_WEIGHTS_URL}" ]; then \
-        curl -fsSL "${VOXCPM_WEIGHTS_URL}" -o /tmp/voxcpm2-weights.tgz && \
-        tar -xzf /tmp/voxcpm2-weights.tgz -C "${VOXCPM_BASE_DIR}" && \
-        rm -f /tmp/voxcpm2-weights.tgz; \
-    elif [ "${DOWNLOAD_VOXCPM_WEIGHTS}" = "true" ]; then \
-        echo "DOWNLOAD_VOXCPM_WEIGHTS=true requires VOXCPM_WEIGHTS_URL (safetensors tarball with config.json)." >&2; \
-        exit 1; \
-    fi
+ARG VOXCPM_HF_MODEL="openbmb/VoxCPM2"
+RUN python3 /app/download_voxcpm_weights.py \
+        --dest "${VOXCPM_BASE_DIR}" \
+        --download "${DOWNLOAD_VOXCPM_WEIGHTS}" \
+        --url "${VOXCPM_WEIGHTS_URL}" \
+        --hf-model "${VOXCPM_HF_MODEL}"
 
 CMD ["python3", "-u", "/app/handler.py"]

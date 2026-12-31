@@ -78,9 +78,16 @@ def _gptsovits_provider(settings: Settings) -> RunPodGPTSoVITSProvider:
 
 
 def _voxcpm_provider(settings: Settings) -> RunPodVoxCPMProvider:
+    endpoint_id = (settings.runpod_voxcpm_endpoint_id or "").strip()
+    if not endpoint_id:
+        raise RuntimeError(
+            "TTS_PROVIDER=runpod_voxcpm requires RUNPOD_VOXCPM_ENDPOINT_ID pointing at a "
+            "new VoxCPM Serverless endpoint. Refusing to reuse RUNPOD_TTS_ENDPOINT_ID "
+            "(live GPT-SoVITS)."
+        )
     return RunPodVoxCPMProvider(
         api_key=settings.runpod_api_key,
-        endpoint_id=settings.runpod_tts_endpoint_id,
+        endpoint_id=endpoint_id,
         storage=get_storage_backend(settings),
         model_version=settings.tts_model_version,
         webhook_base_url=settings.public_webhook_base_url,

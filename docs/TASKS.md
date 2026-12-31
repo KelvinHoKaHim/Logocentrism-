@@ -144,7 +144,7 @@
 - [x] **T6.1 — RunPod Serverless Dockerfile & Handler (`Nano-vLLM-VoxCPM`)**
   - **Scope:** Build CUDA Dockerfile baking VoxCPM 2 base weights into the image with `Nano-vLLM-VoxCPM`. Write RunPod Serverless `handler.py` that loads base weights at module startup (FlashBoot-safe), dynamically pulls/caches user LoRA adapters and reference WAVs from Cloudflare R2, supports Controllable Cloning + Voice Design + LoRA inference, uploads 48 kHz WAVs to R2, and returns hashes.
   - **Verification:** Local Python unit test mocks inference engine and verifies R2 LoRA/reference caching, batch handling, and HMAC webhook payload.
-  - **Code in repo (not live GHCR):** `Dockerfile.voxcpm` installs `nano-vllm-voxcpm` + OpenBMB/VoxCPM. Weight bake remains off unless `VOXCPM_WEIGHTS_URL` is supplied. Human T6.4 still publishes `:voxcpm` (never `:latest`) and deploys a new endpoint.
+  - **Code in repo (not live GHCR):** `Dockerfile.voxcpm` installs `nano-vllm-voxcpm` + OpenBMB/VoxCPM. `DOWNLOAD_VOXCPM_WEIGHTS=true` bakes public `openbmb/VoxCPM2` (tokenizer included). `.github/workflows/tts-worker-voxcpm-ghcr.yml` may publish `:voxcpm` only — never `:latest`. Human T6.4 still deploys a **new** RunPod endpoint and sets `RUNPOD_VOXCPM_ENDPOINT_ID` (do not overwrite `RUNPOD_TTS_ENDPOINT_ID`).
 
 - [x] **T6.2 — `RunPodVoxCPMProvider` & LoRA Training Pod Launcher**
   - **Scope:** Implement `services/api/app/services/tts/runpod_voxcpm.py` conforming to `TTSProvider`, dispatching chapter line batches to RunPod Serverless and handling completion webhooks. Add On-Demand 24 GB Pod launcher for VoxCPM 2 LoRA fine-tuning (`r=32`) that uploads `adapter.safetensors` to R2 and auto-terminates the Pod.

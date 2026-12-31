@@ -8,6 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IMAGE_TAG="${IMAGE_TAG:-ghcr.io/kelvinhokahim/logocentrism-tts-worker:voxcpm}"
 DOWNLOAD_WEIGHTS="${DOWNLOAD_VOXCPM_WEIGHTS:-false}"
 WEIGHTS_URL="${VOXCPM_WEIGHTS_URL:-}"
+HF_MODEL="${VOXCPM_HF_MODEL:-openbmb/VoxCPM2}"
 PUSH_IMAGE="${PUSH_IMAGE:-false}"
 
 if [[ "${IMAGE_TAG}" == *:latest ]]; then
@@ -20,6 +21,7 @@ docker build \
   --platform linux/amd64 \
   --build-arg "DOWNLOAD_VOXCPM_WEIGHTS=${DOWNLOAD_WEIGHTS}" \
   --build-arg "VOXCPM_WEIGHTS_URL=${WEIGHTS_URL}" \
+  --build-arg "VOXCPM_HF_MODEL=${HF_MODEL}" \
   -t "${IMAGE_TAG}" \
   -f "${SCRIPT_DIR}/Dockerfile.voxcpm" \
   "${SCRIPT_DIR}"

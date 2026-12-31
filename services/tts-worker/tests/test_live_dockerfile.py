@@ -20,6 +20,14 @@ def test_live_dockerfile_starts_gptsovits_handler_not_voxcpm() -> None:
     assert "voxcpm/handler.py" not in dockerfile
     assert "Dockerfile.voxcpm" not in workflow
     assert "file: services/tts-worker/Dockerfile" in workflow
+    assert ":voxcpm" not in workflow
+    voxcpm_workflow = (
+        WORKER_DIR.parents[1] / ".github" / "workflows" / "tts-worker-voxcpm-ghcr.yml"
+    ).read_text(encoding="utf-8")
+    assert "file: services/tts-worker/Dockerfile.voxcpm" in voxcpm_workflow
+    assert "IMAGE_NAME}:voxcpm" in voxcpm_workflow or ":voxcpm" in voxcpm_workflow
+    assert "latest_tag" not in voxcpm_workflow
+    assert "${IMAGE_NAME}:latest" not in voxcpm_workflow
 
     assert "GPT-SoVITS" in handler
     assert "cut_method" in handler or "gptsovits" in handler.lower()
@@ -43,6 +51,8 @@ def test_voxcpm_handler_lives_outside_live_image_copy() -> None:
         WORKER_DIR / "requirements-voxcpm.txt"
     ).read_text(encoding="utf-8")
     assert 'DOWNLOAD_VOXCPM_WEIGHTS="false"' in dockerfile_voxcpm
+    assert "download_voxcpm_weights.py" in dockerfile_voxcpm
+    assert "openbmb/VoxCPM2" in dockerfile_voxcpm
     assert "OpenBMB/VoxCPM" in dockerfile_voxcpm
     default_tag = script.split('IMAGE_TAG="${IMAGE_TAG:-')[1].split('}"')[0]
     assert default_tag.endswith(":voxcpm")
