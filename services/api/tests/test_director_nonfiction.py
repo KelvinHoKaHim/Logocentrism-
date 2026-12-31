@@ -36,9 +36,10 @@ async def test_nonfiction_director_mock_mode_full_coverage_and_no_echo() -> None
     assert all(d.spoken_text_override is None for d in directed)
     # Heading gets slower pace and longer pause; footnote flagged
     assert directed[0].pause_after_ms >= 800
-    assert directed[0].speed_factor < 1.0
-    assert directed[2].emotion_slot == "warm"
+    assert "measured" in directed[0].style_prompt
+    assert "key concept" in directed[2].style_prompt
     assert directed[3].skip_footnote is True
+    assert all(d.sfx_cue is None for d in directed)
 
 
 async def test_nonfiction_director_qwen_chunks_use_thinking_false_and_two_layer_anchor() -> None:
@@ -62,8 +63,7 @@ async def test_nonfiction_director_qwen_chunks_use_thinking_false_and_two_layer_
                     {
                         "line_index": 0,
                         "speaker": "Narrator",
-                        "emotion_slot": "neutral",
-                        "speed_factor": 0.95,
+                        "style_prompt": "(calm, measured, natural)",
                         "pause_after_ms": 600,
                         "skip_footnote": False,
                         "spoken_text_override": None,
@@ -71,8 +71,7 @@ async def test_nonfiction_director_qwen_chunks_use_thinking_false_and_two_layer_
                     {
                         "line_index": 1,
                         "speaker": "Narrator",
-                        "emotion_slot": "neutral",
-                        "speed_factor": 1.02,
+                        "style_prompt": "(calm, measured, anecdote pace)",
                         "pause_after_ms": 400,
                         "skip_footnote": False,
                         "spoken_text_override": None,
@@ -86,8 +85,7 @@ async def test_nonfiction_director_qwen_chunks_use_thinking_false_and_two_layer_
                     {
                         "line_index": 2,
                         "speaker": "Narrator",
-                        "emotion_slot": "warm",
-                        "speed_factor": 0.93,
+                        "style_prompt": "(calm, measured, slight emphasis on key concept)",
                         "pause_after_ms": 750,
                         "skip_footnote": False,
                         "spoken_text_override": None,

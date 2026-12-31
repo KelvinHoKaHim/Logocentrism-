@@ -15,6 +15,7 @@ class CastableCharacter(Protocol):
     is_narrator: bool
     line_count: int
     vocal_traits_json: dict[str, Any]
+    voice_design_prompt: str | None
 
 
 class CastableVoice(Protocol):
@@ -29,8 +30,12 @@ class CastAssignment(BaseModel):
 
     character_id: uuid.UUID
     canonical_name: str
-    assigned_voice_id: uuid.UUID
+    assigned_voice_id: uuid.UUID | None = None
+    voice_design_prompt: str | None = None
     match_reason: str
+
+
+MINOR_LINE_THRESHOLD = 3
 
 
 def extract_co_occurring_pairs(
@@ -96,13 +101,9 @@ def _score_voice(
         score += min(15.0, 5.0 * len(overlap))
         reasons.append(f"timbre match ({', '.join(overlap[:2])})")
 
-    if voice.model_type == "finetuned_v2pro":
+    if voice.model_type == "lora_voxcpm2":
         score += 8.0
-        reasons.append("fine-tuned v2Pro quality")
-
-    emotion_clips = getattr(voice, "emotion_clips", None)
-    if isinstance(emotion_clips, Sequence):
-        score += min(10.0, 2.0 * len(emotion_clips))
+        reasons.append("LoRA-trained VoxCPM 2 quality")
 
     if character.is_narrator:
         delivery = str(profile.get("delivery_style") or "").lower()
@@ -110,7 +111,6 @@ def _score_voice(
             score += 10.0
             reasons.append("suited for narration")
     else:
-        # Penalize reusing the narrator's voice or any co-occurring scene partner's voice
         if narrator_voice_id is not None and voice.id == narrator_voice_id:
             score -= 60.0
         if voice.id in conflicting_voice_ids:
@@ -120,6 +120,17 @@ def _score_voice(
     return score, reasons
 
 
+def _design_prompt_for(character: CastableCharacter) -> str:
+    existing = getattr(character, "voice_design_prompt", None)
+    if isinstance(existing, str) and existing.strip():
+        return existing.strip()
+    traits = character.vocal_traits_json or {}
+    gender = str(traits.get("gender") or "neutral")
+    age = str(traits.get("age_group") or "adult")
+    tags = ", ".join(str(t) for t in (traits.get("timbre_tags") or [])[:3]) or "distinct"
+    return f"({age} {gender} voice, {tags} timbre, natural cadence)"
+
+
 def auto_cast_book(
     characters: Sequence[CastableCharacter],
     voices: Sequence[CastableVoice],
@@ -127,11 +138,9 @@ def auto_cast_book(
     primary_lang: str = "en",
     co_occurring_pairs: set[frozenset[uuid.UUID]] | None = None,
 ) -> list[CastAssignment]:
-    """Assign voices to Narrator and characters, penalizing duplicate voices in shared scenes."""
+    """Assign Tab 1 voices, falling back to Voice Design for remaining minor characters."""
     if not characters:
         return []
-    if not voices:
-        raise ValueError("Cannot auto-cast without at least one available voice.")
 
     pairs = co_occurring_pairs or set()
     ordered_chars = sorted(
@@ -143,12 +152,49 @@ def auto_cast_book(
     usage_counts: dict[uuid.UUID, int] = {v.id: 0 for v in voices}
     narrator_voice_id: uuid.UUID | None = None
     assignments: list[CastAssignment] = []
+    exhausted = not voices
 
     for char in ordered_chars:
+        if exhausted:
+            prompt = _design_prompt_for(char)
+            assignments.append(
+                CastAssignment(
+                    character_id=char.id,
+                    canonical_name=char.canonical_name,
+                    assigned_voice_id=None,
+                    voice_design_prompt=prompt,
+                    match_reason="Auto Voice Design: Tab 1 voices exhausted.",
+                )
+            )
+            continue
+
         conflicting_voice_ids: set[uuid.UUID] = set()
         for other_char_id, other_voice_id in assigned_by_char.items():
             if frozenset((char.id, other_char_id)) in pairs:
                 conflicting_voice_ids.add(other_voice_id)
+
+        # When all remaining voices conflict with co-occurring leads, use Voice Design
+        # for low-line-count minor characters.
+        unused_nonconflicting = [
+            v for v in voices if usage_counts[v.id] == 0 and v.id not in conflicting_voice_ids
+        ]
+        if (
+            not char.is_narrator
+            and char.line_count <= MINOR_LINE_THRESHOLD
+            and not unused_nonconflicting
+            and assigned_by_char
+        ):
+            prompt = _design_prompt_for(char)
+            assignments.append(
+                CastAssignment(
+                    character_id=char.id,
+                    canonical_name=char.canonical_name,
+                    assigned_voice_id=None,
+                    voice_design_prompt=prompt,
+                    match_reason="Auto Voice Design: minor character; Tab 1 voices reserved.",
+                )
+            )
+            continue
 
         best_voice: CastableVoice | None = None
         best_score = float("-inf")
@@ -179,10 +225,6 @@ def auto_cast_book(
         else:
             reason_text = f"Best available voice in library ({best_voice.name})."
 
-        if not char.is_narrator and best_voice.id not in conflicting_voice_ids:
-            if not best_reasons:
-                reason_text += " Distinct from co-occurring speakers."
-
         assignments.append(
             CastAssignment(
                 character_id=char.id,
@@ -191,5 +233,13 @@ def auto_cast_book(
                 match_reason=reason_text,
             )
         )
+
+        if all(count > 0 for count in usage_counts.values()) and not char.is_narrator:
+            # Subsequent leftover minors fall back to Voice Design
+            remaining = [
+                c for c in ordered_chars if c.id not in assigned_by_char and c.id != char.id
+            ]
+            if remaining and min(c.line_count for c in remaining) <= MINOR_LINE_THRESHOLD:
+                exhausted = True
 
     return assignments

@@ -1,0 +1,40 @@
+# Audiobook Studio — VoxCPM 2 / Nano-vLLM-VoxCPM worker image (T6.1)
+# Not used by .github/workflows/tts-worker-ghcr.yml. Do not publish as :latest.
+# A human deploy (T6.4) must build this file and point a new endpoint at it.
+
+FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    VOXCPM_BASE_DIR=/opt/voxcpm2/weights \
+    R2_LOCAL_CACHE_DIR=/tmp/r2_cache \
+    MODEL_VERSION=voxcpm2-1.0 \
+    TTS_WORKER_ENGINE=voxcpm
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    libsndfile1 \
+    git \
+    curl \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.txt /app/requirements.txt
+RUN pip install --upgrade pip && pip install -r /app/requirements.txt
+
+COPY voxcpm/handler.py /app/handler.py
+COPY voxcpm/train_voxcpm_lora.py /app/train_voxcpm_lora.py
+RUN chmod +x /app/handler.py && mkdir -p "${VOXCPM_BASE_DIR}" "${R2_LOCAL_CACHE_DIR}"
+
+ARG DOWNLOAD_VOXCPM_WEIGHTS="false"
+ARG VOXCPM_WEIGHTS_URL=""
+RUN if [ "${DOWNLOAD_VOXCPM_WEIGHTS}" = "true" ] && [ -n "${VOXCPM_WEIGHTS_URL}" ]; then \
+        curl -fsSL "${VOXCPM_WEIGHTS_URL}" -o /tmp/voxcpm2-weights.tgz && \
+        tar -xzf /tmp/voxcpm2-weights.tgz -C "${VOXCPM_BASE_DIR}" && \
+        rm -f /tmp/voxcpm2-weights.tgz; \
+    fi
+
+CMD ["python3", "-u", "/app/handler.py"]

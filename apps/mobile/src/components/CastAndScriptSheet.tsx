@@ -75,8 +75,7 @@ export function CastAndScriptSheet({
               character_id: ln.character_id,
               speaker_name: ln.speaker_name,
               is_narrator: ln.is_narrator,
-              emotion_slot: (ln.emotion_slot as ScriptLineResponse['emotion_slot']) ?? 'neutral',
-              speed_factor: 1.0,
+              style_prompt: ln.style_prompt,
               pause_after_ms: 450,
               pronunciation_override: null,
               clip_hash: null,
@@ -196,7 +195,8 @@ export function CastAndScriptSheet({
         <View style={[styles.voiceStrip, { backgroundColor: colors.surface, borderColor: colors.border }]}>
           <View style={{ flex: 1 }}>
             <Text style={[styles.assignedName, { color: colors.primaryInk }]}>
-              {char.assigned_voice_name ?? 'Unassigned Voice'}
+              {char.assigned_voice_name ??
+                (char.voice_design_prompt ? 'Auto Voice Design' : 'Unassigned Voice')}
             </Text>
             {char.match_reason ? (
               <Text style={[styles.matchReason, { color: colors.mutedInk }]} numberOfLines={2}>
@@ -290,7 +290,11 @@ export function CastAndScriptSheet({
                       #{ln.line_index} · {ln.speaker_name}
                     </Text>
                     <Text style={[styles.scriptDetail, { color: colors.mutedInk }]}>
-                      {ln.emotion_slot} · {ln.speed_factor}× · {ln.pause_after_ms}ms
+                      {ln.style_prompt}
+                      {ln.sfx_cue ? ' · SFX' : ''}
+                      {ln.scene_bgm_mood ? ` · BGM ${ln.scene_bgm_mood}` : ''}
+                      {' · '}
+                      {ln.pause_after_ms}ms
                     </Text>
                   </View>
                   <Text style={[styles.scriptText, { color: colors.primaryInk }]}>

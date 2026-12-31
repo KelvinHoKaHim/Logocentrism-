@@ -1,9 +1,9 @@
-# TTS Worker (RunPod Serverless — GPT-SoVITS v2Pro)
+# TTS Worker
 
-Stateless GPU worker for per-line speech synthesis using GPT-SoVITS v2Pro.
+## Live image (`Dockerfile`) — GPT-SoVITS v2Pro
 
-- Base weights are baked into the container image (FlashBoot-safe).
-- Custom `.ckpt` / `.pth` weights and emotion reference WAVs are pulled dynamically from Cloudflare R2 and cached ephemerally on local worker disk.
-- No permanent user files or state are stored in the container.
+`.github/workflows/tts-worker-ghcr.yml` builds `services/tts-worker/Dockerfile` and pushes `ghcr.io/kelvinhokahim/logocentrism-tts-worker:latest`. That image's entrypoint is the GPT-SoVITS `handler.py` (plus `train_gptsovits.py`). It does **not** copy `voxcpm/`.
 
-Full Dockerfile and RunPod handler implementation are scheduled in task `T6.1`.
+## Unpublished VoxCPM image (`Dockerfile.voxcpm`)
+
+VoxCPM sources live under `voxcpm/` (`handler.py`, `train_voxcpm_lora.py`). Build with `Dockerfile.voxcpm` only after Nano-vLLM-VoxCPM and base weights are pinned. Do not point the live `TTS_PROVIDER=runpod` endpoint at that image; use `TTS_PROVIDER=runpod_voxcpm` and a new endpoint (T6.4).

@@ -37,27 +37,26 @@ def test_export_starter_recording_script(tmp_path: Path) -> None:
     out_md = tmp_path / "STARTER_VOICES.md"
     result = export_starter_recording_script(out_md)
     assert result["voice_count"] == 6
-    assert result["clip_count"] == 23
+    assert result["clip_count"] == 6
     assert out_md.is_file()
     json_path = Path(result["json_path"])
     assert json_path.is_file()
     manifest = json.loads(json_path.read_text(encoding="utf-8"))
-    assert manifest["clip_count"] == 23
-    assert len(manifest["clips"]) == 23
+    assert manifest["clip_count"] == 6
+    assert len(manifest["clips"]) == 6
 
 
 async def test_import_starter_voices_from_dir(tmp_path: Path) -> None:
     storage = LocalDiskStorageBackend(tmp_path / "storage")
     source_dir = tmp_path / "recorded"
     arthur_id = "00000000-0000-4000-8000-000000000101"
-    (source_dir / arthur_id / "weights").mkdir(parents=True, exist_ok=True)
+    (source_dir / arthur_id / "lora").mkdir(parents=True, exist_ok=True)
     (source_dir / arthur_id / "neutral.wav").write_bytes(_make_sine_wav(1.5, 220.0))
     (source_dir / arthur_id / "neutral.txt").write_text(
         "Updated neutral reference.",
         encoding="utf-8",
     )
-    (source_dir / arthur_id / "weights" / "gpt.ckpt").write_bytes(b"real-gpt-ckpt")
-    (source_dir / arthur_id / "weights" / "sovits.pth").write_bytes(b"real-sovits-pth")
+    (source_dir / arthur_id / "lora" / "adapter.safetensors").write_bytes(b"real-lora")
 
     engine = create_db_engine("sqlite+aiosqlite:///:memory:")
     try:
@@ -71,9 +70,11 @@ async def test_import_starter_voices_from_dir(tmp_path: Path) -> None:
                     storage=storage,
                 )
             assert summary["imported_clips"] == 1
-            assert summary["imported_weights"] == 2
+            assert summary["imported_weights"] == 1
             assert storage.object_exists(f"voices/{arthur_id}/emotions/neutral.wav")
-            assert storage.get_bytes(f"voices/{arthur_id}/weights/gpt.ckpt") == b"real-gpt-ckpt"
+            assert storage.get_bytes(
+                f"voices/{arthur_id}/lora/v1/adapter.safetensors"
+            ) == b"real-lora"
             voices = list((await session.execute(select(Voice))).scalars())
             assert len(voices) == 6
     finally:
@@ -107,11 +108,11 @@ async def test_bootstrap_neural_starter_voices_and_demo(tmp_path: Path) -> None:
                     synthesizer=_fake_synth,
                 )
             assert summary["voice_count"] == 6
-            assert summary["clips_synthesized"] == 23
+            assert summary["clips_synthesized"] == 6
             assert summary["demo_lines_rendered"] == 10
             assert summary["demo_duration_ms"] is not None
-            # Exactly 23 reference clips + 10 demo chapter lines (no double-synthesis).
-            assert len(calls) == 33
+            # Exactly 6 reference clips + 10 demo chapter lines (no double-synthesis).
+            assert len(calls) == 16
             used_voices = {v for _, v, _ in calls}
             assert used_voices.issubset(set(STARTER_EDGE_VOICE_MAP.values()))
 

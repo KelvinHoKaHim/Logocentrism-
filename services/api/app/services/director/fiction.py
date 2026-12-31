@@ -9,14 +9,15 @@ from collections.abc import Sequence
 from typing import Literal
 
 from app.services.director.schemas import (
-    EmotionSlot,
     FictionBookDirectResult,
     FictionChunkOutput,
     FictionDirectedLine,
     NewCharacterEntry,
     ReconciledCharacterSpec,
     SceneState,
+    SfxCue,
     WholeBookReconciliationOutput,
+    enforce_sfx_budget,
 )
 from app.services.qwen_client import QwenClient
 from app.services.splitter import PreSplitLine
@@ -27,10 +28,14 @@ Rules:
 1. NEVER echo full book prose in JSON.
 2. Assign exact speaker names (use "Narrator" for prose/narration).
 3. Maintain speaker alternation on unattributed dialogue using the read-only trailing overlap.
-4. Set spoken_text_override to null for Narrator lines and whenever register != colloquial_yue.
-   Only when cantonese_register == "colloquial_dialogue_yue", adapt character dialogue lines
-   into natural Hong Kong spoken Cantonese in spoken_text_override while preserving English terms.
-5. Output one directive per target line_index and record newly introduced characters/aliases."""
+4. Emit natural-language style_prompt in parentheses for VoxCPM 2 (never emotion slots).
+5. Budget sfx_cue: at most 4 cues per 50 lines. Use null when no SFX is needed.
+6. Include scene_state.bgm_mood and scene_state.ambience for Audio Drama mixing.
+7. Set spoken_text_override to null unless cantonese_register == "adapted_yue".
+   When adapted_yue, lightly adapt Mandarin function words into natural Cantonese
+   (嘅/咗/喺/佢/冇/乜嘢) while preserving display_text off-screen.
+8. Output one directive per target line_index and record newly introduced characters/aliases
+   with voice_design_prompt for minor characters."""
 
 _RECONCILE_SYSTEM_PREFIX = """You are reconciling a full-book Character Bible across chapters.
 Identify any temporary descriptors/aliases (e.g. "the stranger") that refer to a canonical named
@@ -87,17 +92,17 @@ def _adapt_colloquial_yue(text: str) -> str:
     return adapted
 
 
-def _guess_emotion(text: str) -> EmotionSlot:
+def _guess_style_prompt(text: str) -> str:
     lowered = text.lower()
     if any(k in lowered for k in ("!", "！", "hurry", "run", "shouted", "deadline")):
-        return "excited"
+        return "(excited, bright, quicker cadence)"
     if any(k in lowered for k in ("whisper", "danger", "locked", "careful", "gun", "pier", "dark")):
-        return "tense"
+        return "(tense, restrained, slightly faster)"
     if any(k in lowered for k in ("tear", "cry", "missed", "goodbye", "lonely", "sorry")):
-        return "sad"
+        return "(sad, low, measured)"
     if any(k in lowered for k in ("smile", "warm", "welcome", "tea", "thank", "laugh")):
-        return "warm"
-    return "neutral"
+        return "(warm, intimate, gentle)"
+    return "(calm, atmospheric, measured pace)"
 
 
 def _normalize_speaker_name(raw_name: str) -> str:
@@ -119,13 +124,13 @@ def _build_fiction_user_prompt(
     *,
     chapter_index: int,
     chapter_title: str,
-    overlap: Sequence[tuple[int, str, EmotionSlot, str]],
+    overlap: Sequence[tuple[int, str, str, str]],
     scene_state: SceneState,
     rolling_summary: str,
-    cantonese_register: Literal["literary_yue", "colloquial_dialogue_yue"],
+    cantonese_register: Literal["literary_yue", "adapted_yue"],
 ) -> str:
     overlap_lines = "\n".join(
-        f"  [{idx}] [{speaker} | {emotion}] {text}" for idx, speaker, emotion, text in overlap
+        f"  [{idx}] [{speaker} | {style}] {text}" for idx, speaker, style, text in overlap
     )
     target_lines = "\n".join(f"[{ln.line_index}] {ln.display_text}" for ln in chunk)
     return (
@@ -142,10 +147,10 @@ def _build_fiction_user_prompt(
 def _mock_direct_fiction_chunk(
     chunk: Sequence[PreSplitLine],
     *,
-    overlap: Sequence[tuple[int, str, EmotionSlot, str]],
+    overlap: Sequence[tuple[int, str, str, str]],
     scene_state: SceneState,
     known_characters: dict[str, NewCharacterEntry],
-    cantonese_register: Literal["literary_yue", "colloquial_dialogue_yue"],
+    cantonese_register: Literal["literary_yue", "adapted_yue"],
 ) -> FictionChunkOutput:
     new_chars: list[NewCharacterEntry] = []
     present = list(scene_state.characters_present)
@@ -160,7 +165,7 @@ def _mock_direct_fiction_chunk(
     directed: list[FictionDirectedLine] = []
     for line in chunk:
         text = line.display_text.strip()
-        emotion = _guess_emotion(text)
+        style_prompt = _guess_style_prompt(text)
 
         reveal_match = _ALIAS_REVEAL_RE.search(text)
         if reveal_match:
@@ -227,31 +232,40 @@ def _mock_direct_fiction_chunk(
 
         override: str | None = None
         if (
-            cantonese_register == "colloquial_dialogue_yue"
+            cantonese_register == "adapted_yue"
             and speaker != "Narrator"
             and line.lang_hint in {"zh", "yue", "mixed"}
         ):
             override = _adapt_colloquial_yue(text)
 
+        sfx: SfxCue | None = None
+        lowered_text = text.lower()
+        if "door" in lowered_text or "門" in text or "门" in text:
+            sfx = SfxCue(sound="heavy wooden door creaking open", timing="after")
+        elif "rain" in lowered_text or "雨" in text:
+            sfx = SfxCue(sound="footsteps on wet pavement", timing="under")
+
         directed.append(
             FictionDirectedLine(
                 line_index=line.line_index,
                 speaker=speaker,
-                emotion_slot=emotion,
-                speed_factor=0.95 if emotion == "tense" else 1.0,
-                pause_after_ms=650 if emotion == "tense" else 450,
+                style_prompt=style_prompt,
+                pause_after_ms=650 if "tense" in style_prompt else 450,
+                sfx_cue=sfx,
                 spoken_text_override=override,
             )
         )
 
     tension: Literal["low", "medium", "high"] = (
-        "high" if any(d.emotion_slot == "tense" for d in directed) else "low"
+        "high" if any("tense" in d.style_prompt for d in directed) else "low"
     )
     updated_state = SceneState(
-        location=scene_state.location,
+        location=scene_state.location or "Rainy Wharf",
         pov_character=present[0] if present else "Narrator",
         characters_present=present,
         scene_tension=tension,
+        bgm_mood="noir_tension" if tension == "high" else "calm_reflection",
+        ambience="rain_on_window",
     )
     return FictionChunkOutput(
         scene_state=updated_state,
@@ -302,6 +316,8 @@ def _mock_reconcile(
             aliases=clean_aliases,
             is_narrator=(name == "Narrator"),
             bio_text=entry.traits_observed or f"Recurring character: {name}.",
+            voice_design_prompt=entry.voice_design_prompt
+            or f"{name}, distinctive character voice, natural cadence",
             vocal_traits_json={"gender": "neutral", "age_group": "middle_aged"},
         )
 
@@ -341,7 +357,7 @@ async def direct_fiction_book(
     chapters_lines: Sequence[tuple[int, str, Sequence[PreSplitLine]]],
     *,
     primary_lang: Literal["en", "zh", "yue"] = "en",
-    cantonese_register: Literal["literary_yue", "colloquial_dialogue_yue"] = "literary_yue",
+    cantonese_register: Literal["literary_yue", "adapted_yue"] = "literary_yue",
     qwen_client: QwenClient | None = None,
     llm_mode: Literal["mock", "qwen", "openrouter"] = "mock",
     chunk_size: int = 25,
@@ -360,7 +376,7 @@ async def direct_fiction_book(
             continue
 
         directed_for_chapter: list[FictionDirectedLine] = []
-        overlap: list[tuple[int, str, EmotionSlot, str]] = []
+        overlap: list[tuple[int, str, str, str]] = []
         scene_state = SceneState()
         rolling_summary = f"Chapter {chapter_index}: {chapter_title}."
 
@@ -415,12 +431,12 @@ async def direct_fiction_book(
                 directive = by_index[idx]
                 if (
                     directive.speaker == "Narrator"
-                    or cantonese_register != "colloquial_dialogue_yue"
+                    or cantonese_register != "adapted_yue"
                 ):
                     directive = directive.model_copy(update={"spoken_text_override": None})
                 directed_for_chapter.append(directive)
                 overlap.append(
-                    (idx, directive.speaker, directive.emotion_slot, line_text_by_idx[idx])
+                    (idx, directive.speaker, directive.style_prompt, line_text_by_idx[idx])
                 )
             overlap = overlap[-overlap_size:]
             scene_state = output.scene_state
@@ -430,7 +446,7 @@ async def direct_fiction_book(
                 f"tension={scene_state.scene_tension}."
             )
 
-        chapter_outputs[chapter_index] = directed_for_chapter
+        chapter_outputs[chapter_index] = enforce_sfx_budget(directed_for_chapter)
         chapter_summaries[chapter_index] = rolling_summary
 
     # Whole-book alias reconciliation pass (enable_thinking=True when calling Qwen)

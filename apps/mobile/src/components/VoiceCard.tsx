@@ -5,7 +5,12 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { VoiceResponse } from '@/api/generated';
 import { useTheme } from '@/theme/ThemeProvider';
 
-const EMOTION_SLOTS = ['neutral', 'warm', 'tense', 'sad', 'excited'] as const;
+const MODEL_LABELS: Record<string, string> = {
+  lora_voxcpm2: 'LoRA',
+  zero_shot: 'Zero-shot',
+  voice_design: 'Voice Design',
+  doubao_preset: 'Doubao',
+};
 
 export interface VoiceCardProps {
   voice: VoiceResponse;
@@ -31,8 +36,7 @@ export function VoiceCard({
     ? profile.languages_detected.map((l) => String(l).toUpperCase())
     : [];
 
-  const filledSlots = new Set((voice.emotion_clips ?? []).map((c) => c.slot));
-  const coverageCount = EMOTION_SLOTS.filter((slot) => filledSlots.has(slot)).length;
+  const modelLabel = MODEL_LABELS[voice.model_type] ?? voice.model_type;
 
   const statusColors: Record<string, string> = {
     ready: colors.success,
@@ -69,9 +73,7 @@ export function VoiceCard({
                 {voice.training_status}
               </Text>
             </View>
-            {voice.model_type === 'finetuned_v2pro' && (
-              <Text style={[styles.modelTag, { color: colors.mutedInk }]}>v2Pro</Text>
-            )}
+            <Text style={[styles.modelTag, { color: colors.mutedInk }]}>{modelLabel}</Text>
           </View>
         </View>
 
@@ -122,25 +124,12 @@ export function VoiceCard({
 
       <View style={styles.footerRow}>
         <Text style={[styles.coverageLabel, { color: colors.mutedInk }]}>
-          Emotion bank ({coverageCount}/5)
+          {voice.training_status === 'training'
+            ? 'LoRA training in progress'
+            : voice.model_type === 'lora_voxcpm2'
+              ? `LoRA v${voice.lora_version ?? 1} ready`
+              : 'Zero-shot cloning'}
         </Text>
-        <View style={styles.dotsRow}>
-          {EMOTION_SLOTS.map((slot) => {
-            const filled = filledSlots.has(slot);
-            return (
-              <View
-                key={slot}
-                style={[
-                  styles.dot,
-                  {
-                    backgroundColor: filled ? accentColor : 'transparent',
-                    borderColor: filled ? accentColor : colors.mutedInk,
-                  },
-                ]}
-              />
-            );
-          })}
-        </View>
       </View>
     </Pressable>
   );

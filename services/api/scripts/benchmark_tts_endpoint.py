@@ -14,7 +14,7 @@ from pathlib import Path
 
 from app.config import get_settings
 from app.services.storage import get_storage_backend
-from app.services.tts import MockTTSProvider, RunPodGPTSoVITSProvider, TTSProvider
+from app.services.tts import MockTTSProvider, RunPodVoxCPMProvider, TTSProvider
 from app.services.tts.benchmark import run_ten_line_benchmark
 
 
@@ -35,7 +35,7 @@ def main() -> int:
     if args.provider == "mock":
         provider = MockTTSProvider()
     else:
-        provider = RunPodGPTSoVITSProvider(
+        provider = RunPodVoxCPMProvider(
             api_key=settings.runpod_api_key,
             endpoint_id=settings.runpod_tts_endpoint_id,
             storage=get_storage_backend(settings),

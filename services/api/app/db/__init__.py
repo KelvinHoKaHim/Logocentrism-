@@ -15,10 +15,11 @@ from app.db.models import (
     Job,
     PronunciationRule,
     ScriptLine,
+    SoundVaultAsset,
     Voice,
     VoiceEmotionClip,
 )
-from app.db.seed import seed_starter_voices
+from app.db.seed import seed_sound_vault, seed_starter_voices
 from app.db.session import create_db_engine, get_db_session, run_postgres_migrations
 
 __all__ = [
@@ -31,8 +32,10 @@ __all__ = [
     "Job",
     "PronunciationRule",
     "ScriptLine",
+    "SoundVaultAsset",
     "Voice",
     "VoiceEmotionClip",
+    "seed_sound_vault",
     "create_db_engine",
     "get_db_session",
     "is_shared_demo_book",

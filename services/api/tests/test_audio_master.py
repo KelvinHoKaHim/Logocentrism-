@@ -95,7 +95,9 @@ async def test_re_stitch_shifts_downstream_timestamps_by_exact_delta_and_exports
             ]
             script_lines: list[ScriptLine] = []
             for idx, (text, char) in enumerate(texts):
-                clip = await tts.synthesize_cached(text, "en", voice, None, 1.0, storage)
+                clip = await tts.synthesize_cached(
+                    text, "en", voice, "(calm, measured, natural)", storage
+                )
                 sl = ScriptLine(
                     chapter_id=ch0.id,
                     line_index=idx,
@@ -103,8 +105,7 @@ async def test_re_stitch_shifts_downstream_timestamps_by_exact_delta_and_exports
                     spoken_text=text,
                     lang_hint="en",
                     character_id=char.id,
-                    emotion_slot="neutral",
-                    speed_factor=1.0,
+                    style_prompt="(calm, measured, natural)",
                     pause_after_ms=300,
                     clip_hash=clip.clip_hash,
                     clip_r2_key=clip.r2_key,
@@ -151,7 +152,9 @@ async def test_re_stitch_shifts_downstream_timestamps_by_exact_delta_and_exports
             longer_text = (
                 "Line one is now substantially longer so every downstream timestamp shifts cleanly."
             )
-            longer_clip = await tts.synthesize_cached(longer_text, "en", voice, None, 1.0, storage)
+            longer_clip = await tts.synthesize_cached(
+                longer_text, "en", voice, "(calm, measured, natural)", storage
+            )
             new_norm = normalize_wav_ebu_r128(longer_clip.wav_bytes)
             new_line1_ms = round(new_norm.size * 1000 / 32_000)
             expected_delta_ms = new_line1_ms - old_line1_ms

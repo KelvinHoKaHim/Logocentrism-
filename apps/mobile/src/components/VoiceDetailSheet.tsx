@@ -14,9 +14,8 @@ import {
 } from 'react-native';
 
 import { apiClient } from '@/api/client';
-import type { EmotionClipResponse, VoiceResponse } from '@/api/generated';
+import type { VoiceResponse } from '@/api/generated';
 import { playPreviewUrl, stopPreviewAudio, unlockPreviewAudio } from '@/audio/webPreviewPlayer';
-import { WaveformTrimmer } from '@/components/WaveformTrimmer';
 import { useTheme } from '@/theme/ThemeProvider';
 
 type EmotionSlot = 'neutral' | 'warm' | 'tense' | 'sad' | 'excited';
@@ -73,18 +72,14 @@ export function VoiceDetailSheet({
   const { colors } = useTheme();
   const [name, setName] = useState<string>('');
   const [testSentence, setTestSentence] = useState<string>(DEFAULT_SENTENCES.yue);
-  const [testSlot, setTestSlot] = useState<EmotionSlot>('neutral');
+  const [stylePrompt, setStylePrompt] = useState<string>('(calm, measured, natural)');
   const [previewing, setPreviewing] = useState<boolean>(false);
-  const [playingSlot, setPlayingSlot] = useState<EmotionSlot | null>(null);
-  const [editingSlot, setEditingSlot] = useState<EmotionSlot | null>(null);
   const [savingName, setSavingName] = useState<boolean>(false);
   const customEditedRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (voice) {
       setName(voice.name);
-      setEditingSlot(null);
-      setPlayingSlot(null);
       if (!customEditedRef.current) {
         setTestSentence(DEFAULT_SENTENCES[getVoicePrimaryLang(voice)]);
       }
@@ -97,18 +92,12 @@ export function VoiceDetailSheet({
   useEffect(() => {
     if (!visible) {
       stopPreviewAudio();
-      setPlayingSlot(null);
       setPreviewing(false);
     }
   }, [visible]);
 
   if (!voice) {
     return null;
-  }
-
-  const clipBySlot = new Map<string, EmotionClipResponse>();
-  for (const clip of voice.emotion_clips ?? []) {
-    clipBySlot.set(clip.slot, clip);
   }
 
   const reportError = (title: string, err: unknown) => {
@@ -136,51 +125,19 @@ export function VoiceDetailSheet({
   const handlePreview = async () => {
     // Unlock iOS Safari audio synchronously inside the tap gesture before awaiting network calls.
     unlockPreviewAudio();
-    setPlayingSlot(null);
     setPreviewing(true);
     try {
       const text = testSentence.trim() || DEFAULT_SENTENCES[getVoicePrimaryLang(voice)];
       const resp = await apiClient.previewVoice(voice.id, {
         text,
         lang: inferPreviewLang(text, voice),
-        emotion_slot: testSlot,
-        speed_factor: 1.0,
+        style_prompt: stylePrompt,
       });
       await playPreviewUrl(resp.audio_url, () => setPreviewing(false));
     } catch (err) {
       setPreviewing(false);
       reportError('Preview failed', err);
     }
-  };
-
-  const handleToggleSlotClip = async (slot: EmotionSlot, clip: EmotionClipResponse) => {
-    if (playingSlot === slot) {
-      stopPreviewAudio();
-      setPlayingSlot(null);
-      return;
-    }
-    if (!clip.audio_url) {
-      reportError('Clip unavailable', 'No reference audio file found for this emotion slot.');
-      return;
-    }
-    unlockPreviewAudio();
-    setPreviewing(false);
-    setPlayingSlot(slot);
-    try {
-      await playPreviewUrl(clip.audio_url, () => setPlayingSlot(null));
-    } catch (err) {
-      setPlayingSlot(null);
-      reportError('Clip playback failed', err);
-    }
-  };
-
-  const handleClipSaved = (savedClip: EmotionClipResponse) => {
-    const existing = (voice.emotion_clips ?? []).filter((c) => c.slot !== savedClip.slot);
-    onVoiceUpdated({
-      ...voice,
-      emotion_clips: [...existing, savedClip],
-    });
-    setEditingSlot(null);
   };
 
   return (
@@ -229,21 +186,28 @@ export function VoiceDetailSheet({
                 multiline
                 style={[styles.previewInput, { color: colors.primaryInk }]}
               />
+              <TextInput
+                value={stylePrompt}
+                onChangeText={setStylePrompt}
+                placeholder="(calm, measured, natural)"
+                placeholderTextColor={colors.mutedInk}
+                style={[styles.previewInput, { color: colors.primaryInk }]}
+              />
               <View style={styles.previewFooter}>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
                   {SLOTS.map((s) => (
                     <Pressable
                       key={s.key}
-                      onPress={() => setTestSlot(s.key)}
+                      onPress={() => setStylePrompt(`(${s.key}, natural delivery)`)}
                       style={[
                         styles.miniChip,
-                        { backgroundColor: testSlot === s.key ? colors.brandAccent : colors.chipBg },
+                        { backgroundColor: colors.chipBg },
                       ]}
                     >
                       <Text
                         style={[
                           styles.miniChipText,
-                          { color: testSlot === s.key ? '#FFFFFF' : colors.primaryInk },
+                          { color: colors.primaryInk },
                         ]}
                       >
                         {s.label}
@@ -265,91 +229,12 @@ export function VoiceDetailSheet({
               </View>
             </View>
 
-            <Text style={[styles.label, { color: colors.mutedInk }]}>
-              EMOTION REFERENCE BANK ({clipBySlot.size}/5)
+            <Text style={[styles.label, { color: colors.mutedInk }]}>LORA STATUS</Text>
+            <Text style={[styles.clipRefText, { color: colors.primaryInk }]}>
+              {voice.model_type === 'lora_voxcpm2'
+                ? `LoRA adapter v${voice.lora_version ?? 1} (${voice.training_status})`
+                : `Zero-shot / ${voice.training_status}`}
             </Text>
-
-            {SLOTS.map((slot) => {
-              const clip = clipBySlot.get(slot.key);
-              const isEditing = editingSlot === slot.key;
-              const isPlayingClip = playingSlot === slot.key;
-              return (
-                <View
-                  key={slot.key}
-                  style={[styles.slotCard, { backgroundColor: colors.canvas, borderColor: colors.border }]}
-                >
-                  <View style={styles.slotHeader}>
-                    <View style={styles.slotTitleWrap}>
-                      <View
-                        style={[
-                          styles.slotDot,
-                          { backgroundColor: clip ? colors.success : colors.mutedInk },
-                        ]}
-                      />
-                      <Text style={[styles.slotName, { color: colors.primaryInk }]}>
-                        {slot.label}
-                        {slot.required ? ' [Required]' : ''}
-                      </Text>
-                    </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      {clip?.audio_url && (
-                        <Pressable
-                          onPress={() => void handleToggleSlotClip(slot.key, clip)}
-                          style={[
-                            styles.trimToggle,
-                            {
-                              backgroundColor: isPlayingClip ? colors.brandAccent : colors.chipBg,
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              gap: 4,
-                            },
-                          ]}
-                          accessibilityLabel={`${isPlayingClip ? 'Stop' : 'Play'} ${slot.label} clip`}
-                        >
-                          <Ionicons
-                            name={isPlayingClip ? 'stop' : 'play'}
-                            size={12}
-                            color={isPlayingClip ? '#FFFFFF' : colors.primaryInk}
-                          />
-                          <Text
-                            style={[
-                              styles.trimToggleText,
-                              { color: isPlayingClip ? '#FFFFFF' : colors.primaryInk },
-                            ]}
-                          >
-                            {isPlayingClip ? 'Stop' : 'Play'}
-                          </Text>
-                        </Pressable>
-                      )}
-                      <Pressable
-                        onPress={() => setEditingSlot(isEditing ? null : slot.key)}
-                        style={[styles.trimToggle, { backgroundColor: colors.chipBg }]}
-                      >
-                        <Text style={[styles.trimToggleText, { color: colors.primaryInk }]}>
-                          {isEditing ? 'Close' : clip ? 'Trim / Edit' : 'Add Clip'}
-                        </Text>
-                      </Pressable>
-                    </View>
-                  </View>
-
-                  {clip && !isEditing && (
-                    <Text style={[styles.clipRefText, { color: colors.mutedInk }]} numberOfLines={2}>
-                      {clip.ref_lang.toUpperCase()} · {(clip.duration_ms / 1000).toFixed(1)}s — {clip.ref_text}
-                    </Text>
-                  )}
-
-                  {isEditing && (
-                    <WaveformTrimmer
-                      voiceId={voice.id}
-                      slot={slot.key}
-                      initialClip={clip}
-                      onSaved={handleClipSaved}
-                      onCancel={() => setEditingSlot(null)}
-                    />
-                  )}
-                </View>
-              );
-            })}
           </ScrollView>
         </Pressable>
       </Pressable>

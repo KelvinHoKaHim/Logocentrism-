@@ -22,8 +22,8 @@ from app.services.audio_master import (
     TARGET_LUFS,
     normalize_wav_ebu_r128,
 )
-from app.services.tts.base import EmotionClipConfig, TTSProvider, VoiceConfig
-from app.services.tts.runpod_gptsovits import (
+from app.services.tts.base import TTSProvider, VoiceConfig
+from app.services.tts.runpod_voxcpm import (
     RUNPOD_REST_API_BASE,
     RUNPOD_USER_AGENT,
     RunPodDispatchError,
@@ -51,9 +51,8 @@ class BenchmarkLineSpec(BaseModel):
     lang: Literal["en", "zh", "yue"]
     voice_id: uuid.UUID
     voice_name: str
-    model_type: Literal["zero_shot", "finetuned_v2pro"] = "finetuned_v2pro"
-    emotion_slot: Literal["neutral", "warm", "tense", "sad", "excited"] = "neutral"
-    speed_factor: float = 1.0
+    model_type: Literal["zero_shot", "lora_voxcpm2"] = "lora_voxcpm2"
+    style_prompt: str = "(calm, measured, natural)"
     text: str
     ref_text: str
 
@@ -65,8 +64,7 @@ BENCHMARK_10_LINES: list[BenchmarkLineSpec] = [
         lang="en",
         voice_id=ARTHUR_VOICE_ID,
         voice_name="Arthur Pendelton",
-        emotion_slot="neutral",
-        speed_factor=0.98,
+        style_prompt="(calm, measured, natural)",
         text=(
             "In Ch. 4, we examine why central banks struggled to anchor inflation "
             "expectations during the 1970s energy shock."
@@ -82,8 +80,7 @@ BENCHMARK_10_LINES: list[BenchmarkLineSpec] = [
         lang="en",
         voice_id=ARTHUR_VOICE_ID,
         voice_name="Arthur Pendelton",
-        emotion_slot="warm",
-        speed_factor=1.0,
+        style_prompt="(warm, intimate, gentle)",
         text=(
             "Crucially, institutional credibility is built over decades "
             "yet can erode in a single reckless fiscal quarter."
@@ -96,8 +93,7 @@ BENCHMARK_10_LINES: list[BenchmarkLineSpec] = [
         lang="en",
         voice_id=ARTHUR_VOICE_ID,
         voice_name="Arthur Pendelton",
-        emotion_slot="neutral",
-        speed_factor=1.02,
+        style_prompt="(calm, measured, slight emphasis on key concept)",
         text=(
             "Between 1973 and 1981, real output slowed by 2.4 percent while "
             "benchmark yields climbed above Dr. Burns's earlier forecasts."
@@ -113,8 +109,7 @@ BENCHMARK_10_LINES: list[BenchmarkLineSpec] = [
         lang="zh",
         voice_id=MINGXUAN_VOICE_ID,
         voice_name="Mingxuan Zhou (周明軒)",
-        emotion_slot="neutral",
-        speed_factor=0.98,
+        style_prompt="(calm, measured, natural)",
         text="窗外的雨声渐渐低沉下来，老城石板路在夜色里泛起微弱的冷光。",
         ref_text="窗外的雨势渐渐平稳下来，书桌上的旧地图在台灯下泛出淡淡的光泽。",
     ),
@@ -125,8 +120,7 @@ BENCHMARK_10_LINES: list[BenchmarkLineSpec] = [
         voice_id=WANQING_VOICE_ID,
         voice_name="Wanqing Su (蘇婉清)",
         model_type="zero_shot",
-        emotion_slot="sad",
-        speed_factor=0.95,
+        style_prompt="(sad, low, measured)",
         text="我把那封没寄出的信收进抽屉，终究还是没敢回头看你一眼。",
         ref_text="信纸折好了又打开，终究还是没能写下最后那句告别。",
     ),
@@ -136,8 +130,7 @@ BENCHMARK_10_LINES: list[BenchmarkLineSpec] = [
         lang="yue",
         voice_id=CHI_YUEN_VOICE_ID,
         voice_name="Chi-Yuen Chan (陳志遠)",
-        emotion_slot="neutral",
-        speed_factor=0.98,
+        style_prompt="(calm, measured, natural)",
         text="維多利亞港的夜霧緩緩散開，遠處渡輪的汽笛聲在海面上迴盪。",
         ref_text="雨點打喺渡輪碼頭嘅玻璃上，遠處維港嘅燈光慢慢散開。",
     ),
@@ -147,8 +140,7 @@ BENCHMARK_10_LINES: list[BenchmarkLineSpec] = [
         lang="yue",
         voice_id=CHI_YUEN_VOICE_ID,
         voice_name="Chi-Yuen Chan (陳志遠)",
-        emotion_slot="tense",
-        speed_factor=0.96,
+        style_prompt="(tense, restrained, slightly faster)",
         text="他凝視著桌上那份泛黃的檔案，明白今夜再也沒有退縮的餘地。",
         ref_text="你唔使再講，件事比我想像中更加複雜，我自己處理。",
     ),
@@ -158,8 +150,7 @@ BENCHMARK_10_LINES: list[BenchmarkLineSpec] = [
         lang="yue",
         voice_id=CHI_YUEN_VOICE_ID,
         voice_name="Chi-Yuen Chan (陳志遠)",
-        emotion_slot="warm",
-        speed_factor=1.0,
+        style_prompt="(warm, intimate, gentle)",
         text="經歷漫長風雨之後，人們才學會珍惜眼前這盞安穩的燈火。",
         ref_text="返到嚟就好喇，唔使急，慢慢坐低飲啖熱茶先。",
     ),
@@ -169,8 +160,7 @@ BENCHMARK_10_LINES: list[BenchmarkLineSpec] = [
         lang="yue",
         voice_id=HIU_TUNG_VOICE_ID,
         voice_name="Hiu-Tung Lam (林曉彤)",
-        emotion_slot="warm",
-        speed_factor=1.0,
+        style_prompt="(warm, intimate, gentle)",
         text="唔緊要呀，我同你一齊 check 一次份 draft，實趕得切個 deadline。",
         ref_text="唔緊要呀，我同你一齊睇一次份 draft，實會諗到辦法。",
     ),
@@ -180,8 +170,7 @@ BENCHMARK_10_LINES: list[BenchmarkLineSpec] = [
         lang="yue",
         voice_id=HIU_TUNG_VOICE_ID,
         voice_name="Hiu-Tung Lam (林曉彤)",
-        emotion_slot="excited",
-        speed_factor=1.02,
+        style_prompt="(excited, bright, quicker cadence)",
         text="等陣先！你睇下個 harbor schedule，最後一班 ferry 仲有十分鐘開。",
         ref_text="你快啲過嚟睇！個展覽嘅光影效果靚到好似電影一樣。",
     ),
@@ -229,7 +218,7 @@ class BenchmarkReport(BaseModel):
 async def deploy_serverless_endpoint(
     *,
     image_name: str,
-    endpoint_name: str = "audiobook-gptsovits-v2pro",
+    endpoint_name: str = "audiobook-voxcpm2",
     gpu_ids: str = "ADA_24,AMPERE_24",
     workers_min: int = 0,
     workers_max: int = 3,
@@ -368,22 +357,8 @@ async def run_ten_line_benchmark(
             voice_id=spec.voice_id,
             name=spec.voice_name,
             model_type=spec.model_type,
-            gpt_ckpt_r2_key=(
-                f"voices/{spec.voice_id}/weights/gpt.ckpt"
-                if spec.model_type == "finetuned_v2pro"
-                else None
-            ),
-            sovits_pth_r2_key=(
-                f"voices/{spec.voice_id}/weights/sovits.pth"
-                if spec.model_type == "finetuned_v2pro"
-                else None
-            ),
-        )
-        emotion_cfg = EmotionClipConfig(
-            slot=spec.emotion_slot,
-            r2_wav_key=f"voices/{spec.voice_id}/emotions/{spec.emotion_slot}.wav",
-            ref_text=spec.ref_text,
-            ref_lang=spec.lang,
+            lora_version=1 if spec.model_type == "lora_voxcpm2" else 0,
+            model_version="voxcpm2-1.0",
         )
 
         t0 = time.perf_counter()
@@ -391,8 +366,7 @@ async def run_ten_line_benchmark(
             text=spec.text,
             lang=spec.lang,
             voice_config=voice_cfg,
-            emotion_clip=emotion_cfg,
-            speed_factor=spec.speed_factor,
+            style_prompt=spec.style_prompt,
         )
         measured_wall = time.perf_counter() - t0
         wall_s = (

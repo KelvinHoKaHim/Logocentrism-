@@ -22,8 +22,10 @@ class Settings(BaseSettings):
     storage_mode: Literal["local", "r2"] = "local"
     local_storage_path: str = "./.storage_local"
     llm_mode: Literal["mock", "qwen", "openrouter"] = "mock"
-    tts_provider: Literal["mock", "edge", "runpod", "runpod_gptsovits"] = "mock"
-    tts_model_version: str = "gptsovits-v2pro-1.0"
+    tts_provider: Literal[
+        "mock", "edge", "runpod", "runpod_gptsovits", "runpod_voxcpm", "doubao"
+    ] = "mock"
+    tts_model_version: str = "voxcpm2-1.0"
     auto_seed_demo: bool = True
     job_execution_mode: Literal["inline", "arq"] = "inline"
     web_dist_path: str = ""
@@ -67,6 +69,15 @@ class Settings(BaseSettings):
     runpod_training_gpu_type: str = "NVIDIA L4"
     runpod_webhook_secret: str = ""
     public_webhook_base_url: str = ""
+
+    # Optional Doubao Seed-TTS 3.0 plug-in
+    doubao_api_key: str = ""
+    doubao_base_url: str = ""
+    doubao_model: str = "seed-tts-3.0"
+
+    # Generative SFX fallback (ElevenLabs / Stable Audio)
+    elevenlabs_api_key: str = ""
+    generative_sfx_enabled: bool = False
 
     # Cost guardrails
     max_book_estimated_cost_usd: float = 3.00

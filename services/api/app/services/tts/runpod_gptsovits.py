@@ -13,7 +13,6 @@ import httpx
 from app.config import Settings, get_settings
 from app.services.storage import (
     StorageBackend,
-    voice_emotion_key,
     voice_gpt_weights_key,
     voice_sovits_weights_key,
 )
@@ -25,6 +24,67 @@ from app.services.tts.base import (
 )
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
+_STYLE_SLOT_MARKERS: tuple[tuple[str, str], ...] = (
+    ("warm", "warm"),
+    ("tense", "tense"),
+    ("sad", "sad"),
+    ("excited", "excited"),
+)
+_VALID_EMOTION_SLOTS = frozenset({"neutral", "warm", "tense", "sad", "excited"})
+
+
+def _slot_from_style(style_prompt: str) -> str:
+    lowered = style_prompt.lower()
+    for marker, mapped in _STYLE_SLOT_MARKERS:
+        if marker in lowered:
+            return mapped
+    return "neutral"
+
+
+def resolve_slot_and_speed(
+    style_prompt: str,
+    emotion_slot: str | None = None,
+) -> tuple[str, float]:
+    """Prefer an explicit emotion_slot; tense lines use main's 0.95 speed."""
+    slot = emotion_slot if emotion_slot in _VALID_EMOTION_SLOTS else _slot_from_style(style_prompt)
+    speed = 0.95 if slot == "tense" else 1.0
+    return slot, speed
+
+
+def resolve_emotion_clip(
+    voice_config: VoiceConfig,
+    style_prompt: str,
+    lang: str,
+    emotion_slot: str | None = None,
+) -> EmotionClipConfig:
+    """Pick a stored emotion clip, else the tagged ref WAV — never a key tagging did not write."""
+    slot, _speed = resolve_slot_and_speed(style_prompt, emotion_slot)
+    by_slot = {clip.slot: clip for clip in voice_config.emotion_clips}
+    chosen = by_slot.get(slot) or by_slot.get("neutral")
+    if chosen is not None:
+        return EmotionClipConfig(
+            slot=chosen.slot,
+            r2_wav_key=chosen.r2_wav_key,
+            ref_text=chosen.ref_text,
+            ref_lang=chosen.ref_lang,
+        )
+    return EmotionClipConfig(
+        slot=slot,
+        r2_wav_key=voice_config.ref_wav_r2_key or "",
+        ref_text=voice_config.ref_text,
+        ref_lang=voice_config.ref_lang or lang,
+    )
+
+
+def _emotion_from_style(
+    style_prompt: str,
+    voice_config: VoiceConfig,
+    lang: str,
+    emotion_slot: str | None = None,
+) -> EmotionClipConfig:
+    return resolve_emotion_clip(voice_config, style_prompt, lang, emotion_slot=emotion_slot)
+
+
 RUNPOD_API_BASE = "https://api.runpod.ai/v2"
 RUNPOD_REST_API_BASE = "https://api.runpod.io/v2"
 RUNPOD_USER_AGENT = "runpod-python/2.5.0"
@@ -55,10 +115,18 @@ def format_line_payload(
         "emotion_r2_wav_key": (
             emotion_clip.r2_wav_key
             if emotion_clip is not None
-            else voice_emotion_key(voice_config.voice_id, slot)
+            else (voice_config.ref_wav_r2_key or "")
         ),
-        "ref_text": emotion_clip.ref_text if emotion_clip is not None else "",
-        "ref_lang": emotion_clip.ref_lang if emotion_clip is not None else lang,
+        "ref_text": (
+            emotion_clip.ref_text
+            if emotion_clip is not None
+            else voice_config.ref_text
+        ),
+        "ref_lang": (
+            emotion_clip.ref_lang
+            if emotion_clip is not None
+            else (voice_config.ref_lang or lang)
+        ),
         "gpt_ckpt_r2_key": voice_config.gpt_ckpt_r2_key,
         "sovits_pth_r2_key": voice_config.sovits_pth_r2_key,
     }
@@ -133,9 +201,16 @@ class RunPodGPTSoVITSProvider(TTSProvider):
         text: str,
         lang: str,
         voice_config: VoiceConfig,
-        emotion_clip: EmotionClipConfig | None,
-        speed_factor: float,
+        style_prompt: str,
+        emotion_slot: str | None = None,
+        speed_factor: float = 1.0,
     ) -> bytes:
+        emotion_clip = resolve_emotion_clip(
+            voice_config,
+            style_prompt,
+            lang,
+            emotion_slot=emotion_slot,
+        )
         line_payload = format_line_payload(
             line_id=uuid.uuid4(),
             text=text,
@@ -164,10 +239,10 @@ class RunPodGPTSoVITSProvider(TTSProvider):
                 return self.storage.get_bytes(r2_key)
 
         expected_hash = compute_clip_hash(
-            normalized_text=text,
+            spoken_text=text,
             voice_id=voice_config.voice_id,
-            emotion_slot=emotion_clip.slot if emotion_clip else "neutral",
-            speed_factor=speed_factor,
+            lora_version=voice_config.lora_version,
+            style_prompt=style_prompt,
             model_version=voice_config.model_version or self.model_version,
         )
         fallback_key = f"clips/{expected_hash}.wav"

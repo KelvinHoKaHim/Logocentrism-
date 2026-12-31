@@ -177,6 +177,4 @@ VALUES
     ('00000000-0000-4000-8000-000000001603', '00000000-0000-4000-8000-000000000106', 'sad',     'voices/00000000-0000-4000-8000-000000000106/emotions/sad.wav',     '信纸折好了又打开，终究还是没能写下最后那句告别。', 'zh', 5400)
 ON CONFLICT (voice_id, slot) DO UPDATE SET
     r2_wav_key = EXCLUDED.r2_wav_key,
-    ref_text = EXCLUDED.ref_text,
-    ref_lang = EXCLUDED.ref_lang,
     duration_ms = EXCLUDED.duration_ms;

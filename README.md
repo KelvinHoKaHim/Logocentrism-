@@ -16,7 +16,7 @@ Cross-platform mobile audiobook creation and playback app converting PDF and EPU
 ├── apps/mobile/                     # React Native (Expo Router, TypeScript) client
 ├── services/
 │   ├── api/                         # FastAPI, SQLAlchemy 2.0 async, ARQ, Qwen, audio mastering
-│   └── tts-worker/                  # Stateless RunPod Serverless GPT-SoVITS v2Pro handler
+│   └── tts-worker/                  # Stateless RunPod Serverless VoxCPM 2 (Nano-vLLM) handler
 └── shared/schemas/                  # Shared OpenAPI / JSON schemas
 ```
 

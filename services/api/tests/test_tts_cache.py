@@ -9,12 +9,7 @@ from pathlib import Path
 import soundfile as sf
 
 from app.services.storage import LocalDiskStorageBackend
-from app.services.tts import (
-    EmotionClipConfig,
-    MockTTSProvider,
-    VoiceConfig,
-    compute_clip_hash,
-)
+from app.services.tts import MockTTSProvider, VoiceConfig, compute_clip_hash
 
 
 async def test_tts_cache_hits_on_identical_inputs_and_invalidates_on_change(
@@ -25,29 +20,23 @@ async def test_tts_cache_hits_on_identical_inputs_and_invalidates_on_change(
     voice = VoiceConfig(
         voice_id=uuid.UUID("00000000-0000-4000-8000-000000000103"),
         name="Chi-Yuen Chan",
-        model_version="gptsovits-v2pro-1.0",
+        lora_version=1,
+        model_version="voxcpm2-1.0",
     )
-    emotion = EmotionClipConfig(
-        slot="tense",
-        r2_wav_key=f"voices/{voice.voice_id}/emotions/tense.wav",
-        ref_text="Ref text",
-        ref_lang="yue",
-    )
+    style = "(广东话, low tense whisper, slightly faster)"
 
     first = await provider.synthesize_cached(
         text="你唔使再講，我自己處理。",
         lang="yue",
         voice_config=voice,
-        emotion_clip=emotion,
-        speed_factor=0.95,
+        style_prompt=style,
         storage=storage,
     )
     second = await provider.synthesize_cached(
         text="你唔使再講，我自己處理。",
         lang="yue",
         voice_config=voice,
-        emotion_clip=emotion,
-        speed_factor=0.95,
+        style_prompt=style,
         storage=storage,
     )
 
@@ -59,28 +48,22 @@ async def test_tts_cache_hits_on_identical_inputs_and_invalidates_on_change(
     assert first.r2_key == f"clips/{first.clip_hash}.wav"
     assert storage.object_exists(first.r2_key) is True
 
-    # Duration is valid 32 kHz mono PCM WAV
     samples, sr = sf.read(io.BytesIO(first.wav_bytes))
     assert sr == 32_000
     assert len(samples) / sr >= 0.65
 
-    # Changing speed_factor, emotion, or model_version invalidates the cache key
-    assert compute_clip_hash("hi", voice.voice_id, "tense", 0.95, "v1") != compute_clip_hash(
-        "hi", voice.voice_id, "tense", 1.05, "v1"
+    assert compute_clip_hash("hi", voice.voice_id, 1, "(calm)", "v1") != compute_clip_hash(
+        "hi", voice.voice_id, 1, "(tense)", "v1"
     )
-    assert compute_clip_hash("hi", voice.voice_id, "tense", 0.95, "v1") != compute_clip_hash(
-        "hi", voice.voice_id, "warm", 0.95, "v1"
-    )
-    assert compute_clip_hash("hi", voice.voice_id, "tense", 0.95, "v1") != compute_clip_hash(
-        "hi", voice.voice_id, "tense", 0.95, "v2"
+    assert compute_clip_hash("hi", voice.voice_id, 1, "(calm)", "v1") != compute_clip_hash(
+        "hi", voice.voice_id, 2, "(calm)", "v1"
     )
 
     third = await provider.synthesize_cached(
         text="你唔使再講，我自己處理。",
         lang="yue",
         voice_config=voice,
-        emotion_clip=emotion,
-        speed_factor=1.05,
+        style_prompt="(calm, measured, natural)",
         storage=storage,
     )
     assert third.cache_hit is False

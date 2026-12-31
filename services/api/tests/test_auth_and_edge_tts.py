@@ -25,7 +25,7 @@ from app.db.seed import seed_starter_voices
 from app.db.session import get_db_session
 from app.main import create_app
 from app.services.storage import LocalDiskStorageBackend
-from app.services.tts import EdgeTTSProvider, EmotionClipConfig, VoiceConfig
+from app.services.tts import EdgeTTSProvider, VoiceConfig
 from app.services.tts.edge_provider import compute_prosody, select_edge_voice
 from app.tasks.pipeline import get_storage_dep, get_tts_provider_dep
 from tests.test_api_e2e import _build_wav_bytes
@@ -159,12 +159,12 @@ def test_production_guest_catalog_and_private_isolation(tmp_path: Path) -> None:
             starter_id = voices[0]["id"]
             ok_prev = client.post(
                 f"/v1/voices/{starter_id}/preview",
-                json={"text": "Hello", "lang": "en", "emotion_slot": "neutral"},
+                json={"text": "Hello", "lang": "en", "style_prompt": "(calm, measured, natural)"},
             )
             assert ok_prev.status_code == 200
             priv_prev = client.post(
                 f"/v1/voices/{private_voice_id}/preview",
-                json={"text": "Hello", "lang": "en", "emotion_slot": "neutral"},
+                json={"text": "Hello", "lang": "en", "style_prompt": "(calm, measured, natural)"},
             )
             assert priv_prev.status_code == 401
 
@@ -257,13 +257,7 @@ def test_edge_tts_provider_voice_selection_prosody_and_factory() -> None:
             "Evening fog drifted across the pier.",
             "en",
             arthur,
-            EmotionClipConfig(
-                slot="warm",
-                r2_wav_key="voices/x/warm.wav",
-                ref_text="ref",
-                ref_lang="en",
-            ),
-            1.0,
+            "(warm, intimate, gentle)",
         )
     )
     assert out[:4] == b"RIFF"

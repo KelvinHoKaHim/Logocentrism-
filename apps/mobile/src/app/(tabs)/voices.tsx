@@ -17,6 +17,8 @@ type VoiceFilterKey =
   | 'all'
   | 'mine'
   | 'trained'
+  | 'zero_shot'
+  | 'lora'
   | 'yue'
   | 'en'
   | 'zh'
@@ -28,7 +30,8 @@ type VoiceFilterKey =
 const FILTER_CHIPS: { key: VoiceFilterKey; label: string }[] = [
   { key: 'all', label: 'All' },
   { key: 'mine', label: 'My Voices' },
-  { key: 'trained', label: 'Trained' },
+  { key: 'trained', label: 'LoRA Trained' },
+  { key: 'zero_shot', label: 'Zero-Shot' },
   { key: 'yue', label: 'Cantonese' },
   { key: 'en', label: 'English' },
   { key: 'zh', label: 'Mandarin' },
@@ -79,7 +82,10 @@ export default function VoicesScreen() {
         case 'mine':
           return !voice.is_starter;
         case 'trained':
-          return voice.model_type === 'finetuned_v2pro';
+        case 'lora':
+          return voice.model_type === 'lora_voxcpm2';
+        case 'zero_shot':
+          return voice.model_type === 'zero_shot';
         case 'yue':
           return langs.includes('yue');
         case 'en':
@@ -121,8 +127,7 @@ export default function VoicesScreen() {
           const preview = await apiClient.previewVoice(voice.id, {
             text: 'Rain drummed against the ferry terminal glass.',
             lang: 'en',
-            emotion_slot: 'neutral',
-            speed_factor: 1.0,
+            style_prompt: '(calm, measured, natural)',
           });
           url = preview.audio_url;
         } catch {

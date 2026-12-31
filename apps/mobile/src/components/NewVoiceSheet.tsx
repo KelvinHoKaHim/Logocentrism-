@@ -118,7 +118,7 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
     setAccentDialect(typeof profile.accent_dialect === 'string' ? profile.accent_dialect : '');
     const tags = Array.isArray(profile.timbre_tags) ? profile.timbre_tags.map(String) : ['warm'];
     setTimbreText(tags.join(', '));
-    const clipText = voice.emotion_clips?.[0]?.ref_text ?? '';
+    const clipText = '';
     setEditedRefText(clipText);
     setInitialRefText(clipText);
     setStep('review');
@@ -243,21 +243,6 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
     };
 
     try {
-      const neutralClip = draftVoice.emotion_clips?.[0];
-      const nextRefText = editedRefText.trim();
-      let savedClips = draftVoice.emotion_clips ?? [];
-      if (neutralClip && nextRefText !== initialRefText.trim()) {
-        const updatedClip = await apiClient.upsertEmotionClip(draftVoice.id, 'neutral', {
-          r2_wav_key: neutralClip.r2_wav_key,
-          ref_text: nextRefText,
-          ref_lang: langsDetected[0] ?? lang,
-          duration_ms: neutralClip.duration_ms,
-        });
-        savedClips = [
-          updatedClip,
-          ...savedClips.filter((c) => c.slot !== 'neutral'),
-        ];
-      }
       let saved = await apiClient.updateVoice(draftVoice.id, {
         name: voiceName.trim() || draftVoice.name,
         profile_json: updatedProfile,
@@ -265,10 +250,7 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
       if (shouldTrain) {
         saved = await apiClient.trainVoice(draftVoice.id);
       }
-      onVoiceCreated({
-        ...saved,
-        emotion_clips: saved.emotion_clips?.length ? saved.emotion_clips : savedClips,
-      });
+      onVoiceCreated(saved);
       resetAndClose();
     } catch (err) {
       notify('Save failed', err instanceof Error ? err.message : String(err));
@@ -281,7 +263,9 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
     ? Math.max(0.08, Math.min(1, (meteringDb + 60) / 60))
     : 0.04;
   const elapsedSec = Math.round((recorderState.durationMillis ?? 0) / 1000);
-  const neutralClip = draftVoice?.emotion_clips?.[0] ?? null;
+  const clipSummary = editedRefText.trim()
+    ? `${(langsDetected[0] ?? lang).toUpperCase()} · reference ready`
+    : 'No reference transcript yet';
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={resetAndClose}>
@@ -497,9 +481,7 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
                 </Pressable>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.clipMetaTitle, { color: colors.primaryInk }]}>
-                    {neutralClip
-                      ? `${neutralClip.ref_lang.toUpperCase()} · ${(neutralClip.duration_ms / 1000).toFixed(1)}s mastered`
-                      : 'Mastered neutral clip'}
+                    {clipSummary}
                   </Text>
                   <Text style={[styles.clipMetaSub, { color: colors.mutedInk }]}>
                     {draftVoice?.sample_url ? 'Tap play to verify extracted speech' : 'Clip ready'}

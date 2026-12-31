@@ -68,6 +68,7 @@ def _serialize_book(book: Book, storage: StorageBackend) -> BookResponse:
             rolling_summary=ch.rolling_summary,
             status=ch.status,  # type: ignore[arg-type]
             audio_r2_key=ch.audio_r2_key,
+            bgm_stem_r2_key=ch.bgm_stem_r2_key,
             sync_json_r2_key=ch.sync_json_r2_key,
             duration_ms=ch.duration_ms,
         )
@@ -87,6 +88,8 @@ def _serialize_book(book: Book, storage: StorageBackend) -> BookResponse:
         source_r2_key=book.source_r2_key,
         source_format=book.source_format,  # type: ignore[arg-type]
         mode=book.mode,  # type: ignore[arg-type]
+        soundscape_mode=book.soundscape_mode,  # type: ignore[arg-type]
+        tts_engine=book.tts_engine,  # type: ignore[arg-type]
         primary_lang=book.primary_lang,  # type: ignore[arg-type]
         cantonese_register=book.cantonese_register,  # type: ignore[arg-type]
         settings_json=book.settings_json,
@@ -155,6 +158,8 @@ async def create_book(
         source_r2_key=body.source_r2_key,
         source_format=body.source_format,
         mode=body.mode,
+        soundscape_mode=body.soundscape_mode,
+        tts_engine=body.tts_engine,
         primary_lang=body.primary_lang,
         cantonese_register=body.cantonese_register,
         settings_json=body.settings_json,
@@ -341,6 +346,7 @@ async def get_book_cast(
             line_count=ch.line_count,
             is_narrator=ch.is_narrator,
             bio_text=ch.bio_text,
+            voice_design_prompt=ch.voice_design_prompt,
             vocal_traits_json=ch.vocal_traits_json,
             assigned_voice_id=ch.assigned_voice_id,
             assigned_voice_name=ch.assigned_voice.name if ch.assigned_voice else None,
@@ -378,12 +384,19 @@ async def update_character_voice(
     if char is None or char.book_id != book_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Character not found.")
 
-    voice = await session.get(Voice, body.assigned_voice_id)
-    if voice is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
-
-    char.assigned_voice_id = voice.id
-    char.match_reason = body.match_reason or f"Manually assigned to {voice.name}."
+    voice_name = None
+    if body.assigned_voice_id is not None:
+        voice = await session.get(Voice, body.assigned_voice_id)
+        if voice is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
+        char.assigned_voice_id = voice.id
+        voice_name = voice.name
+        char.match_reason = body.match_reason or f"Manually assigned to {voice.name}."
+    if body.voice_design_prompt is not None:
+        char.voice_design_prompt = body.voice_design_prompt
+        if body.assigned_voice_id is None:
+            char.assigned_voice_id = None
+            char.match_reason = body.match_reason or "Auto Voice Design."
     await session.commit()
     await session.refresh(char)
 
@@ -395,9 +408,10 @@ async def update_character_voice(
         line_count=char.line_count,
         is_narrator=char.is_narrator,
         bio_text=char.bio_text,
+        voice_design_prompt=char.voice_design_prompt,
         vocal_traits_json=char.vocal_traits_json,
         assigned_voice_id=char.assigned_voice_id,
-        assigned_voice_name=voice.name,
+        assigned_voice_name=voice_name,
         match_reason=char.match_reason,
         accent_color_idx=0 if char.is_narrator else 1,
     )
@@ -452,9 +466,11 @@ async def get_chapter_script(
                 character_id=sl.character_id,
                 speaker_name=sl.character.canonical_name if sl.character else "Narrator",
                 is_narrator=sl.character.is_narrator if sl.character else True,
-                emotion_slot=sl.emotion_slot,  # type: ignore[arg-type]
-                speed_factor=sl.speed_factor,
+                style_prompt=sl.style_prompt,
                 pause_after_ms=sl.pause_after_ms,
+                scene_bgm_mood=sl.scene_bgm_mood,
+                scene_ambience=sl.scene_ambience,
+                sfx_cue=sl.sfx_cue_json,
                 pronunciation_override=sl.pronunciation_override,
                 clip_hash=sl.clip_hash,
                 start_ms=sl.start_ms,

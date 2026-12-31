@@ -9,16 +9,19 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from app.services.audio_master import ChapterSyncManifest
-from app.services.director.schemas import EmotionSlot
+from app.services.director.schemas import SfxCue
 from app.services.voice_tagger import VoiceProfile
 
 LangCode = Literal["en", "zh", "yue"]
+EmotionSlot = Literal["neutral", "warm", "tense", "sad", "excited"]
 LangHint = Literal["en", "zh", "yue", "mixed"]
-ModelType = Literal["zero_shot", "finetuned_v2pro"]
+ModelType = Literal["zero_shot", "lora_voxcpm2", "voice_design", "doubao_preset"]
 TrainingStatus = Literal["ready", "queued", "training", "failed"]
 BookMode = Literal["fiction", "nonfiction"]
+SoundscapeMode = Literal["clean", "audio_drama"]
+TtsEngine = Literal["voxcpm2", "doubao_pro"]
 SourceFormat = Literal["pdf", "epub"]
-CantoneseRegister = Literal["literary_yue", "colloquial_dialogue_yue"]
+CantoneseRegister = Literal["literary_yue", "adapted_yue"]
 BookStatus = Literal[
     "uploaded",
     "parsing",
@@ -80,10 +83,11 @@ class VoiceResponse(BaseModel):
     is_starter: bool
     model_type: ModelType
     training_status: TrainingStatus
-    gpt_ckpt_r2_key: str | None = None
-    sovits_pth_r2_key: str | None = None
+    ref_wav_r2_key: str | None = None
+    lora_r2_key: str | None = None
+    lora_version: int = 0
+    voice_design_prompt: str | None = None
     profile_json: dict[str, Any] = Field(default_factory=dict)
-    emotion_clips: list[EmotionClipResponse] = Field(default_factory=list)
     sample_url: str | None = None
     created_at: datetime
 
@@ -114,7 +118,8 @@ class UpsertEmotionClipRequest(BaseModel):
 class PreviewVoiceRequest(BaseModel):
     text: str = Field(min_length=1, max_length=300)
     lang: LangCode = "en"
-    emotion_slot: EmotionSlot = "neutral"
+    style_prompt: str = "(calm, measured, natural)"
+    emotion_slot: EmotionSlot | None = None
     speed_factor: float = Field(default=1.0, ge=0.85, le=1.15)
 
 
@@ -143,6 +148,8 @@ class CreateBookRequest(BaseModel):
     source_r2_key: str
     source_format: SourceFormat
     mode: BookMode = "fiction"
+    soundscape_mode: SoundscapeMode = "clean"
+    tts_engine: TtsEngine = "voxcpm2"
     primary_lang: LangCode = "en"
     cantonese_register: CantoneseRegister | None = "literary_yue"
     settings_json: dict[str, Any] = Field(default_factory=dict)
@@ -157,6 +164,7 @@ class ChapterSummaryResponse(BaseModel):
     rolling_summary: str | None = None
     status: ChapterStatus
     audio_r2_key: str | None = None
+    bgm_stem_r2_key: str | None = None
     sync_json_r2_key: str | None = None
     duration_ms: int | None = None
 
@@ -171,6 +179,8 @@ class BookResponse(BaseModel):
     source_r2_key: str
     source_format: SourceFormat
     mode: BookMode
+    soundscape_mode: SoundscapeMode = "clean"
+    tts_engine: TtsEngine = "voxcpm2"
     primary_lang: LangCode
     cantonese_register: CantoneseRegister | None = None
     settings_json: dict[str, Any] = Field(default_factory=dict)
@@ -190,6 +200,7 @@ class CharacterCastItemResponse(BaseModel):
     line_count: int
     is_narrator: bool
     bio_text: str | None = None
+    voice_design_prompt: str | None = None
     vocal_traits_json: dict[str, Any] = Field(default_factory=dict)
     assigned_voice_id: uuid.UUID | None = None
     assigned_voice_name: str | None = None
@@ -205,7 +216,8 @@ class BookCastResponse(BaseModel):
 
 
 class UpdateCharacterVoiceRequest(BaseModel):
-    assigned_voice_id: uuid.UUID
+    assigned_voice_id: uuid.UUID | None = None
+    voice_design_prompt: str | None = None
     match_reason: str | None = None
 
 
@@ -219,9 +231,11 @@ class ScriptLineResponse(BaseModel):
     character_id: uuid.UUID | None = None
     speaker_name: str = "Narrator"
     is_narrator: bool = True
-    emotion_slot: EmotionSlot
-    speed_factor: float
+    style_prompt: str = "(calm, measured, natural)"
     pause_after_ms: int
+    scene_bgm_mood: str | None = None
+    scene_ambience: str | None = None
+    sfx_cue: SfxCue | dict[str, Any] | None = None
     pronunciation_override: str | None = None
     clip_hash: str | None = None
     start_ms: int | None = None
@@ -293,6 +307,7 @@ class PlaybackResponse(BaseModel):
     chapter_id: uuid.UUID
     chapter_index: int
     audio_url: str
+    bgm_audio_url: str | None = None
     sync_json_url: str
     duration_ms: int
     sync_manifest: ChapterSyncManifest | None = None
@@ -300,10 +315,12 @@ class PlaybackResponse(BaseModel):
 
 class RegenerateLineRequest(BaseModel):
     character_id: uuid.UUID | None = None
+    style_prompt: str | None = None
     emotion_slot: EmotionSlot | None = None
     speed_factor: float | None = Field(default=None, ge=0.85, le=1.15)
     pause_after_ms: int | None = Field(default=None, ge=200, le=1500)
     pronunciation_override: str | None = None
+    sfx_cue: SfxCue | dict[str, Any] | None = None
 
 
 class RegenerateLineResponse(BaseModel):

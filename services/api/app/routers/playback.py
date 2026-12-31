@@ -75,6 +75,11 @@ async def get_chapter_playback(
         chapter_id=chapter_id,
         chapter_index=chapter.chapter_index,
         audio_url=storage.generate_presigned_get_url(chapter.audio_r2_key),
+        bgm_audio_url=(
+            storage.generate_presigned_get_url(chapter.bgm_stem_r2_key)
+            if chapter.bgm_stem_r2_key and storage.object_exists(chapter.bgm_stem_r2_key)
+            else None
+        ),
         sync_json_url=storage.generate_presigned_get_url(chapter.sync_json_r2_key),
         duration_ms=chapter.duration_ms or manifest.duration_ms,
         sync_manifest=manifest,
@@ -111,10 +116,16 @@ async def regenerate_line(
                 detail="Character does not belong to this book.",
             )
         sl.character_id = char.id
+    if body.style_prompt is not None:
+        sl.style_prompt = body.style_prompt
     if body.emotion_slot is not None:
         sl.emotion_slot = body.emotion_slot
     if body.speed_factor is not None:
         sl.speed_factor = body.speed_factor
+    if body.sfx_cue is not None:
+        sl.sfx_cue_json = (
+            body.sfx_cue.model_dump() if hasattr(body.sfx_cue, "model_dump") else body.sfx_cue
+        )
     if body.pause_after_ms is not None:
         sl.pause_after_ms = body.pause_after_ms
     if body.pronunciation_override is not None:
@@ -151,9 +162,11 @@ async def regenerate_line(
             character_id=updated_line.character_id,
             speaker_name=char_obj.canonical_name if char_obj else "Narrator",
             is_narrator=char_obj.is_narrator if char_obj else True,
-            emotion_slot=updated_line.emotion_slot,  # type: ignore[arg-type]
-            speed_factor=updated_line.speed_factor,
+            style_prompt=updated_line.style_prompt,
             pause_after_ms=updated_line.pause_after_ms,
+            scene_bgm_mood=updated_line.scene_bgm_mood,
+            scene_ambience=updated_line.scene_ambience,
+            sfx_cue=updated_line.sfx_cue_json,
             pronunciation_override=updated_line.pronunciation_override,
             clip_hash=updated_line.clip_hash,
             start_ms=updated_line.start_ms,

@@ -7,9 +7,22 @@ import { useTheme } from '@/theme/ThemeProvider';
 interface TypographySheetProps {
   visible: boolean;
   onClose: () => void;
+  bgmVolume?: number;
+  bgmMuted?: boolean;
+  hasBgmStem?: boolean;
+  onBgmVolumeChange?: (volume: number) => void;
+  onBgmMutedChange?: (muted: boolean) => void;
 }
 
-export function TypographySheet({ visible, onClose }: TypographySheetProps) {
+export function TypographySheet({
+  visible,
+  onClose,
+  bgmVolume = 0.35,
+  bgmMuted = false,
+  hasBgmStem = false,
+  onBgmVolumeChange,
+  onBgmMutedChange,
+}: TypographySheetProps) {
   const {
     colors,
     isDark,
@@ -29,7 +42,7 @@ export function TypographySheet({ visible, onClose }: TypographySheetProps) {
         >
           <View style={styles.handle} />
           <View style={styles.header}>
-            <Text style={[styles.title, { color: colors.primaryInk }]}>Typography & Theme</Text>
+            <Text style={[styles.title, { color: colors.primaryInk }]}>Aa & Audio Mix</Text>
             <Pressable onPress={onClose} hitSlop={8}>
               <Ionicons name="close" size={22} color={colors.mutedInk} />
             </Pressable>
@@ -92,6 +105,60 @@ export function TypographySheet({ visible, onClose }: TypographySheetProps) {
               color={colors.brandAccent}
             />
           </Pressable>
+
+          <Text style={[styles.label, { color: colors.mutedInk, marginTop: 18 }]}>AUDIO MIX</Text>
+          <Pressable
+            onPress={() => onBgmMutedChange?.(!bgmMuted)}
+            disabled={!hasBgmStem}
+            style={[
+              styles.themeRow,
+              {
+                borderColor: colors.border,
+                backgroundColor: colors.canvas,
+                opacity: hasBgmStem ? 1 : 0.55,
+              },
+            ]}
+          >
+            <Text style={[styles.themeLabel, { color: colors.primaryInk }]}>
+              {bgmMuted || !hasBgmStem ? 'BGM muted' : 'BGM on'}
+            </Text>
+            <Ionicons
+              name={bgmMuted || !hasBgmStem ? 'volume-mute' : 'musical-notes'}
+              size={18}
+              color={colors.brandAccent}
+            />
+          </Pressable>
+          <Text style={[styles.label, { color: colors.mutedInk, marginTop: 14 }]}>
+            BGM VOLUME ({Math.round(bgmVolume * 100)}%)
+          </Text>
+          <View style={styles.sizeRow}>
+            {[0, 0.25, 0.5, 0.75, 1].map((level) => {
+              const active = Math.abs(bgmVolume - level) < 0.02 && !bgmMuted;
+              return (
+                <Pressable
+                  key={level}
+                  disabled={!hasBgmStem}
+                  onPress={() => {
+                    onBgmMutedChange?.(false);
+                    onBgmVolumeChange?.(level);
+                  }}
+                  style={[
+                    styles.sizeBtn,
+                    { backgroundColor: active ? colors.primaryInk : colors.chipBg },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.sizeBtnText,
+                      { color: active ? colors.canvas : colors.primaryInk, fontSize: 12 },
+                    ]}
+                  >
+                    {Math.round(level * 100)}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
         </Pressable>
       </Pressable>
     </Modal>

@@ -417,13 +417,13 @@
         }
       }
     },
-    "/v1/voices/{voice_id}/emotions/{slot}": {
-      "put": {
+    "/v1/voices/{voice_id}/train": {
+      "post": {
         "tags": [
           "voices"
         ],
-        "summary": "Upsert Emotion Clip",
-        "operationId": "upsert_emotion_clip_v1_voices__voice_id__emotions__slot__put",
+        "summary": "Train Voice",
+        "operationId": "train_voice_v1_voices__voice_id__train_post",
         "parameters": [
           {
             "name": "voice_id",
@@ -433,15 +433,6 @@
               "type": "string",
               "format": "uuid",
               "title": "Voice Id"
-            }
-          },
-          {
-            "name": "slot",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Slot"
             }
           },
           {
@@ -477,23 +468,13 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpsertEmotionClipRequest"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/EmotionClipResponse"
+                  "$ref": "#/components/schemas/VoiceResponse"
                 }
               }
             }
@@ -511,13 +492,13 @@
         }
       }
     },
-    "/v1/voices/{voice_id}/train": {
+    "/v1/voices/{voice_id}/train-lora": {
       "post": {
         "tags": [
           "voices"
         ],
         "summary": "Train Voice",
-        "operationId": "train_voice_v1_voices__voice_id__train_post",
+        "operationId": "train_voice_v1_voices__voice_id__train_lora_post",
         "parameters": [
           {
             "name": "voice_id",
@@ -2215,6 +2196,24 @@
             ],
             "title": "Mode"
           },
+          "soundscape_mode": {
+            "type": "string",
+            "enum": [
+              "clean",
+              "audio_drama"
+            ],
+            "title": "Soundscape Mode",
+            "default": "clean"
+          },
+          "tts_engine": {
+            "type": "string",
+            "enum": [
+              "voxcpm2",
+              "doubao_pro"
+            ],
+            "title": "Tts Engine",
+            "default": "voxcpm2"
+          },
           "primary_lang": {
             "type": "string",
             "enum": [
@@ -2230,7 +2229,7 @@
                 "type": "string",
                 "enum": [
                   "literary_yue",
-                  "colloquial_dialogue_yue"
+                  "adapted_yue"
                 ]
               },
               {
@@ -2412,6 +2411,17 @@
             ],
             "title": "Audio R2 Key"
           },
+          "bgm_stem_r2_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bgm Stem R2 Key"
+          },
           "sync_json_r2_key": {
             "anyOf": [
               {
@@ -2459,6 +2469,11 @@
           "duration_ms": {
             "type": "integer",
             "title": "Duration Ms"
+          },
+          "soundscape_mode": {
+            "type": "string",
+            "title": "Soundscape Mode",
+            "default": "clean"
           },
           "lines": {
             "items": {
@@ -2519,6 +2534,17 @@
               }
             ],
             "title": "Bio Text"
+          },
+          "voice_design_prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice Design Prompt"
           },
           "vocal_traits_json": {
             "additionalProperties": true,
@@ -2627,6 +2653,24 @@
             "title": "Mode",
             "default": "fiction"
           },
+          "soundscape_mode": {
+            "type": "string",
+            "enum": [
+              "clean",
+              "audio_drama"
+            ],
+            "title": "Soundscape Mode",
+            "default": "clean"
+          },
+          "tts_engine": {
+            "type": "string",
+            "enum": [
+              "voxcpm2",
+              "doubao_pro"
+            ],
+            "title": "Tts Engine",
+            "default": "voxcpm2"
+          },
           "primary_lang": {
             "type": "string",
             "enum": [
@@ -2643,7 +2687,7 @@
                 "type": "string",
                 "enum": [
                   "literary_yue",
-                  "colloquial_dialogue_yue"
+                  "adapted_yue"
                 ]
               },
               {
@@ -2710,7 +2754,9 @@
             "type": "string",
             "enum": [
               "zero_shot",
-              "finetuned_v2pro"
+              "lora_voxcpm2",
+              "voice_design",
+              "doubao_preset"
             ],
             "title": "Model Type",
             "default": "zero_shot"
@@ -2761,74 +2807,6 @@
           "gpu_seconds_limit"
         ],
         "title": "DailyUsageResponse"
-      },
-      "EmotionClipResponse": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Id"
-          },
-          "voice_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Voice Id"
-          },
-          "slot": {
-            "type": "string",
-            "enum": [
-              "neutral",
-              "warm",
-              "tense",
-              "sad",
-              "excited"
-            ],
-            "title": "Slot"
-          },
-          "r2_wav_key": {
-            "type": "string",
-            "title": "R2 Wav Key"
-          },
-          "audio_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Audio Url"
-          },
-          "ref_text": {
-            "type": "string",
-            "title": "Ref Text"
-          },
-          "ref_lang": {
-            "type": "string",
-            "enum": [
-              "en",
-              "zh",
-              "yue"
-            ],
-            "title": "Ref Lang"
-          },
-          "duration_ms": {
-            "type": "integer",
-            "title": "Duration Ms"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "voice_id",
-          "slot",
-          "r2_wav_key",
-          "ref_text",
-          "ref_lang",
-          "duration_ms"
-        ],
-        "title": "EmotionClipResponse"
       },
       "ExportM4bResponse": {
         "properties": {
@@ -2891,6 +2869,17 @@
           "audio_url": {
             "type": "string",
             "title": "Audio Url"
+          },
+          "bgm_audio_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bgm Audio Url"
           },
           "sync_json_url": {
             "type": "string",
@@ -2969,24 +2958,10 @@
             "title": "Lang",
             "default": "en"
           },
-          "emotion_slot": {
+          "style_prompt": {
             "type": "string",
-            "enum": [
-              "neutral",
-              "warm",
-              "tense",
-              "sad",
-              "excited"
-            ],
-            "title": "Emotion Slot",
-            "default": "neutral"
-          },
-          "speed_factor": {
-            "type": "number",
-            "maximum": 1.15,
-            "minimum": 0.85,
-            "title": "Speed Factor",
-            "default": 1.0
+            "title": "Style Prompt",
+            "default": "(calm, measured, natural)"
           }
         },
         "type": "object",
@@ -3112,36 +3087,16 @@
             ],
             "title": "Character Id"
           },
-          "emotion_slot": {
+          "style_prompt": {
             "anyOf": [
               {
-                "type": "string",
-                "enum": [
-                  "neutral",
-                  "warm",
-                  "tense",
-                  "sad",
-                  "excited"
-                ]
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Emotion Slot"
-          },
-          "speed_factor": {
-            "anyOf": [
-              {
-                "type": "number",
-                "maximum": 1.15,
-                "minimum": 0.85
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Speed Factor"
+            "title": "Style Prompt"
           },
           "pause_after_ms": {
             "anyOf": [
@@ -3166,6 +3121,21 @@
               }
             ],
             "title": "Pronunciation Override"
+          },
+          "sfx_cue": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SfxCue"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sfx Cue"
           }
         },
         "type": "object",
@@ -3293,24 +3263,51 @@
             "title": "Is Narrator",
             "default": true
           },
-          "emotion_slot": {
+          "style_prompt": {
             "type": "string",
-            "enum": [
-              "neutral",
-              "warm",
-              "tense",
-              "sad",
-              "excited"
-            ],
-            "title": "Emotion Slot"
-          },
-          "speed_factor": {
-            "type": "number",
-            "title": "Speed Factor"
+            "title": "Style Prompt",
+            "default": "(calm, measured, natural)"
           },
           "pause_after_ms": {
             "type": "integer",
             "title": "Pause After Ms"
+          },
+          "scene_bgm_mood": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene Bgm Mood"
+          },
+          "scene_ambience": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene Ambience"
+          },
+          "sfx_cue": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SfxCue"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sfx Cue"
           },
           "pronunciation_override": {
             "anyOf": [
@@ -3365,11 +3362,43 @@
           "display_text",
           "spoken_text",
           "lang_hint",
-          "emotion_slot",
-          "speed_factor",
           "pause_after_ms"
         ],
         "title": "ScriptLineResponse"
+      },
+      "SfxCue": {
+        "properties": {
+          "sound": {
+            "type": "string",
+            "title": "Sound"
+          },
+          "timing": {
+            "type": "string",
+            "enum": [
+              "before",
+              "after",
+              "under"
+            ],
+            "title": "Timing",
+            "default": "after"
+          },
+          "intensity": {
+            "type": "string",
+            "enum": [
+              "subtle",
+              "medium",
+              "strong"
+            ],
+            "title": "Intensity",
+            "default": "subtle"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sound"
+        ],
+        "title": "SfxCue",
+        "description": "Budgeted spot SFX cue attached to a fiction line."
       },
       "SyncManifestLine": {
         "properties": {
@@ -3406,9 +3435,9 @@
             "type": "integer",
             "title": "Accent Color Idx"
           },
-          "emotion_slot": {
+          "style_prompt": {
             "type": "string",
-            "title": "Emotion Slot"
+            "title": "Style Prompt"
           },
           "display_text": {
             "type": "string",
@@ -3431,7 +3460,7 @@
           "speaker_name",
           "is_narrator",
           "accent_color_idx",
-          "emotion_slot",
+          "style_prompt",
           "display_text",
           "start_ms",
           "end_ms"
@@ -3442,9 +3471,27 @@
       "UpdateCharacterVoiceRequest": {
         "properties": {
           "assigned_voice_id": {
-            "type": "string",
-            "format": "uuid",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Assigned Voice Id"
+          },
+          "voice_design_prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice Design Prompt"
           },
           "match_reason": {
             "anyOf": [
@@ -3459,9 +3506,6 @@
           }
         },
         "type": "object",
-        "required": [
-          "assigned_voice_id"
-        ],
         "title": "UpdateCharacterVoiceRequest"
       },
       "UpdateVoiceRequest": {
@@ -3497,64 +3541,6 @@
         },
         "type": "object",
         "title": "UpdateVoiceRequest"
-      },
-      "UpsertEmotionClipRequest": {
-        "properties": {
-          "r2_wav_key": {
-            "type": "string",
-            "title": "R2 Wav Key"
-          },
-          "ref_text": {
-            "type": "string",
-            "title": "Ref Text",
-            "default": ""
-          },
-          "ref_lang": {
-            "type": "string",
-            "enum": [
-              "en",
-              "zh",
-              "yue"
-            ],
-            "title": "Ref Lang",
-            "default": "en"
-          },
-          "duration_ms": {
-            "type": "integer",
-            "exclusiveMinimum": 0.0,
-            "title": "Duration Ms",
-            "default": 6000
-          },
-          "trim_start_ms": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Trim Start Ms"
-          },
-          "trim_end_ms": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "exclusiveMinimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Trim End Ms"
-          }
-        },
-        "type": "object",
-        "required": [
-          "r2_wav_key"
-        ],
-        "title": "UpsertEmotionClipRequest"
       },
       "ValidationError": {
         "properties": {
@@ -3716,7 +3702,9 @@
             "type": "string",
             "enum": [
               "zero_shot",
-              "finetuned_v2pro"
+              "lora_voxcpm2",
+              "voice_design",
+              "doubao_preset"
             ],
             "title": "Model Type"
           },
@@ -3730,7 +3718,7 @@
             ],
             "title": "Training Status"
           },
-          "gpt_ckpt_r2_key": {
+          "ref_wav_r2_key": {
             "anyOf": [
               {
                 "type": "string"
@@ -3739,9 +3727,9 @@
                 "type": "null"
               }
             ],
-            "title": "Gpt Ckpt R2 Key"
+            "title": "Ref Wav R2 Key"
           },
-          "sovits_pth_r2_key": {
+          "lora_r2_key": {
             "anyOf": [
               {
                 "type": "string"
@@ -3750,19 +3738,28 @@
                 "type": "null"
               }
             ],
-            "title": "Sovits Pth R2 Key"
+            "title": "Lora R2 Key"
+          },
+          "lora_version": {
+            "type": "integer",
+            "title": "Lora Version",
+            "default": 0
+          },
+          "voice_design_prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice Design Prompt"
           },
           "profile_json": {
             "additionalProperties": true,
             "type": "object",
             "title": "Profile Json"
-          },
-          "emotion_clips": {
-            "items": {
-              "$ref": "#/components/schemas/EmotionClipResponse"
-            },
-            "type": "array",
-            "title": "Emotion Clips"
           },
           "sample_url": {
             "anyOf": [

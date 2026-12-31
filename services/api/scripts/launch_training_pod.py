@@ -1,4 +1,4 @@
-"""CLI launcher for stateless auto-terminating RunPod GPT-SoVITS v2Pro fine-tuning Pods (T6.2)."""
+"""CLI launcher for stateless auto-terminating RunPod VoxCPM 2 LoRA training Pods (T6.2)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import json
 import uuid
 
 from app.config import get_settings
-from app.services.tts.runpod_gptsovits import launch_ondemand_training_pod
+from app.services.tts.runpod_voxcpm import launch_ondemand_training_pod
 
 
 def main() -> None:

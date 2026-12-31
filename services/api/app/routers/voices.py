@@ -38,7 +38,6 @@ from app.tasks.pipeline import (
     get_qwen_client_dep,
     get_storage_dep,
     get_tts_provider_dep,
-    pick_emotion_clip,
     run_voice_tag_job,
     run_voice_train_job,
 )
@@ -47,27 +46,9 @@ router = APIRouter(prefix="/v1/voices", tags=["voices"])
 
 
 def _serialize_voice(voice: Voice, storage: StorageBackend) -> VoiceResponse:
-    clips = [
-        EmotionClipResponse(
-            id=clip.id,
-            voice_id=clip.voice_id,
-            slot=clip.slot,  # type: ignore[arg-type]
-            r2_wav_key=clip.r2_wav_key,
-            audio_url=(
-                storage.generate_presigned_get_url(clip.r2_wav_key)
-                if storage.object_exists(clip.r2_wav_key)
-                else None
-            ),
-            ref_text=clip.ref_text,
-            ref_lang=clip.ref_lang,  # type: ignore[arg-type]
-            duration_ms=clip.duration_ms,
-        )
-        for clip in sorted(voice.emotion_clips, key=lambda c: c.slot)
-    ]
-    sample_url = next((c.audio_url for c in clips if c.slot == "neutral" and c.audio_url), None)
-    if sample_url is None and clips:
-        sample_url = clips[0].audio_url
-
+    sample_url = None
+    if voice.ref_wav_r2_key and storage.object_exists(voice.ref_wav_r2_key):
+        sample_url = storage.generate_presigned_get_url(voice.ref_wav_r2_key)
     return VoiceResponse(
         id=voice.id,
         user_id=voice.user_id,
@@ -75,10 +56,11 @@ def _serialize_voice(voice: Voice, storage: StorageBackend) -> VoiceResponse:
         is_starter=voice.is_starter,
         model_type=voice.model_type,  # type: ignore[arg-type]
         training_status=voice.training_status,  # type: ignore[arg-type]
-        gpt_ckpt_r2_key=voice.gpt_ckpt_r2_key,
-        sovits_pth_r2_key=voice.sovits_pth_r2_key,
+        ref_wav_r2_key=voice.ref_wav_r2_key,
+        lora_r2_key=voice.lora_r2_key,
+        lora_version=voice.lora_version,
+        voice_design_prompt=voice.voice_design_prompt,
         profile_json=voice.profile_json,
-        emotion_clips=clips,
         sample_url=sample_url,
         created_at=voice.created_at,
     )
@@ -104,14 +86,12 @@ async def list_voices(
                 await session.execute(
                     select(Voice)
                     .where(Voice.is_starter.is_(True))
-                    .options(selectinload(Voice.emotion_clips))
                 )
             ).scalars()
         )
         needs_seed = len(starter_rows) < 6 or any(
-            not storage.object_exists(clip.r2_wav_key)
+            not v.ref_wav_r2_key or not storage.object_exists(v.ref_wav_r2_key)
             for v in starter_rows
-            for clip in v.emotion_clips
         )
         if needs_seed:
             await seed_starter_voice_assets(
@@ -134,13 +114,12 @@ async def list_voices(
     stmt = (
         select(Voice)
         .where(owner_filter)
-        .options(selectinload(Voice.emotion_clips))
         .order_by(Voice.is_starter.desc(), Voice.created_at.desc())
     )
     if model_type:
         stmt = stmt.where(Voice.model_type == model_type)
     elif trained_only:
-        stmt = stmt.where(Voice.model_type == "finetuned_v2pro")
+        stmt = stmt.where(Voice.model_type == "lora_voxcpm2")
 
     voices = list((await session.execute(stmt)).scalars())
     filtered: list[VoiceResponse] = []
@@ -244,7 +223,7 @@ async def create_voice(
 
     refreshed = (
         await session.execute(
-            select(Voice).where(Voice.id == voice_id).options(selectinload(Voice.emotion_clips))
+            select(Voice).where(Voice.id == voice_id)
         )
     ).scalar_one()
     return _serialize_voice(refreshed, storage)
@@ -260,7 +239,7 @@ async def update_voice(
 ) -> VoiceResponse:
     voice = (
         await session.execute(
-            select(Voice).where(Voice.id == voice_id).options(selectinload(Voice.emotion_clips))
+            select(Voice).where(Voice.id == voice_id)
         )
     ).scalar_one_or_none()
     if voice is None:
@@ -381,6 +360,7 @@ async def upsert_emotion_clip(
     )
 
 
+@router.post("/{voice_id}/train-lora", response_model=VoiceResponse)
 @router.post("/{voice_id}/train", response_model=VoiceResponse)
 async def train_voice(
     voice_id: uuid.UUID,
@@ -391,7 +371,7 @@ async def train_voice(
 ) -> VoiceResponse:
     voice = (
         await session.execute(
-            select(Voice).where(Voice.id == voice_id).options(selectinload(Voice.emotion_clips))
+            select(Voice).where(Voice.id == voice_id)
         )
     ).scalar_one_or_none()
     if voice is None:
@@ -401,7 +381,7 @@ async def train_voice(
 
     await enforce_daily_gpu_limit(session, user_id, settings, requested_gpu_seconds=600.0)
 
-    job = Job(user_id=user_id, job_type="voice_train", target_id=voice_id, status="queued")
+    job = Job(user_id=user_id, job_type="voice_lora_train", target_id=voice_id, status="queued")
     session.add(job)
     await session.flush()
 
@@ -430,7 +410,9 @@ async def preview_voice(
 ) -> PreviewVoiceResponse:
     voice = (
         await session.execute(
-            select(Voice).where(Voice.id == voice_id).options(selectinload(Voice.emotion_clips))
+            select(Voice)
+            .where(Voice.id == voice_id)
+            .options(selectinload(Voice.emotion_clips))
         )
     ).scalar_one_or_none()
     if voice is None:
@@ -445,14 +427,14 @@ async def preview_voice(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
     voice_cfg = build_voice_config(voice, settings)
-    emotion_cfg = pick_emotion_clip(voice, body.emotion_slot)
     result = await tts_provider.synthesize_cached(
         text=body.text,
         lang=body.lang,
         voice_config=voice_cfg,
-        emotion_clip=emotion_cfg,
-        speed_factor=body.speed_factor,
+        style_prompt=body.style_prompt,
         storage=storage,
+        emotion_slot=body.emotion_slot,
+        speed_factor=body.speed_factor,
     )
     return PreviewVoiceResponse(
         voice_id=voice.id,

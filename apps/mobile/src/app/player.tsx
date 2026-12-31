@@ -45,6 +45,11 @@ export default function PlayerScreen() {
     skipByMs,
     setPlaybackRate,
     setSleepTimer,
+    bgmVolume,
+    bgmMuted,
+    hasBgmStem,
+    setBgmVolume,
+    setBgmMuted,
   } = useAudioPlayer();
 
   const [viewMode, setViewMode] = useState<'cover' | 'text'>('text');
@@ -146,7 +151,7 @@ export default function PlayerScreen() {
                 {item.speaker_name}
               </Text>
               <Text style={[styles.emotionPill, { color: colors.mutedInk }]}>
-                {item.emotion_slot}
+                {item.style_prompt}
               </Text>
             </View>
           )}
@@ -330,7 +335,15 @@ export default function PlayerScreen() {
         onClose={() => setTocVisible(false)}
       />
 
-      <TypographySheet visible={typoVisible} onClose={() => setTypoVisible(false)} />
+      <TypographySheet
+        visible={typoVisible}
+        onClose={() => setTypoVisible(false)}
+        bgmVolume={bgmVolume}
+        bgmMuted={bgmMuted}
+        hasBgmStem={hasBgmStem}
+        onBgmVolumeChange={setBgmVolume}
+        onBgmMutedChange={setBgmMuted}
+      />
 
       <FixLineSheet
         visible={editingLine !== null}

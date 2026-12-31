@@ -7,7 +7,6 @@ import type {
   CharacterCastItemResponse,
   CreateBookRequest,
   CreateVoiceRequest,
-  EmotionClipResponse,
   ExportM4bResponse,
   PlaybackResponse,
   PresignUploadResponse,
@@ -17,7 +16,6 @@ import type {
   RegenerateLineResponse,
   UpdateCharacterVoiceRequest,
   UpdateVoiceRequest,
-  UpsertEmotionClipRequest,
   VoicePresignRequest,
   VoiceResponse,
 } from './generated';
@@ -42,10 +40,6 @@ function normalizeVoice(voice: VoiceResponse): VoiceResponse {
   return {
     ...voice,
     sample_url: normalizeMediaUrl(voice.sample_url),
-    emotion_clips: (voice.emotion_clips ?? []).map((clip) => ({
-      ...clip,
-      audio_url: normalizeMediaUrl(clip.audio_url),
-    })),
   };
 }
 
@@ -113,7 +107,7 @@ function filterDemoVoices(voices: VoiceResponse[], filters?: VoiceFilterParams):
   return voices.filter((v) => {
     const profile = v.profile_json as Record<string, unknown>;
     if (filters.mine_only && v.is_starter) return false;
-    if (filters.trained_only && v.model_type !== 'finetuned_v2pro') return false;
+    if (filters.trained_only && v.model_type !== 'lora_voxcpm2') return false;
     if (filters.model_type && v.model_type !== filters.model_type) return false;
     if (filters.lang) {
       const langs = Array.isArray(profile.languages_detected) ? profile.languages_detected : [];
@@ -175,18 +169,6 @@ export const apiClient = {
       body: JSON.stringify(body),
     });
     return normalizeVoice(res);
-  },
-
-  async upsertEmotionClip(
-    voiceId: string,
-    slot: string,
-    body: UpsertEmotionClipRequest,
-  ): Promise<EmotionClipResponse> {
-    const res = await requestJson<EmotionClipResponse>(`/v1/voices/${voiceId}/emotions/${slot}`, {
-      method: 'PUT',
-      body: JSON.stringify(body),
-    });
-    return { ...res, audio_url: normalizeMediaUrl(res.audio_url) };
   },
 
   async trainVoice(voiceId: string): Promise<VoiceResponse> {
@@ -278,6 +260,7 @@ export const apiClient = {
       return {
         ...res,
         audio_url: normalizeMediaUrl(res.audio_url) ?? res.audio_url,
+        bgm_audio_url: normalizeMediaUrl(res.bgm_audio_url) ?? res.bgm_audio_url,
         sync_json_url: normalizeMediaUrl(res.sync_json_url) ?? res.sync_json_url,
       };
     } catch {

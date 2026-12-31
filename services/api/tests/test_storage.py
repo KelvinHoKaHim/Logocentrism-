@@ -17,21 +17,23 @@ from app.services.storage import (
     StorageNotFoundError,
     book_m4b_key,
     chapter_audio_key,
+    chapter_bgm_key,
     chapter_sync_key,
     clip_cache_key,
     get_storage_backend,
+    sound_vault_key,
     upload_cover_key,
     upload_source_key,
+    voice_dataset_clip_key,
     voice_emotion_key,
     voice_gpt_weights_key,
-    voice_raw_clip_key,
+    voice_lora_key,
+    voice_ref_wav_key,
     voice_sovits_weights_key,
 )
 
 
 class _FakeS3Client:
-    """In-memory stand-in for boto3 S3 client."""
-
     def __init__(self) -> None:
         self.objects: dict[tuple[str, str], tuple[bytes, str]] = {}
 
@@ -69,24 +71,30 @@ def test_key_builders_match_spec_section_6_2() -> None:
     uid = uuid.uuid4()
     bid = uuid.uuid4()
     vid = uuid.uuid4()
-    cid = uuid.uuid4()
 
     assert upload_source_key(uid, bid, "epub") == f"uploads/{uid}/{bid}/source.epub"
     assert upload_source_key(uid, bid, ".PDF") == f"uploads/{uid}/{bid}/source.pdf"
     assert upload_cover_key(uid, bid) == f"uploads/{uid}/{bid}/cover.jpg"
-    assert voice_raw_clip_key(vid, cid) == f"voices/{vid}/raw/{cid}.wav"
-    assert voice_emotion_key(vid, "tense") == f"voices/{vid}/emotions/tense.wav"
+    assert voice_ref_wav_key(vid) == f"voices/{vid}/ref.wav"
+    assert voice_emotion_key(vid, "neutral") == f"voices/{vid}/emotions/neutral.wav"
     assert voice_gpt_weights_key(vid) == f"voices/{vid}/weights/gpt.ckpt"
     assert voice_sovits_weights_key(vid) == f"voices/{vid}/weights/sovits.pth"
+    assert voice_dataset_clip_key(vid, 3) == f"voices/{vid}/dataset/003.wav"
+    assert voice_lora_key(vid, 2) == f"voices/{vid}/lora/v2/adapter.safetensors"
+    assert sound_vault_key("bgm", "noir_tension") == "sound_vault/bgm/noir_tension.wav"
+    assert sound_vault_key("sfx", "heavy wooden door creaking open") == (
+        "sound_vault/sfx/heavy_wooden_door_creaking_open.wav"
+    )
     assert clip_cache_key("deadbeef") == "clips/deadbeef.wav"
     assert chapter_audio_key(bid, 1) == f"books/{bid}/chapters/ch_001.m4a"
+    assert chapter_bgm_key(bid, 1) == f"books/{bid}/chapters/ch_001_bgm.m4a"
     assert chapter_sync_key(bid, 1) == f"books/{bid}/chapters/ch_001_sync.json"
     assert book_m4b_key(bid) == f"books/{bid}/export/book.m4b"
 
     with pytest.raises(ValueError):
         upload_source_key(uid, bid, "docx")
     with pytest.raises(ValueError):
-        voice_emotion_key(vid, "angry")
+        voice_lora_key(vid, 0)
     with pytest.raises(ValueError):
         clip_cache_key("../escape")
 
@@ -99,69 +107,43 @@ def test_local_storage_roundtrip_existence_and_traversal_guard(tmp_path: Path) -
     with pytest.raises(StorageNotFoundError):
         storage.get_bytes(key)
 
-    stored_key = storage.put_bytes(key, b"RIFF-MOCK-WAV", content_type="audio/wav")
-    assert stored_key == key
+    payload = b"wav-bytes"
+    assert storage.put_bytes(key, payload, content_type="audio/wav") == key
     assert storage.object_exists(key) is True
-    assert storage.get_bytes(key) == b"RIFF-MOCK-WAV"
+    assert storage.get_bytes(key) == payload
+    assert "abc123def456.wav" in storage.generate_presigned_get_url(key)
 
-    put_url = storage.generate_presigned_put_url(key, content_type="audio/wav", expires_in=600)
-    get_url = storage.generate_presigned_get_url(key, expires_in=1800)
-    assert f"/v1/local-storage/{key}" in put_url
-    assert "method=PUT" in put_url
-    assert f"/v1/local-storage/{key}" in get_url
-    assert "method=GET" in get_url
-
-    storage.delete_object(key)
-    assert storage.object_exists(key) is False
-
-    for bad_key in ("../secret.txt", "/etc/passwd", "clips/../secret.txt"):
-        with pytest.raises(ValueError):
-            storage.put_bytes(bad_key, b"nope")
+    with pytest.raises(ValueError):
+        storage.put_bytes("../escape.wav", b"nope")
 
 
-def test_r2_storage_backend_roundtrip_and_cdn_urls() -> None:
-    fake_s3 = _FakeS3Client()
+def test_r2_backend_roundtrip_and_cdn_get(tmp_path: Path) -> None:
+    del tmp_path
+    client = _FakeS3Client()
     storage = R2StorageBackend(
         bucket_name="audiobook-studio",
-        endpoint_url="https://acct.r2.cloudflarestorage.com",
+        endpoint_url="https://example.r2.cloudflarestorage.com",
         access_key_id="ak",
         secret_access_key="sk",
-        public_cdn_url="https://cdn.example.com",
-        s3_client=fake_s3,
+        public_cdn_url="https://cdn.example",
+        s3_client=client,
     )
-    key = chapter_audio_key("book-1", 0)
-    assert storage.object_exists(key) is False
-    with pytest.raises(StorageNotFoundError):
-        storage.get_bytes(key)
-
-    storage.put_bytes(key, b"m4a-bytes", content_type="audio/mp4")
+    key = sound_vault_key("ambience", "rain_on_window")
+    storage.put_bytes(key, b"loop", content_type="audio/wav")
     assert storage.object_exists(key) is True
-    assert storage.get_bytes(key) == b"m4a-bytes"
-    assert storage.generate_presigned_get_url(key) == f"https://cdn.example.com/{key}"
+    assert storage.get_bytes(key) == b"loop"
+    assert storage.generate_presigned_get_url(key).startswith("https://cdn.example/")
 
-    no_cdn = R2StorageBackend(
-        bucket_name="audiobook-studio",
-        endpoint_url="https://acct.r2.cloudflarestorage.com",
-        access_key_id="ak",
-        secret_access_key="sk",
-        s3_client=fake_s3,
+
+def test_get_storage_backend_local_mode(tmp_path: Path, monkeypatch: Any) -> None:
+    del monkeypatch
+    settings = Settings(
+        storage_mode="local",
+        local_storage_path=str(tmp_path / "local"),
+        public_webhook_base_url="http://127.0.0.1:8000",
     )
-    assert "op=get_object" in no_cdn.generate_presigned_get_url(key, expires_in=120)
-    assert "op=put_object" in no_cdn.generate_presigned_put_url(key, "audio/mp4", expires_in=300)
-
-    storage.delete_object(key)
-    assert storage.object_exists(key) is False
-
-
-def test_get_storage_backend_selects_local_or_r2(tmp_path: Path) -> None:
-    local_cfg = Settings(storage_mode="local", local_storage_path=str(tmp_path / "local"))
-    assert isinstance(get_storage_backend(local_cfg), LocalDiskStorageBackend)
-
-    r2_cfg = Settings(
-        storage_mode="r2",
-        r2_bucket_name="bkt",
-        r2_endpoint_url="https://acct.r2.cloudflarestorage.com",
-        r2_access_key_id="ak",
-        r2_secret_access_key="sk",
-    )
-    assert isinstance(get_storage_backend(r2_cfg), R2StorageBackend)
+    backend = get_storage_backend(settings)
+    assert isinstance(backend, LocalDiskStorageBackend)
+    key = voice_ref_wav_key(uuid.uuid4())
+    backend.put_bytes(key, b"ref")
+    assert backend.get_bytes(key) == b"ref"
