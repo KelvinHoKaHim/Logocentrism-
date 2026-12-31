@@ -8,6 +8,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -252,6 +253,11 @@ class ScriptLine(Base):
             "lang_hint IN ('en', 'zh', 'yue', 'mixed')",
             name="ck_script_lines_lang_hint",
         ),
+        CheckConstraint(
+            "emotion_slot IN ('neutral', 'warm', 'tense', 'sad', 'excited')",
+            name="ck_script_lines_emotion_slot",
+        ),
+        CheckConstraint("speed_factor > 0", name="ck_script_lines_speed_factor"),
         CheckConstraint("pause_after_ms >= 0", name="ck_script_lines_pause_after_ms"),
         CheckConstraint("start_ms IS NULL OR start_ms >= 0", name="ck_script_lines_start_ms"),
         CheckConstraint(
@@ -277,6 +283,8 @@ class ScriptLine(Base):
     style_prompt: Mapped[str] = mapped_column(
         Text, nullable=False, default="(calm, measured, natural)"
     )
+    emotion_slot: Mapped[str] = mapped_column(Text, nullable=False, default="neutral")
+    speed_factor: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
     pause_after_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=400)
     scene_bgm_mood: Mapped[str | None] = mapped_column(Text, nullable=True)
     scene_ambience: Mapped[str | None] = mapped_column(Text, nullable=True)

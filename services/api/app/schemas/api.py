@@ -13,6 +13,7 @@ from app.services.director.schemas import SfxCue
 from app.services.voice_tagger import VoiceProfile
 
 LangCode = Literal["en", "zh", "yue"]
+EmotionSlot = Literal["neutral", "warm", "tense", "sad", "excited"]
 LangHint = Literal["en", "zh", "yue", "mixed"]
 ModelType = Literal["zero_shot", "lora_voxcpm2", "voice_design", "doubao_preset"]
 TrainingStatus = Literal["ready", "queued", "training", "failed"]
@@ -64,6 +65,17 @@ class VoicePresignRequest(BaseModel):
     content_type: str = "audio/wav"
 
 
+class EmotionClipResponse(BaseModel):
+    id: uuid.UUID
+    voice_id: uuid.UUID
+    slot: EmotionSlot
+    r2_wav_key: str
+    audio_url: str | None = None
+    ref_text: str
+    ref_lang: LangCode
+    duration_ms: int
+
+
 class VoiceResponse(BaseModel):
     id: uuid.UUID
     user_id: uuid.UUID | None = None
@@ -94,10 +106,21 @@ class UpdateVoiceRequest(BaseModel):
     profile_json: VoiceProfile | dict[str, Any] | None = None
 
 
+class UpsertEmotionClipRequest(BaseModel):
+    r2_wav_key: str
+    ref_text: str = ""
+    ref_lang: LangCode = "en"
+    duration_ms: int = Field(default=6000, gt=0)
+    trim_start_ms: int | None = Field(default=None, ge=0)
+    trim_end_ms: int | None = Field(default=None, gt=0)
+
+
 class PreviewVoiceRequest(BaseModel):
     text: str = Field(min_length=1, max_length=300)
     lang: LangCode = "en"
     style_prompt: str = "(calm, measured, natural)"
+    emotion_slot: EmotionSlot = "neutral"
+    speed_factor: float = Field(default=1.0, ge=0.85, le=1.15)
 
 
 class PreviewVoiceResponse(BaseModel):
@@ -293,6 +316,8 @@ class PlaybackResponse(BaseModel):
 class RegenerateLineRequest(BaseModel):
     character_id: uuid.UUID | None = None
     style_prompt: str | None = None
+    emotion_slot: EmotionSlot | None = None
+    speed_factor: float | None = Field(default=None, ge=0.85, le=1.15)
     pause_after_ms: int | None = Field(default=None, ge=200, le=1500)
     pronunciation_override: str | None = None
     sfx_cue: SfxCue | dict[str, Any] | None = None

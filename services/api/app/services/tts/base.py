@@ -33,6 +33,8 @@ class VoiceConfig(BaseModel):
     gpt_ckpt_r2_key: str | None = None
     sovits_pth_r2_key: str | None = None
     emotion_clips: list[EmotionClipConfig] = Field(default_factory=list)
+    ref_text: str = ""
+    ref_lang: str | None = None
     model_version: str = "voxcpm2-1.0"
     gender: str | None = None
     primary_lang: str | None = None
@@ -72,6 +74,8 @@ class TTSProvider(ABC):
         lang: str,
         voice_config: VoiceConfig,
         style_prompt: str,
+        emotion_slot: str | None = None,
+        speed_factor: float = 1.0,
     ) -> bytes:
         """Synthesize a single pre-chunked line into WAV bytes."""
 
@@ -82,6 +86,8 @@ class TTSProvider(ABC):
         voice_config: VoiceConfig,
         style_prompt: str,
         storage: StorageBackend,
+        emotion_slot: str | None = None,
+        speed_factor: float = 1.0,
     ) -> CachedClipResult:
         """Check deterministic R2/local cache before calling synthesize_line."""
         clip_hash = compute_clip_hash(
@@ -105,6 +111,8 @@ class TTSProvider(ABC):
             lang=lang,
             voice_config=voice_config,
             style_prompt=style_prompt,
+            emotion_slot=emotion_slot,
+            speed_factor=speed_factor,
         )
         storage.put_bytes(key, wav_bytes, content_type="audio/wav")
         return CachedClipResult(

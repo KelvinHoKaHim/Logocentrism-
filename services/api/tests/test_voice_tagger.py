@@ -148,10 +148,11 @@ def test_create_voice_empty_ref_text_auto_slices_and_transcribes(
     from urllib.parse import urlparse
 
     from fastapi.testclient import TestClient
+    from sqlalchemy import select
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from app.config import Settings, get_settings
-    from app.db import Base, create_db_engine
+    from app.db import Base, VoiceEmotionClip, create_db_engine
     from app.db.session import get_db_session
     from app.main import create_app
     from app.services.storage import LocalDiskStorageBackend
@@ -264,6 +265,22 @@ def test_create_voice_empty_ref_text_auto_slices_and_transcribes(
             created = create_resp.json()
             assert created["ref_wav_r2_key"] == f"voices/{pdata['resource_id']}/ref.wav"
             assert created["model_type"] == "zero_shot"
+            vid = pdata["resource_id"]
+            assert storage.object_exists(f"voices/{vid}/emotions/neutral.wav")
+
+            async def _clip_row() -> str | None:
+                async with factory() as session:
+                    clip = (
+                        await session.execute(
+                            select(VoiceEmotionClip).where(
+                                VoiceEmotionClip.voice_id == uuid.UUID(vid)
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    return None if clip is None else clip.ref_text
+
+            clip_text = asyncio.run(_clip_row())
+            assert clip_text == "今日維港天氣幾好，let us record a quick memo."
     finally:
         asyncio.run(fake_http.aclose())
         asyncio.run(engine.dispose())

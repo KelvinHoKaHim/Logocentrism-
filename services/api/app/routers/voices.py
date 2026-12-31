@@ -12,14 +12,16 @@ from sqlalchemy.orm import selectinload
 from app.auth import get_current_user_id, get_optional_user_id
 from app.config import Settings, get_settings
 from app.db.demo_seed import seed_starter_voice_assets
-from app.db.models import Job, Voice
+from app.db.models import Job, Voice, VoiceEmotionClip
 from app.db.session import get_db_session
 from app.schemas.api import (
     CreateVoiceRequest,
+    EmotionClipResponse,
     PresignUploadResponse,
     PreviewVoiceRequest,
     PreviewVoiceResponse,
     UpdateVoiceRequest,
+    UpsertEmotionClipRequest,
     VoicePresignRequest,
     VoiceResponse,
 )
@@ -28,7 +30,7 @@ from app.services.guardrails import (
     enforce_daily_token_limit,
     record_user_usage,
 )
-from app.services.storage import StorageBackend, voice_raw_clip_key
+from app.services.storage import StorageBackend, voice_emotion_key, voice_raw_clip_key
 from app.services.tts import TTSProvider
 from app.tasks.arq_client import enqueue_arq_job
 from app.tasks.pipeline import (
@@ -257,6 +259,107 @@ async def update_voice(
     return _serialize_voice(voice, storage)
 
 
+@router.put("/{voice_id}/emotions/{slot}", response_model=EmotionClipResponse)
+async def upsert_emotion_clip(
+    voice_id: uuid.UUID,
+    slot: str,
+    body: UpsertEmotionClipRequest,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> EmotionClipResponse:
+    try:
+        canonical_key = voice_emotion_key(voice_id, slot)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    voice = await session.get(Voice, voice_id)
+    if voice is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
+    if not voice.is_starter and voice.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+
+    from app.services.voice_tagger import (
+        extract_clean_reference_clip,
+        transcribe_reference_clip,
+    )
+
+    wav_key = body.r2_wav_key
+    actual_duration_ms = body.duration_ms
+    extracted_wav: bytes | None = None
+    if storage.object_exists(body.r2_wav_key):
+        raw_bytes = storage.get_bytes(body.r2_wav_key)
+        try:
+            extracted_wav, actual_duration_ms = extract_clean_reference_clip(
+                raw_bytes,
+                trim_start_ms=body.trim_start_ms,
+                trim_end_ms=body.trim_end_ms,
+            )
+            storage.put_bytes(canonical_key, extracted_wav, content_type="audio/wav")
+            wav_key = canonical_key
+        except Exception:
+            if wav_key != canonical_key:
+                storage.put_bytes(canonical_key, raw_bytes, content_type="audio/wav")
+                wav_key = canonical_key
+
+    final_ref_text = body.ref_text.strip()
+    final_ref_lang = body.ref_lang
+    if not final_ref_text and extracted_wav is not None:
+        tx, tx_lang = await transcribe_reference_clip(
+            extracted_wav,
+            lang_hint=body.ref_lang,
+            qwen_client=get_qwen_client_dep(settings),
+            llm_mode=settings.llm_mode,
+        )
+        final_ref_text = tx.strip() or f"Auto-extracted {slot} clip."
+        final_ref_lang = tx_lang
+    elif not final_ref_text:
+        final_ref_text = f"{slot.capitalize()} reference clip."
+
+    existing = (
+        await session.execute(
+            select(VoiceEmotionClip).where(
+                VoiceEmotionClip.voice_id == voice_id,
+                VoiceEmotionClip.slot == slot,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is None:
+        clip = VoiceEmotionClip(
+            voice_id=voice_id,
+            slot=slot,
+            r2_wav_key=wav_key,
+            ref_text=final_ref_text,
+            ref_lang=final_ref_lang,
+            duration_ms=actual_duration_ms,
+        )
+        session.add(clip)
+    else:
+        clip = existing
+        clip.r2_wav_key = wav_key
+        clip.ref_text = final_ref_text
+        clip.ref_lang = final_ref_lang
+        clip.duration_ms = actual_duration_ms
+
+    await session.commit()
+    await session.refresh(clip)
+    return EmotionClipResponse(
+        id=clip.id,
+        voice_id=clip.voice_id,
+        slot=clip.slot,  # type: ignore[arg-type]
+        r2_wav_key=clip.r2_wav_key,
+        audio_url=(
+            storage.generate_presigned_get_url(clip.r2_wav_key)
+            if storage.object_exists(clip.r2_wav_key)
+            else None
+        ),
+        ref_text=clip.ref_text,
+        ref_lang=clip.ref_lang,  # type: ignore[arg-type]
+        duration_ms=clip.duration_ms,
+    )
+
+
 @router.post("/{voice_id}/train-lora", response_model=VoiceResponse)
 @router.post("/{voice_id}/train", response_model=VoiceResponse)
 async def train_voice(
@@ -330,6 +433,8 @@ async def preview_voice(
         voice_config=voice_cfg,
         style_prompt=body.style_prompt,
         storage=storage,
+        emotion_slot=body.emotion_slot,
+        speed_factor=body.speed_factor,
     )
     return PreviewVoiceResponse(
         voice_id=voice.id,

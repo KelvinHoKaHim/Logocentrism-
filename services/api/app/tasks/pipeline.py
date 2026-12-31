@@ -19,6 +19,7 @@ from app.db.models import (
     PronunciationRule,
     ScriptLine,
     Voice,
+    VoiceEmotionClip,
 )
 from app.services.audio_master import ChapterSyncManifest, export_m4b, re_stitch_chapter
 from app.services.director.casting import auto_cast_book, extract_co_occurring_pairs
@@ -33,7 +34,9 @@ from app.services.storage import (
     StorageBackend,
     get_storage_backend,
     upload_cover_key,
+    voice_emotion_key,
     voice_lora_key,
+    voice_ref_wav_key,
 )
 from app.services.tts import (
     DoubaoTTSProvider,
@@ -45,6 +48,7 @@ from app.services.tts import (
     TTSProvider,
     VoiceConfig,
 )
+from app.services.tts.runpod_gptsovits import resolve_slot_and_speed
 from app.services.voice_tagger import categorize_voice_sample
 
 
@@ -157,6 +161,10 @@ def build_voice_config(voice: Voice, settings: Settings) -> VoiceConfig:
         gpt_ckpt_r2_key=voice.gpt_ckpt_r2_key,
         sovits_pth_r2_key=voice.sovits_pth_r2_key,
         emotion_clips=clips,
+        ref_text=next((c.ref_text for c in clips if c.slot == "neutral"), "")
+        or (clips[0].ref_text if clips else ""),
+        ref_lang=next((c.ref_lang for c in clips if c.slot == "neutral"), None)
+        or (clips[0].ref_lang if clips else None),
         model_version=settings.tts_model_version,
         gender=str(profile.get("gender") or "") or None,
         primary_lang=str(langs[0]) if langs else None,
@@ -192,16 +200,70 @@ async def run_voice_tag_job(
         )
         voice.profile_json = profile.model_dump()
 
-        from app.services.storage import voice_ref_wav_key
-        from app.services.voice_tagger import extract_clean_reference_clip
+        from app.services.voice_tagger import (
+            extract_clean_reference_clip,
+            transcribe_reference_clip,
+        )
 
+        detected_lang: Literal["en", "zh", "yue"] = (
+            profile.languages_detected[0] if profile.languages_detected else lang_hint
+        )
+        duration_ms = 5000
+        extracted_wav: bytes | None = None
         ref_key = voice_ref_wav_key(voice.id)
+        clip_key = raw_r2_key
         try:
-            ref_wav, _duration_ms = extract_clean_reference_clip(audio_bytes)
-            storage.put_bytes(ref_key, ref_wav, content_type="audio/wav")
+            extracted_wav, duration_ms = extract_clean_reference_clip(audio_bytes)
+            storage.put_bytes(ref_key, extracted_wav, content_type="audio/wav")
             voice.ref_wav_r2_key = ref_key
+            clip_key = ref_key
+            emotion_key = voice_emotion_key(voice.id, "neutral")
+            storage.put_bytes(emotion_key, extracted_wav, content_type="audio/wav")
+            clip_key = emotion_key
         except Exception:
             voice.ref_wav_r2_key = voice.ref_wav_r2_key or raw_r2_key
+            clip_key = voice.ref_wav_r2_key or raw_r2_key
+
+        if ref_text.strip():
+            final_text = ref_text.strip()
+            final_lang: Literal["en", "zh", "yue"] = lang_hint
+        elif extracted_wav is not None:
+            tx, tx_lang = await transcribe_reference_clip(
+                extracted_wav,
+                lang_hint=detected_lang,
+                qwen_client=qwen_client,
+                llm_mode=settings.llm_mode,
+            )
+            final_text = tx.strip() or "Auto-extracted reference clip."
+            final_lang = tx_lang
+        else:
+            final_text = "Auto-extracted reference clip."
+            final_lang = detected_lang
+
+        existing_clip = (
+            await session.execute(
+                select(VoiceEmotionClip).where(
+                    VoiceEmotionClip.voice_id == voice.id,
+                    VoiceEmotionClip.slot == "neutral",
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_clip is None:
+            session.add(
+                VoiceEmotionClip(
+                    voice_id=voice.id,
+                    slot="neutral",
+                    r2_wav_key=clip_key,
+                    ref_text=final_text,
+                    ref_lang=final_lang,
+                    duration_ms=duration_ms,
+                )
+            )
+        else:
+            existing_clip.r2_wav_key = clip_key
+            existing_clip.ref_text = final_text
+            existing_clip.ref_lang = final_lang
+            existing_clip.duration_ms = duration_ms
 
         if job is not None:
             job.status = "succeeded"
@@ -379,6 +441,7 @@ async def run_book_direct_job(
                     if footnote_mode == "skip" and d.skip_footnote:
                         continue
                     src = line_by_idx[d.line_index]
+                    nf_slot, nf_speed = resolve_slot_and_speed(d.style_prompt)
                     session.add(
                         ScriptLine(
                             chapter_id=ch.id,
@@ -388,6 +451,8 @@ async def run_book_direct_job(
                             lang_hint=src.lang_hint,
                             character_id=narrator.id,
                             style_prompt=d.style_prompt,
+                            emotion_slot=nf_slot,
+                            speed_factor=nf_speed,
                             pause_after_ms=d.pause_after_ms,
                         )
                     )
@@ -436,6 +501,7 @@ async def run_book_direct_job(
                     src = line_by_idx[d.line_index]
                     char_row = char_rows_by_name.get(d.speaker) or char_rows_by_name["Narrator"]
                     ch_char_seq.append(char_row.id)
+                    fic_slot, fic_speed = resolve_slot_and_speed(d.style_prompt)
                     session.add(
                         ScriptLine(
                             chapter_id=ch.id,
@@ -445,6 +511,8 @@ async def run_book_direct_job(
                             lang_hint=src.lang_hint,
                             character_id=char_row.id,
                             style_prompt=d.style_prompt,
+                            emotion_slot=fic_slot,
+                            speed_factor=fic_speed,
                             pause_after_ms=d.pause_after_ms,
                             scene_bgm_mood=(
                                 "noir_tension" if book.soundscape_mode == "audio_drama" else None
@@ -592,6 +660,8 @@ async def run_chapter_render_job(
             voice_config=voice_cfg,
             style_prompt=sl.style_prompt,
             storage=storage,
+            emotion_slot=sl.emotion_slot,
+            speed_factor=sl.speed_factor,
         )
         sl.clip_hash = result.clip_hash
         sl.clip_r2_key = result.r2_key
@@ -745,6 +815,8 @@ async def run_line_regen_job(
         voice_config=voice_cfg,
         style_prompt=sl.style_prompt,
         storage=storage,
+        emotion_slot=sl.emotion_slot,
+        speed_factor=sl.speed_factor,
     )
     sl.clip_hash = result.clip_hash
     sl.clip_r2_key = result.r2_key

@@ -44,8 +44,10 @@ class MockTTSProvider(TTSProvider):
         lang: str,
         voice_config: VoiceConfig,
         style_prompt: str,
+        emotion_slot: str | None = None,
+        speed_factor: float = 1.0,
     ) -> bytes:
-        del lang
+        del lang, emotion_slot, speed_factor
         self.call_count += 1
         duration_s = estimate_mock_duration_seconds(text, style_prompt)
         num_samples = max(1, round(duration_s * self.sample_rate))

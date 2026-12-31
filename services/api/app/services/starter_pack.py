@@ -168,8 +168,10 @@ class _EdgeTTSProvider(TTSProvider):
         lang: str,
         voice_config: VoiceConfig,
         style_prompt: str,
+        emotion_slot: str | None = None,
+        speed_factor: float = 1.0,
     ) -> bytes:
-        del style_prompt
+        del style_prompt, emotion_slot, speed_factor
         edge_voice = STARTER_EDGE_VOICE_MAP.get(str(voice_config.voice_id))
         lang_fallback = {
             "en": "en-GB-RyanNeural",

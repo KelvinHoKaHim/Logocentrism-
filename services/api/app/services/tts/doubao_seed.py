@@ -35,7 +35,10 @@ class DoubaoTTSProvider(TTSProvider):
         lang: str,
         voice_config: VoiceConfig,
         style_prompt: str,
+        emotion_slot: str | None = None,
+        speed_factor: float = 1.0,
     ) -> bytes:
+        del emotion_slot, speed_factor
         if not self.api_key:
             raise DoubaoDisabledError(
                 "Doubao Seed-TTS is disabled because DOUBAO_API_KEY is absent."

@@ -25,8 +25,10 @@ class _ClippedTTSProvider(TTSProvider):
         lang: str,
         voice_config: VoiceConfig,
         style_prompt: str,
+        emotion_slot: str | None = None,
+        speed_factor: float = 1.0,
     ) -> bytes:
-        del text, lang, voice_config, style_prompt
+        del text, lang, voice_config, style_prompt, emotion_slot, speed_factor
         sr = 32_000
         pcm = np.ones(sr, dtype=np.float32)  # full-scale clipped square wave
         buf = io.BytesIO()

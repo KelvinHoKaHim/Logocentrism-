@@ -28,7 +28,7 @@ from app.services.tts import (
     RunPodVoxCPMProvider,
     VoiceConfig,
 )
-from app.services.tts.runpod_gptsovits import _emotion_from_style
+from app.services.tts.runpod_gptsovits import _emotion_from_style, resolve_emotion_clip
 from app.services.tts.runpod_gptsovits import format_line_payload as format_gptsovits_line_payload
 from app.services.tts.runpod_voxcpm import (
     build_training_pod_command,
@@ -209,6 +209,116 @@ def test_gptsovits_uses_stored_emotion_clip_ref_text_not_empty_prompt() -> None:
     assert payload["ref_lang"] == "yue"
     assert payload["emotion_r2_wav_key"].endswith("/emotions/tense.wav")
     assert payload["emotion_r2_wav_key"] != voice.ref_wav_r2_key
+
+
+def test_gptsovits_new_voice_without_emotion_clips_uses_ref_wav_and_transcript() -> None:
+    vid = uuid.uuid4()
+    ref_key = f"voices/{vid}/ref.wav"
+    voice = VoiceConfig(
+        voice_id=vid,
+        name="Newly tagged",
+        model_type="zero_shot",
+        ref_wav_r2_key=ref_key,
+        ref_text="STORED REFERENCE TRANSCRIPT",
+        ref_lang="yue",
+        emotion_clips=[],
+    )
+    clip = resolve_emotion_clip(
+        voice,
+        "(tense, restrained, slightly faster)",
+        "en",
+        emotion_slot="tense",
+    )
+    assert clip.r2_wav_key == ref_key
+    assert clip.ref_text == "STORED REFERENCE TRANSCRIPT"
+    assert clip.ref_lang == "yue"
+    assert "/emotions/" not in clip.r2_wav_key
+    payload = format_gptsovits_line_payload(
+        line_id="l-0",
+        text="Keep going.",
+        lang="en",
+        voice_config=voice,
+        emotion_clip=clip,
+        speed_factor=0.95,
+    )
+    assert payload["emotion_r2_wav_key"] == ref_key
+    assert payload["ref_text"] == "STORED REFERENCE TRANSCRIPT"
+    assert payload["emotion_slot"] == "tense"
+    assert payload["speed_factor"] == 0.95
+
+
+def test_gptsovits_explicit_emotion_slot_beats_style_prompt_words() -> None:
+    vid = uuid.uuid4()
+    voice = VoiceConfig(
+        voice_id=vid,
+        name="Arthur",
+        model_type="finetuned_v2pro",
+        ref_wav_r2_key=f"voices/{vid}/ref.wav",
+        emotion_clips=[
+            EmotionClipConfig(
+                slot="neutral",
+                r2_wav_key=f"voices/{vid}/emotions/neutral.wav",
+                ref_text="NEUTRAL",
+                ref_lang="en",
+            ),
+            EmotionClipConfig(
+                slot="sad",
+                r2_wav_key=f"voices/{vid}/emotions/sad.wav",
+                ref_text="SAD CLIP",
+                ref_lang="en",
+            ),
+        ],
+    )
+    clip = _emotion_from_style(
+        "(tense, restrained, slightly faster)",
+        voice,
+        "en",
+        emotion_slot="sad",
+    )
+    assert clip.slot == "sad"
+    assert clip.ref_text == "SAD CLIP"
+    assert clip.r2_wav_key.endswith("/emotions/sad.wav")
+
+
+async def test_gptsovits_synthesize_line_sends_caller_speed_factor() -> None:
+    captured: list[dict[str, Any]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"output": {"results": [{"audio_b64": "UklGRgAAAABB"}]}},
+        )
+
+    vid = uuid.uuid4()
+    voice = VoiceConfig(
+        voice_id=vid,
+        name="Paced",
+        model_type="zero_shot",
+        ref_wav_r2_key=f"voices/{vid}/ref.wav",
+        ref_text="hello",
+        ref_lang="en",
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
+        provider = RunPodGPTSoVITSProvider(
+            api_key="rp-key",
+            endpoint_id="ep-live",
+            http_client=http_client,
+        )
+        await provider.synthesize_line(
+            "The door slammed.",
+            "en",
+            voice,
+            "(tense, restrained, slightly faster)",
+            emotion_slot="tense",
+            speed_factor=0.95,
+        )
+
+    line = captured[0]["input"]["lines"][0]
+    assert line["speed_factor"] == 0.95
+    assert line["emotion_slot"] == "tense"
+    assert line["emotion_r2_wav_key"] == f"voices/{vid}/ref.wav"
+    assert line["ref_text"] == "hello"
 
 
 def test_format_line_payload_clones_when_lora_key_is_unset() -> None:

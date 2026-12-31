@@ -123,7 +123,10 @@ class RunPodVoxCPMProvider(TTSProvider):
         lang: str,
         voice_config: VoiceConfig,
         style_prompt: str,
+        emotion_slot: str | None = None,
+        speed_factor: float = 1.0,
     ) -> bytes:
+        del emotion_slot, speed_factor
         line_payload = format_line_payload(
             line_id=uuid.uuid4(),
             text=text,

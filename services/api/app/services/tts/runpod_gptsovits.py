@@ -13,7 +13,6 @@ import httpx
 from app.config import Settings, get_settings
 from app.services.storage import (
     StorageBackend,
-    voice_emotion_key,
     voice_gpt_weights_key,
     voice_sovits_weights_key,
 )
@@ -31,6 +30,7 @@ _STYLE_SLOT_MARKERS: tuple[tuple[str, str], ...] = (
     ("sad", "sad"),
     ("excited", "excited"),
 )
+_VALID_EMOTION_SLOTS = frozenset({"neutral", "warm", "tense", "sad", "excited"})
 
 
 def _slot_from_style(style_prompt: str) -> str:
@@ -41,13 +41,24 @@ def _slot_from_style(style_prompt: str) -> str:
     return "neutral"
 
 
-def _emotion_from_style(
+def resolve_slot_and_speed(
     style_prompt: str,
+    emotion_slot: str | None = None,
+) -> tuple[str, float]:
+    """Prefer an explicit emotion_slot; tense lines use main's 0.95 speed."""
+    slot = emotion_slot if emotion_slot in _VALID_EMOTION_SLOTS else _slot_from_style(style_prompt)
+    speed = 0.95 if slot == "tense" else 1.0
+    return slot, speed
+
+
+def resolve_emotion_clip(
     voice_config: VoiceConfig,
+    style_prompt: str,
     lang: str,
+    emotion_slot: str | None = None,
 ) -> EmotionClipConfig:
-    """Use stored voice_emotion_clips transcripts; never send an empty prompt when a clip exists."""
-    slot = _slot_from_style(style_prompt)
+    """Pick a stored emotion clip, else the tagged ref WAV — never a key tagging did not write."""
+    slot, _speed = resolve_slot_and_speed(style_prompt, emotion_slot)
     by_slot = {clip.slot: clip for clip in voice_config.emotion_clips}
     chosen = by_slot.get(slot) or by_slot.get("neutral")
     if chosen is not None:
@@ -59,10 +70,19 @@ def _emotion_from_style(
         )
     return EmotionClipConfig(
         slot=slot,
-        r2_wav_key=voice_emotion_key(voice_config.voice_id, slot),
-        ref_text="",
-        ref_lang=lang,
+        r2_wav_key=voice_config.ref_wav_r2_key or "",
+        ref_text=voice_config.ref_text,
+        ref_lang=voice_config.ref_lang or lang,
     )
+
+
+def _emotion_from_style(
+    style_prompt: str,
+    voice_config: VoiceConfig,
+    lang: str,
+    emotion_slot: str | None = None,
+) -> EmotionClipConfig:
+    return resolve_emotion_clip(voice_config, style_prompt, lang, emotion_slot=emotion_slot)
 
 
 RUNPOD_API_BASE = "https://api.runpod.ai/v2"
@@ -95,10 +115,18 @@ def format_line_payload(
         "emotion_r2_wav_key": (
             emotion_clip.r2_wav_key
             if emotion_clip is not None
-            else voice_emotion_key(voice_config.voice_id, slot)
+            else (voice_config.ref_wav_r2_key or "")
         ),
-        "ref_text": emotion_clip.ref_text if emotion_clip is not None else "",
-        "ref_lang": emotion_clip.ref_lang if emotion_clip is not None else lang,
+        "ref_text": (
+            emotion_clip.ref_text
+            if emotion_clip is not None
+            else voice_config.ref_text
+        ),
+        "ref_lang": (
+            emotion_clip.ref_lang
+            if emotion_clip is not None
+            else (voice_config.ref_lang or lang)
+        ),
         "gpt_ckpt_r2_key": voice_config.gpt_ckpt_r2_key,
         "sovits_pth_r2_key": voice_config.sovits_pth_r2_key,
     }
@@ -174,9 +202,15 @@ class RunPodGPTSoVITSProvider(TTSProvider):
         lang: str,
         voice_config: VoiceConfig,
         style_prompt: str,
+        emotion_slot: str | None = None,
+        speed_factor: float = 1.0,
     ) -> bytes:
-        emotion_clip = _emotion_from_style(style_prompt, voice_config, lang)
-        speed_factor = 1.0
+        emotion_clip = resolve_emotion_clip(
+            voice_config,
+            style_prompt,
+            lang,
+            emotion_slot=emotion_slot,
+        )
         line_payload = format_line_payload(
             line_id=uuid.uuid4(),
             text=text,

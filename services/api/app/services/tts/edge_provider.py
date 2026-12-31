@@ -148,25 +148,28 @@ class EdgeTTSProvider(TTSProvider):
         lang: str,
         voice_config: VoiceConfig,
         style_prompt: str,
+        emotion_slot: str | None = None,
+        speed_factor: float = 1.0,
     ) -> bytes:
         from app.services.starter_pack import master_reference_wav
 
         voice_name = select_edge_voice(text, lang, voice_config)
         lowered = style_prompt.lower()
-        emotion_slot = "neutral"
-        speed_factor = 1.0
-        if "tense" in lowered:
-            emotion_slot = "tense"
-        elif "warm" in lowered:
-            emotion_slot = "warm"
-        elif "sad" in lowered:
-            emotion_slot = "sad"
-        elif "excited" in lowered or "quick" in lowered:
-            emotion_slot = "excited"
-        if "faster" in lowered or "quick" in lowered:
-            speed_factor = 1.08
-        elif "slow" in lowered or "measured" in lowered:
-            speed_factor = 0.94
+        if emotion_slot not in {"neutral", "warm", "tense", "sad", "excited"}:
+            emotion_slot = "neutral"
+            if "tense" in lowered:
+                emotion_slot = "tense"
+            elif "warm" in lowered:
+                emotion_slot = "warm"
+            elif "sad" in lowered:
+                emotion_slot = "sad"
+            elif "excited" in lowered or "quick" in lowered:
+                emotion_slot = "excited"
+        if speed_factor == 1.0:
+            if "faster" in lowered or "quick" in lowered:
+                speed_factor = 1.08
+            elif "slow" in lowered or "measured" in lowered:
+                speed_factor = 0.94
         pitch, rate = compute_prosody(emotion_slot, speed_factor)
         if self._synth_fn is not None:
             raw_audio = await self._synth_fn(text, voice_name, rate, pitch)
