@@ -157,6 +157,33 @@ def test_compose_target_text_wraps_style_and_voice_design() -> None:
         mode="voice_design",
     )
     assert design.startswith("(an elderly raspy tavern keeper)")
+    en = worker_handler.compose_target_text(
+        "Hello from Audiobook Studio. This is a live VoxCPM preview.",
+        style_prompt="(calm, clear, natural)",
+        mode="clone",
+    )
+    assert en.startswith("(calm, clear, natural)")
+    assert "Hello from Audiobook Studio" in en
+    zh = worker_handler.compose_target_text(
+        "今天天气很好，我们一起去公园散步吧。",
+        style_prompt="(calm, measured, natural)",
+        mode="clone",
+    )
+    assert zh.startswith("(calm, measured, natural)")
+    assert "今天天气很好" in zh
+    yue = worker_handler.compose_target_text(
+        "你好，呢個係有聲書工作室嘅現場語音測試。",
+        style_prompt="(平穩、清晰、自然)",
+        mode="clone",
+    )
+    assert yue.startswith("(平穩、清晰、自然)")
+    assert yue.endswith("你好，呢個係有聲書工作室嘅現場語音測試。")
+    unstyled = worker_handler.compose_target_text(
+        "The quick brown fox jumps over the lazy dog near the riverbank.",
+        style_prompt="",
+        mode="clone",
+    )
+    assert unstyled == "The quick brown fox jumps over the lazy dog near the riverbank."
 
 
 def test_prepare_lora_dir_renames_adapter_safetensors(tmp_path: Path) -> None:
@@ -265,25 +292,86 @@ def test_nanovllm_engine_omits_prompt_text_without_latents(tmp_path: Path) -> No
     assert call["prompt_text"] == ""
 
 
-def test_nanovllm_engine_sends_prompt_text_only_with_latents(tmp_path: Path) -> None:
+def test_nanovllm_engine_styled_clone_skips_hifi_prompt_transcript(tmp_path: Path) -> None:
     server = _ContractNanoServer()
     engine = worker_handler.NanoVllmVoxCPMEngine(server=server)
     engine.load_base_weights(tmp_path)
     ref = tmp_path / "ref.wav"
     ref.write_bytes(b"RIFF-REF")
     engine.synthesize_single_line(
-        text="Hello.",
+        text="Hello from Audiobook Studio. This is a live VoxCPM preview.",
         lang="en",
-        style_prompt="(calm, measured, natural)",
+        style_prompt="(calm, clear, natural)",
         ref_wav_path=ref,
         voice_design_prompt=None,
-        mode="lora",
+        mode="clone",
+        prompt_text="The ledger rested undisturbed.",
+    )
+    call = server.generate_calls[0]
+    assert call["prompt_latents"] is None
+    assert call["prompt_text"] == ""
+    assert call["ref_audio_latents"]
+    assert call["target_text"] == (
+        "(calm, clear, natural)Hello from Audiobook Studio. This is a live VoxCPM preview."
+    )
+    assert call["lora_name"] is None  # load_lora not called
+
+
+def test_nanovllm_engine_hifi_prompt_only_without_style_prefix(tmp_path: Path) -> None:
+    server = _ContractNanoServer()
+    engine = worker_handler.NanoVllmVoxCPMEngine(server=server)
+    engine.load_base_weights(tmp_path)
+    ref = tmp_path / "ref.wav"
+    ref.write_bytes(b"RIFF-REF")
+    engine.synthesize_single_line(
+        text="The quick brown fox jumps over the lazy dog near the riverbank.",
+        lang="en",
+        style_prompt="",
+        ref_wav_path=ref,
+        voice_design_prompt=None,
+        mode="clone",
         prompt_text="The ledger rested undisturbed.",
     )
     call = server.generate_calls[0]
     assert call["prompt_latents"]
     assert call["prompt_text"] == "The ledger rested undisturbed."
-    assert call["lora_name"] is None  # load_lora not called
+    assert call["target_text"] == (
+        "The quick brown fox jumps over the lazy dog near the riverbank."
+    )
+
+
+def test_nanovllm_engine_default_style_is_control_prefix_not_hifi(tmp_path: Path) -> None:
+    """API-omitted style still defaults on the worker; must not enter Hi-Fi."""
+    server = _ContractNanoServer()
+    engine = worker_handler.NanoVllmVoxCPMEngine(server=server)
+    engine.load_base_weights(tmp_path)
+    ref = tmp_path / "ref.wav"
+    ref.write_bytes(b"RIFF-REF")
+    for text, lang, style in (
+        (
+            "The quick brown fox jumps over the lazy dog near the riverbank.",
+            "en",
+            "(calm, measured, natural)",
+        ),
+        ("今天天气很好，我们一起去公园散步吧。", "zh", "(calm, measured, natural)"),
+        ("你好，呢個係有聲書工作室嘅現場語音測試。", "yue", "(平穩、清晰、自然)"),
+    ):
+        server.generate_calls.clear()
+        engine.synthesize_single_line(
+            text=text,
+            lang=lang,
+            style_prompt=style,
+            ref_wav_path=ref,
+            voice_design_prompt=None,
+            mode="clone",
+            prompt_text="stored starter ref_text must not enable Hi-Fi",
+        )
+        call = server.generate_calls[0]
+        inner = style[1:-1]
+        assert call["target_text"] == f"({inner}){text}"
+        assert call["prompt_latents"] is None
+        assert call["prompt_text"] == ""
+        assert call["ref_audio_latents"]
 
 
 def test_build_generate_kwargs_matches_nanovllm_contract() -> None:

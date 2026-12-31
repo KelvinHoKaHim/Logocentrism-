@@ -579,8 +579,40 @@ def test_format_line_payload_clones_when_lora_key_is_unset() -> None:
     assert payload["mode"] == "clone"
     assert payload["lora_r2_key"] is None
     assert payload["ref_wav_r2_key"].endswith("emotions/neutral.wav")
-    assert payload["prompt_text"].startswith("The ledger rested undisturbed")
-    assert payload["ref_text"] == payload["prompt_text"]
+    assert payload["prompt_text"] == ""
+    assert payload["ref_text"] == ""
+    assert payload["style_prompt"] == "(calm, measured, natural)"
+
+
+def test_format_line_payload_omits_hifi_transcript_when_style_present() -> None:
+    voice = VoiceConfig(
+        voice_id=uuid.uuid4(),
+        name="Arthur",
+        model_type="zero_shot",
+        ref_wav_r2_key="voices/v/emotions/neutral.wav",
+        ref_text="The ledger rested undisturbed beside the brass reading lamp.",
+    )
+    styled = format_line_payload(
+        line_id="l-en",
+        text="Hello from Audiobook Studio. This is a live VoxCPM preview.",
+        lang="en",
+        voice_config=voice,
+        style_prompt="(calm, clear, natural)",
+    )
+    assert styled["text"] == "Hello from Audiobook Studio. This is a live VoxCPM preview."
+    assert styled["style_prompt"] == "(calm, clear, natural)"
+    assert styled["prompt_text"] == ""
+    assert styled["ref_text"] == ""
+
+    unstyled = format_line_payload(
+        line_id="l-plain",
+        text="The quick brown fox jumps over the lazy dog near the riverbank.",
+        lang="en",
+        voice_config=voice,
+        style_prompt="",
+    )
+    assert unstyled["prompt_text"].startswith("The ledger rested undisturbed")
+    assert unstyled["ref_text"] == unstyled["prompt_text"]
 
 
 def test_tts_provider_fallback_to_mock_and_chapter_webhook_restitch(tmp_path: Path) -> None:
