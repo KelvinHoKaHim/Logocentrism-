@@ -4,9 +4,18 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-EmotionSlot = Literal["neutral", "warm", "tense", "sad", "excited"]
+SfxTiming = Literal["before", "after", "under"]
+SFX_MAX_PER_50_LINES = 4
+
+
+class SfxCue(BaseModel):
+    """Budgeted spot SFX cue attached to a fiction line."""
+
+    sound: str
+    timing: SfxTiming = "after"
+    intensity: Literal["subtle", "medium", "strong"] = "subtle"
 
 
 class NonFictionDirectedLine(BaseModel):
@@ -14,11 +23,11 @@ class NonFictionDirectedLine(BaseModel):
 
     line_index: int = Field(ge=0)
     speaker: Literal["Narrator"] = "Narrator"
-    emotion_slot: EmotionSlot = "neutral"
-    speed_factor: float = Field(default=1.0, ge=0.85, le=1.15)
+    style_prompt: str = "(calm, measured, slight emphasis on key concept)"
     pause_after_ms: int = Field(default=450, ge=200, le=1500)
     skip_footnote: bool = False
-    spoken_text_override: None = None
+    spoken_text_override: str | None = None
+    sfx_cue: None = None
 
 
 class NonFictionChunkOutput(BaseModel):
@@ -35,6 +44,8 @@ class SceneState(BaseModel):
     pov_character: str = "Narrator"
     characters_present: list[str] = Field(default_factory=list)
     scene_tension: Literal["low", "medium", "high"] = "low"
+    bgm_mood: str | None = None
+    ambience: str | None = None
 
 
 class NewCharacterEntry(BaseModel):
@@ -43,6 +54,7 @@ class NewCharacterEntry(BaseModel):
     canonical_name: str
     aliases: list[str] = Field(default_factory=list)
     traits_observed: str = ""
+    voice_design_prompt: str = ""
 
 
 class FictionDirectedLine(BaseModel):
@@ -50,10 +62,18 @@ class FictionDirectedLine(BaseModel):
 
     line_index: int = Field(ge=0)
     speaker: str
-    emotion_slot: EmotionSlot = "neutral"
-    speed_factor: float = Field(default=1.0, ge=0.85, le=1.15)
+    style_prompt: str = "(calm, atmospheric, measured pace)"
     pause_after_ms: int = Field(default=450, ge=200, le=1500)
+    sfx_cue: SfxCue | None = None
     spoken_text_override: str | None = None
+
+    @field_validator("style_prompt")
+    @classmethod
+    def _ensure_parenthetical(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped.startswith("("):
+            stripped = f"({stripped})"
+        return stripped
 
 
 class FictionChunkOutput(BaseModel):
@@ -71,6 +91,7 @@ class ReconciledCharacterSpec(BaseModel):
     aliases: list[str] = Field(default_factory=list)
     is_narrator: bool = False
     bio_text: str = ""
+    voice_design_prompt: str = ""
     vocal_traits_json: dict[str, Any] = Field(default_factory=dict)
     line_count: int = 0
 
@@ -88,3 +109,26 @@ class FictionBookDirectResult(BaseModel):
     chapter_lines: dict[int, list[FictionDirectedLine]]
     chapter_summaries: dict[int, str]
     characters: list[ReconciledCharacterSpec]
+
+
+def enforce_sfx_budget(
+    lines: list[FictionDirectedLine],
+    *,
+    max_per_50: int = SFX_MAX_PER_50_LINES,
+) -> list[FictionDirectedLine]:
+    """Hard-cap Spot SFX cues at 2–4 per 50 lines (keeps earliest cues in each window)."""
+    if not lines:
+        return lines
+    window = 50
+    kept: list[FictionDirectedLine] = []
+    for i, line in enumerate(lines):
+        if line.sfx_cue is None:
+            kept.append(line)
+            continue
+        window_start = max(0, i - window + 1)
+        prior_cues = sum(1 for item in kept[window_start:] if item.sfx_cue is not None)
+        if prior_cues >= max_per_50:
+            kept.append(line.model_copy(update={"sfx_cue": None}))
+        else:
+            kept.append(line)
+    return kept

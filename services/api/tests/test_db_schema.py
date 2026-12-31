@@ -8,7 +8,6 @@ import pytest
 from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.db import (
     Base,
@@ -18,19 +17,21 @@ from app.db import (
     Job,
     PronunciationRule,
     ScriptLine,
+    SoundVaultAsset,
     Voice,
     create_db_engine,
     run_postgres_migrations,
+    seed_sound_vault,
     seed_starter_voices,
 )
 
 EXPECTED_TABLES = {
     "voices",
-    "voice_emotion_clips",
     "books",
     "chapters",
     "characters",
     "script_lines",
+    "sound_vault_assets",
     "pronunciation_rules",
     "jobs",
 }
@@ -39,6 +40,7 @@ REQUIRED_INDEXES = {
     "idx_script_lines_chapter_line_index",
     "idx_chapters_book_chapter_index",
     "idx_script_lines_clip_hash",
+    "idx_sound_vault_assets_type_tag",
 }
 
 REQUIRED_PROFILE_KEYS = {
@@ -61,17 +63,12 @@ def _assert_starter_voices(voices: list[Voice]) -> None:
     for voice in voices:
         assert REQUIRED_PROFILE_KEYS.issubset(voice.profile_json.keys())
         languages.update(voice.profile_json["languages_detected"])
-        slots = {clip.slot for clip in voice.emotion_clips}
-        assert "neutral" in slots
-        for clip in voice.emotion_clips:
-            assert clip.r2_wav_key == f"voices/{voice.id}/emotions/{clip.slot}.wav"
-            assert clip.duration_ms > 0
-        if voice.model_type == "finetuned_v2pro":
-            assert voice.gpt_ckpt_r2_key == f"voices/{voice.id}/weights/gpt.ckpt"
-            assert voice.sovits_pth_r2_key == f"voices/{voice.id}/weights/sovits.pth"
+        assert voice.ref_wav_r2_key
+        if voice.model_type == "lora_voxcpm2":
+            assert voice.lora_r2_key == f"voices/{voice.id}/lora/v1/adapter.safetensors"
+            assert voice.lora_version >= 1
         else:
-            assert voice.gpt_ckpt_r2_key is None
-            assert voice.sovits_pth_r2_key is None
+            assert voice.model_type == "zero_shot"
 
     assert {"en", "zh", "yue"}.issubset(languages)
 
@@ -100,17 +97,14 @@ async def test_sqlite_schema_indexes_seed_and_constraints() -> None:
         async with AsyncSession(engine, expire_on_commit=False) as session:
             async with session.begin():
                 await seed_starter_voices(session)
-            # Re-run to verify idempotency
+                await seed_sound_vault(session)
             async with session.begin():
                 await seed_starter_voices(session)
+                await seed_sound_vault(session)
 
-            voices = list(
-                (
-                    await session.execute(
-                        select(Voice).options(selectinload(Voice.emotion_clips))
-                    )
-                ).scalars()
-            )
+            voices = list((await session.execute(select(Voice))).scalars())
+            vault = list((await session.execute(select(SoundVaultAsset))).scalars())
+            assert len(vault) >= 9
             _assert_starter_voices(voices)
 
             # Relational graph: Book -> Chapter + Character + ScriptLine + Rule + Job
@@ -131,7 +125,9 @@ async def test_sqlite_schema_indexes_seed_and_constraints() -> None:
                 source_format="epub",
                 mode="fiction",
                 primary_lang="yue",
-                cantonese_register="colloquial_dialogue_yue",
+                soundscape_mode="audio_drama",
+                tts_engine="voxcpm2",
+                cantonese_register="adapted_yue",
             )
             session.add_all([custom_voice, book])
             await session.flush()
@@ -172,9 +168,10 @@ async def test_sqlite_schema_indexes_seed_and_constraints() -> None:
                 spoken_text="Rain drummed against the ferry terminal.",
                 lang_hint="en",
                 character_id=character.id,
-                emotion_slot="neutral",
-                speed_factor=1.0,
+                style_prompt="(calm, atmospheric, measured pace)",
                 pause_after_ms=450,
+                scene_bgm_mood="noir_tension",
+                scene_ambience="rain_on_window",
                 clip_hash="abc123",
                 start_ms=0,
                 end_ms=3420,
@@ -261,7 +258,11 @@ async def test_postgres_raw_sql_migrations_and_orm_compatibility() -> None:
         await admin_conn.close()
 
     applied = await run_postgres_migrations(test_pg_url)
-    assert applied == ["001_initial_schema.sql", "002_seed_starter_voices.sql"]
+    assert applied == [
+        "001_initial_schema.sql",
+        "002_seed_starter_voices.sql",
+        "003_voxcpm2_audio_drama.sql",
+    ]
 
     # Inspect schema, FKs, and indexes directly in PostgreSQL
     engine = create_db_engine(test_pg_url)
@@ -292,27 +293,15 @@ async def test_postgres_raw_sql_migrations_and_orm_compatibility() -> None:
             assert REQUIRED_INDEXES.issubset(indexes)
 
         async with AsyncSession(engine, expire_on_commit=False) as session:
-            voices = list(
-                (
-                    await session.execute(
-                        select(Voice).options(selectinload(Voice.emotion_clips))
-                    )
-                ).scalars()
-            )
+            voices = list((await session.execute(select(Voice))).scalars())
             _assert_starter_voices(voices)
             await session.commit()
 
-            # Re-run Python seeder on top of SQL-seeded rows to verify cross-path idempotency
             async with session.begin():
                 await seed_starter_voices(session)
+                await seed_sound_vault(session)
 
-            voices_after = list(
-                (
-                    await session.execute(
-                        select(Voice).options(selectinload(Voice.emotion_clips))
-                    )
-                ).scalars()
-            )
+            voices_after = list((await session.execute(select(Voice))).scalars())
             _assert_starter_voices(voices_after)
 
             # Verify TEXT[] and JSONB round-trip through SQLAlchemy ORM

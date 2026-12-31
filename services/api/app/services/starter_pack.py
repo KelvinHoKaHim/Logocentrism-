@@ -28,8 +28,7 @@ from app.services.audio_master import (
     re_stitch_chapter,
 )
 from app.services.storage import StorageBackend, clip_cache_key
-from app.services.tts import EmotionClipConfig, MockTTSProvider, TTSProvider, VoiceConfig
-from app.services.tts.base import compute_clip_hash
+from app.services.tts import MockTTSProvider, TTSProvider, VoiceConfig, compute_clip_hash
 
 SynthesizerFn = Callable[[str, str, float], Awaitable[bytes]]
 
@@ -168,10 +167,9 @@ class _EdgeTTSProvider(TTSProvider):
         text: str,
         lang: str,
         voice_config: VoiceConfig,
-        emotion_clip: EmotionClipConfig | None,
-        speed_factor: float,
+        style_prompt: str,
     ) -> bytes:
-        del emotion_clip
+        del style_prompt
         edge_voice = STARTER_EDGE_VOICE_MAP.get(str(voice_config.voice_id))
         lang_fallback = {
             "en": "en-GB-RyanNeural",
@@ -184,13 +182,13 @@ class _EdgeTTSProvider(TTSProvider):
             edge_voice = lang_fallback
         elif lang == "en" and edge_voice.startswith("zh-"):
             edge_voice = lang_fallback
-        raw_audio = await self._synth_fn(text, edge_voice, speed_factor)
+        raw_audio = await self._synth_fn(text, edge_voice, 1.0)
         wav_bytes, _ = master_reference_wav(raw_audio)
         return wav_bytes
 
 
 def export_starter_recording_script(output_path: Path) -> dict[str, Any]:
-    """Write Markdown prompt sheet (and sibling JSON) for all 6 starter voices & 23 clips."""
+    """Write Markdown prompt sheet (and sibling JSON) for all 6 starter voices & ref clips."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     clips_payload: list[dict[str, Any]] = []
     lines = [
@@ -213,22 +211,20 @@ def export_starter_recording_script(output_path: Path) -> dict[str, Any]:
             f"Gender: {profile['gender']} | Model: `{entry['model_type']}`"
         )
         lines.append("")
-        for clip in entry["emotion_clips"]:
-            lines.append(
-                f"- **`{clip['slot']}.wav`** (`{clip['ref_lang']}`, "
-                f"~{clip['duration_ms'] / 1000:.1f}s): {clip['ref_text']}"
-            )
-            clips_payload.append(
-                {
-                    "voice_id": vid,
-                    "voice_name": entry["name"],
-                    "slot": clip["slot"],
-                    "ref_lang": clip["ref_lang"],
-                    "ref_text": clip["ref_text"],
-                    "target_duration_ms": clip["duration_ms"],
-                    "edge_bootstrap_voice": STARTER_EDGE_VOICE_MAP.get(vid),
-                }
-            )
+        lines.append(
+            "- **`ref.wav`** (10–30s clean clip for Controllable Cloning / LoRA training)"
+        )
+        clips_payload.append(
+            {
+                "voice_id": vid,
+                "voice_name": entry["name"],
+                "slot": "ref",
+                "ref_lang": (entry["profile_json"].get("languages_detected") or ["en"])[0],
+                "ref_text": f"Reference sample for {entry['name']}.",
+                "target_duration_ms": 8000,
+                "edge_bootstrap_voice": STARTER_EDGE_VOICE_MAP.get(vid),
+            }
+        )
         lines.append("")
 
     output_path.write_text("\n".join(lines), encoding="utf-8")
@@ -264,7 +260,6 @@ async def import_starter_voices_from_dir(
     stmt = (
         select(Voice)
         .where(Voice.is_starter.is_(True))
-        .options(selectinload(Voice.emotion_clips))
         .order_by(Voice.id.asc())
     )
     voices = list((await session.execute(stmt)).scalars())
@@ -275,33 +270,21 @@ async def import_starter_voices_from_dir(
         voice_dir = source_dir / str(voice.id)
         if not voice_dir.is_dir():
             continue
-        for clip in voice.emotion_clips:
-            wav_path = voice_dir / f"{clip.slot}.wav"
+        for name in ("ref.wav", "neutral.wav"):
+            wav_path = voice_dir / name
             if not wav_path.is_file():
                 continue
-            mastered_wav, duration_ms = master_reference_wav(wav_path.read_bytes())
-            storage.put_bytes(clip.r2_wav_key, mastered_wav, content_type="audio/wav")
-            clip.duration_ms = duration_ms
-            txt_path = voice_dir / f"{clip.slot}.txt"
-            if txt_path.is_file():
-                override_text = txt_path.read_text(encoding="utf-8").strip()
-                if override_text:
-                    clip.ref_text = override_text
+            mastered_wav, _duration_ms = master_reference_wav(wav_path.read_bytes())
+            if voice.ref_wav_r2_key:
+                storage.put_bytes(voice.ref_wav_r2_key, mastered_wav, content_type="audio/wav")
             imported_clips += 1
+            break
 
-        gpt_file = voice_dir / "weights" / "gpt.ckpt"
-        sovits_file = voice_dir / "weights" / "sovits.pth"
-        if gpt_file.is_file() and voice.gpt_ckpt_r2_key:
+        lora_file = voice_dir / "lora" / "adapter.safetensors"
+        if lora_file.is_file() and voice.lora_r2_key:
             storage.put_bytes(
-                voice.gpt_ckpt_r2_key,
-                gpt_file.read_bytes(),
-                content_type="application/octet-stream",
-            )
-            imported_weights += 1
-        if sovits_file.is_file() and voice.sovits_pth_r2_key:
-            storage.put_bytes(
-                voice.sovits_pth_r2_key,
-                sovits_file.read_bytes(),
+                voice.lora_r2_key,
+                lora_file.read_bytes(),
                 content_type="application/octet-stream",
             )
             imported_weights += 1
@@ -329,7 +312,6 @@ async def bootstrap_neural_starter_voices_and_demo(
     stmt = (
         select(Voice)
         .where(Voice.is_starter.is_(True))
-        .options(selectinload(Voice.emotion_clips))
         .order_by(Voice.id.asc())
     )
     voices = list((await session.execute(stmt)).scalars())
@@ -337,14 +319,12 @@ async def bootstrap_neural_starter_voices_and_demo(
     clips_synthesized = 0
     for voice in voices:
         edge_voice = STARTER_EDGE_VOICE_MAP.get(str(voice.id))
-        if not edge_voice:
+        if not edge_voice or not voice.ref_wav_r2_key:
             continue
-        for clip in voice.emotion_clips:
-            raw_audio = await synth_fn(clip.ref_text, edge_voice, 1.0)
-            mastered_wav, duration_ms = master_reference_wav(raw_audio)
-            storage.put_bytes(clip.r2_wav_key, mastered_wav, content_type="audio/wav")
-            clip.duration_ms = duration_ms
-            clips_synthesized += 1
+        raw_audio = await synth_fn(f"Reference sample for {voice.name}.", edge_voice, 1.0)
+        mastered_wav, _duration_ms = master_reference_wav(raw_audio)
+        storage.put_bytes(voice.ref_wav_r2_key, mastered_wav, content_type="audio/wav")
+        clips_synthesized += 1
 
     await session.flush()
 
@@ -364,9 +344,7 @@ async def bootstrap_neural_starter_voices_and_demo(
             select(ScriptLine)
             .where(ScriptLine.chapter_id == DEMO_CHAPTER_ID)
             .options(
-                selectinload(ScriptLine.character)
-                .selectinload(Character.assigned_voice)
-                .selectinload(Voice.emotion_clips)
+                selectinload(ScriptLine.character).selectinload(Character.assigned_voice)
             )
             .order_by(ScriptLine.line_index.asc())
         )
@@ -379,34 +357,18 @@ async def bootstrap_neural_starter_voices_and_demo(
                 voice_id=voice_obj.id,
                 name=voice_obj.name,
                 model_type=voice_obj.model_type,
-                gpt_ckpt_r2_key=voice_obj.gpt_ckpt_r2_key,
-                sovits_pth_r2_key=voice_obj.sovits_pth_r2_key,
+                ref_wav_r2_key=voice_obj.ref_wav_r2_key,
+                lora_r2_key=voice_obj.lora_r2_key,
+                lora_version=voice_obj.lora_version,
                 model_version=settings.tts_model_version,
             )
-            by_slot = {clip.slot: clip for clip in voice_obj.emotion_clips}
-            chosen_clip = (
-                by_slot.get(sl.emotion_slot)
-                or by_slot.get("neutral")
-                or (voice_obj.emotion_clips[0] if voice_obj.emotion_clips else None)
-            )
-            emotion_cfg = (
-                EmotionClipConfig(
-                    slot=chosen_clip.slot,
-                    r2_wav_key=chosen_clip.r2_wav_key,
-                    ref_text=chosen_clip.ref_text,
-                    ref_lang=chosen_clip.ref_lang,
-                )
-                if chosen_clip is not None
-                else None
-            )
-            emotion_slot = emotion_cfg.slot if emotion_cfg is not None else "neutral"
             lang_for_tts = sl.lang_hint if sl.lang_hint in {"en", "zh", "yue"} else "yue"
             text_to_speak = (sl.pronunciation_override or sl.spoken_text).strip()
             clip_hash = compute_clip_hash(
-                normalized_text=text_to_speak,
+                spoken_text=text_to_speak,
                 voice_id=voice_cfg.voice_id,
-                emotion_slot=emotion_slot,
-                speed_factor=sl.speed_factor,
+                lora_version=voice_cfg.lora_version,
+                style_prompt=sl.style_prompt,
                 model_version=voice_cfg.model_version,
             )
             r2_key = clip_cache_key(clip_hash)
@@ -414,8 +376,7 @@ async def bootstrap_neural_starter_voices_and_demo(
                 text=text_to_speak,
                 lang=lang_for_tts,
                 voice_config=voice_cfg,
-                emotion_clip=emotion_cfg,
-                speed_factor=sl.speed_factor,
+                style_prompt=sl.style_prompt,
             )
             storage.put_bytes(r2_key, fresh_wav, content_type="audio/wav")
             sl.clip_hash = clip_hash

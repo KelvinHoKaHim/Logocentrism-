@@ -26,6 +26,7 @@ class _MockCharacter:
     is_narrator: bool
     line_count: int
     vocal_traits_json: dict[str, Any]
+    voice_design_prompt: str | None = None
 
 
 def _starter_mock_voices() -> list[_MockVoice]:
@@ -35,7 +36,7 @@ def _starter_mock_voices() -> list[_MockVoice]:
             name=entry["name"],
             model_type=entry["model_type"],
             profile_json=entry["profile_json"],
-            emotion_clips=entry["emotion_clips"],
+            emotion_clips=[],
         )
         for entry in STARTER_VOICES
     ]
@@ -101,3 +102,30 @@ def test_auto_cast_gives_distinct_voices_to_narrator_and_co_occurring_leads() ->
     mei_voice = next(v for v in voices if v.id == by_name["Mei"].assigned_voice_id)
     assert mei_voice.profile_json["gender"] == "female"
     assert "yue" in mei_voice.profile_json["languages_detected"]
+
+
+def test_auto_cast_falls_back_to_voice_design_for_minors_when_tab1_exhausted() -> None:
+    voices = _starter_mock_voices()
+    extras = [
+        _MockCharacter(
+            id=uuid.uuid4(),
+            canonical_name=f"Walk-on {i}",
+            is_narrator=False,
+            line_count=1,
+            vocal_traits_json={"gender": "male" if i % 2 else "female", "age_group": "young"},
+            voice_design_prompt="(young street vendor, bright nasal timbre)",
+        )
+        for i in range(8)
+    ]
+    narrator = _MockCharacter(
+        id=uuid.uuid4(),
+        canonical_name="Narrator",
+        is_narrator=True,
+        line_count=40,
+        vocal_traits_json={"delivery_style": "editorial"},
+    )
+    assignments = auto_cast_book([narrator, *extras], voices[:2], primary_lang="en")
+    designed = [a for a in assignments if a.assigned_voice_id is None]
+    assert designed
+    assert all(a.voice_design_prompt for a in designed)
+    assert any("Voice Design" in a.match_reason for a in designed)

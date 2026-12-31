@@ -262,12 +262,8 @@ def test_create_voice_empty_ref_text_auto_slices_and_transcribes(
             )
             assert create_resp.status_code == 201, create_resp.text
             created = create_resp.json()
-            assert len(created["emotion_clips"]) == 1
-            clip = created["emotion_clips"][0]
-            assert clip["r2_wav_key"] == f"voices/{pdata['resource_id']}/emotions/neutral.wav"
-            assert 5500 <= clip["duration_ms"] <= 6500
-            assert clip["ref_text"] == "今日維港天氣幾好，let us record a quick memo."
-            assert clip["ref_lang"] == "yue"
+            assert created["ref_wav_r2_key"] == f"voices/{pdata['resource_id']}/ref.wav"
+            assert created["model_type"] == "zero_shot"
     finally:
         asyncio.run(fake_http.aclose())
         asyncio.run(engine.dispose())

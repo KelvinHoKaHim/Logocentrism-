@@ -141,7 +141,11 @@ def test_full_end_to_end_api_flow(tmp_path: Path) -> None:
 
             preview_v = client.post(
                 f"/v1/voices/{my_voice_id}/preview",
-                json={"text": "Testing my new voice.", "lang": "en", "emotion_slot": "neutral"},
+                json={
+                    "text": "Testing my new voice.",
+                    "lang": "en",
+                    "style_prompt": "(calm, measured, natural)",
+                },
             )
             assert preview_v.status_code == 200
             assert preview_v.json()["audio_url"].startswith("http://testserver/v1/local-storage/")
@@ -169,7 +173,8 @@ def test_full_end_to_end_api_flow(tmp_path: Path) -> None:
                     "source_format": "epub",
                     "mode": "fiction",
                     "primary_lang": "yue",
-                    "cantonese_register": "colloquial_dialogue_yue",
+                    "cantonese_register": "adapted_yue",
+                    "soundscape_mode": "audio_drama",
                 },
             )
             assert create_b.status_code == 201
@@ -221,7 +226,7 @@ def test_full_end_to_end_api_flow(tmp_path: Path) -> None:
             regen_resp = client.patch(
                 f"/v1/lines/{line_3['line_id']}/regenerate",
                 json={
-                    "emotion_slot": "tense",
+                    "style_prompt": "(tense, restrained, slightly faster)",
                     "pronunciation_override": (
                         "Stay very close to the harbor gate until the entire night ferry "
                         "has safely cleared the outer Kowloon breakwater."

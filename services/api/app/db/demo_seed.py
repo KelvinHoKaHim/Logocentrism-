@@ -19,13 +19,12 @@ import soundfile as sf
 from ebooklib import epub
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.config import Settings
 from app.db.models import Book, Chapter, Character, ScriptLine, Voice
-from app.db.seed import seed_starter_voices
+from app.db.seed import seed_sound_vault, seed_starter_voices
 from app.services.storage import StorageBackend, upload_source_key
-from app.services.tts import EmotionClipConfig, TTSProvider, VoiceConfig
+from app.services.tts import TTSProvider, VoiceConfig
 
 DEMO_OWNER_USER_ID = uuid.UUID("00000000-0000-4000-8000-000000000001")
 DEMO_BOOK_ID = uuid.UUID("00000000-0000-4000-8000-00000000d001")
@@ -44,9 +43,8 @@ DEMO_SCRIPT_LINES: list[dict[str, Any]] = [
         "id": uuid.UUID("00000000-0000-4000-8000-00000000e001"),
         "line_index": 0,
         "character_id": DEMO_CHAR_NARRATOR_ID,
-        "emotion_slot": "neutral",
+        "style_prompt": "(calm, atmospheric, measured pace)",
         "lang_hint": "en",
-        "speed_factor": 1.0,
         "pause_after_ms": 550,
         "display_text": (
             "Rain drummed against the Tsim Sha Tsui ferry terminal glass "
@@ -57,9 +55,8 @@ DEMO_SCRIPT_LINES: list[dict[str, Any]] = [
         "id": uuid.UUID("00000000-0000-4000-8000-00000000e002"),
         "line_index": 1,
         "character_id": DEMO_CHAR_NARRATOR_ID,
-        "emotion_slot": "neutral",
+        "style_prompt": "(calm, atmospheric, measured pace)",
         "lang_hint": "yue",
-        "speed_factor": 1.0,
         "pause_after_ms": 550,
         "display_text": "遠處維港嘅霓虹燈光倒映喺漆黑海面，隨著夜雨慢慢散開。",
     },
@@ -67,9 +64,8 @@ DEMO_SCRIPT_LINES: list[dict[str, Any]] = [
         "id": uuid.UUID("00000000-0000-4000-8000-00000000e003"),
         "line_index": 2,
         "character_id": DEMO_CHAR_JULIAN_ID,
-        "emotion_slot": "tense",
+        "style_prompt": "(tense, restrained, slightly faster)",
         "lang_hint": "yue",
-        "speed_factor": 0.96,
         "pause_after_ms": 600,
         "display_text": "「你唔使再講，件事比我想像中更加複雜，我自己會處理。」",
     },
@@ -77,9 +73,8 @@ DEMO_SCRIPT_LINES: list[dict[str, Any]] = [
         "id": uuid.UUID("00000000-0000-4000-8000-00000000e004"),
         "line_index": 3,
         "character_id": DEMO_CHAR_MEI_ID,
-        "emotion_slot": "warm",
+        "style_prompt": "(warm, intimate, gentle)",
         "lang_hint": "mixed",
-        "speed_factor": 1.0,
         "pause_after_ms": 550,
         "display_text": "「唔緊要呀，我同你一齊睇一次份 draft，實會趕得切個 deadline。」",
     },
@@ -87,9 +82,8 @@ DEMO_SCRIPT_LINES: list[dict[str, Any]] = [
         "id": uuid.UUID("00000000-0000-4000-8000-00000000e005"),
         "line_index": 4,
         "character_id": DEMO_CHAR_NARRATOR_ID,
-        "emotion_slot": "neutral",
+        "style_prompt": "(calm, atmospheric, measured pace)",
         "lang_hint": "en",
-        "speed_factor": 1.0,
         "pause_after_ms": 500,
         "display_text": (
             "Julian checked his watch and slid the sealed archive envelope "
@@ -100,9 +94,8 @@ DEMO_SCRIPT_LINES: list[dict[str, Any]] = [
         "id": uuid.UUID("00000000-0000-4000-8000-00000000e006"),
         "line_index": 5,
         "character_id": DEMO_CHAR_JULIAN_ID,
-        "emotion_slot": "sad",
+        "style_prompt": "(sad, low, measured)",
         "lang_hint": "en",
-        "speed_factor": 0.95,
         "pause_after_ms": 600,
         "display_text": (
             '"If the morning boat leaves without that ledger, '
@@ -113,9 +106,8 @@ DEMO_SCRIPT_LINES: list[dict[str, Any]] = [
         "id": uuid.UUID("00000000-0000-4000-8000-00000000e007"),
         "line_index": 6,
         "character_id": DEMO_CHAR_MEI_ID,
-        "emotion_slot": "excited",
+        "style_prompt": "(excited, bright, quicker cadence)",
         "lang_hint": "mixed",
-        "speed_factor": 1.02,
         "pause_after_ms": 550,
         "display_text": "「等陣先！你睇下個 harbor schedule，最後一班船仲有十分鐘開。」",
     },
@@ -123,9 +115,8 @@ DEMO_SCRIPT_LINES: list[dict[str, Any]] = [
         "id": uuid.UUID("00000000-0000-4000-8000-00000000e008"),
         "line_index": 7,
         "character_id": DEMO_CHAR_JULIAN_ID,
-        "emotion_slot": "warm",
+        "style_prompt": "(warm, intimate, gentle)",
         "lang_hint": "yue",
-        "speed_factor": 1.0,
         "pause_after_ms": 550,
         "display_text": "「多謝你一直陪住我，如果冇你幫手我真係唔知點算好。」",
     },
@@ -133,9 +124,8 @@ DEMO_SCRIPT_LINES: list[dict[str, Any]] = [
         "id": uuid.UUID("00000000-0000-4000-8000-00000000e009"),
         "line_index": 8,
         "character_id": DEMO_CHAR_MEI_ID,
-        "emotion_slot": "neutral",
+        "style_prompt": "(calm, atmospheric, measured pace)",
         "lang_hint": "en",
-        "speed_factor": 1.0,
         "pause_after_ms": 550,
         "display_text": (
             '"Keep your coat closed and follow me toward Pier Four '
@@ -146,9 +136,8 @@ DEMO_SCRIPT_LINES: list[dict[str, Any]] = [
         "id": uuid.UUID("00000000-0000-4000-8000-00000000e010"),
         "line_index": 9,
         "character_id": DEMO_CHAR_NARRATOR_ID,
-        "emotion_slot": "warm",
+        "style_prompt": "(warm, intimate, gentle)",
         "lang_hint": "en",
-        "speed_factor": 0.96,
         "pause_after_ms": 600,
         "display_text": (
             "Above the pier, the harbor fog parted to reveal "
@@ -234,52 +223,30 @@ async def seed_starter_voice_assets(
     stmt = (
         select(Voice)
         .where(Voice.is_starter.is_(True))
-        .options(selectinload(Voice.emotion_clips))
+        
         .order_by(Voice.id.asc())
     )
     voices = list((await session.execute(stmt)).scalars())
 
+    await seed_sound_vault(session)
     for voice in voices:
-        if voice.model_type == "finetuned_v2pro" and settings.tts_provider == "mock":
-            if voice.gpt_ckpt_r2_key and not storage.object_exists(voice.gpt_ckpt_r2_key):
-                storage.put_bytes(
-                    voice.gpt_ckpt_r2_key,
-                    f"starter-gpt-weights:{voice.id}".encode(),
-                    content_type="application/octet-stream",
-                )
-            if voice.sovits_pth_r2_key and not storage.object_exists(voice.sovits_pth_r2_key):
-                storage.put_bytes(
-                    voice.sovits_pth_r2_key,
-                    f"starter-sovits-weights:{voice.id}".encode(),
-                    content_type="application/octet-stream",
-                )
-
         voice_cfg = VoiceConfig(
             voice_id=voice.id,
             name=voice.name,
             model_type=voice.model_type,
-            gpt_ckpt_r2_key=voice.gpt_ckpt_r2_key,
-            sovits_pth_r2_key=voice.sovits_pth_r2_key,
+            ref_wav_r2_key=voice.ref_wav_r2_key,
+            lora_r2_key=voice.lora_r2_key,
+            lora_version=voice.lora_version,
             model_version=settings.tts_model_version,
         )
-        for clip in voice.emotion_clips:
-            if storage.object_exists(clip.r2_wav_key):
-                continue
-            emotion_cfg = EmotionClipConfig(
-                slot=clip.slot,
-                r2_wav_key=clip.r2_wav_key,
-                ref_text=clip.ref_text,
-                ref_lang=clip.ref_lang,
-            )
+        if voice.ref_wav_r2_key and not storage.object_exists(voice.ref_wav_r2_key):
             raw_wav = await tts_provider.synthesize_line(
-                text=clip.ref_text,
-                lang=clip.ref_lang,
+                text=f"Reference sample for {voice.name}.",
+                lang=(voice.profile_json or {}).get("languages_detected", ["en"])[0],
                 voice_config=voice_cfg,
-                emotion_clip=emotion_cfg,
-                speed_factor=1.0,
+                style_prompt="(calm, measured, natural)",
             )
-            fitted_wav = _pad_or_fit_wav_duration(raw_wav, clip.duration_ms)
-            storage.put_bytes(clip.r2_wav_key, fitted_wav, content_type="audio/wav")
+            storage.put_bytes(voice.ref_wav_r2_key, raw_wav, content_type="audio/wav")
 
     await session.flush()
     return voices
@@ -333,7 +300,9 @@ async def seed_demo_book(
             source_format="epub",
             mode="fiction",
             primary_lang="yue",
-            cantonese_register="colloquial_dialogue_yue",
+            soundscape_mode="audio_drama",
+            tts_engine="voxcpm2",
+            cantonese_register="adapted_yue",
             settings_json={"is_demo": True, "footnote_mode": "skip"},
             status="awaiting_cast_review",
             progress_json={
@@ -381,7 +350,7 @@ async def seed_demo_book(
             "vocal_traits_json": {"delivery_style": "editorial_narrator"},
             "assigned_voice_id": ARTHUR_VOICE_ID,
             "match_reason": (
-                "Matched Arthur Pendelton: fine-tuned v2Pro quality, suited for narration."
+                "Matched Arthur Pendelton: LoRA-trained VoxCPM 2 quality, suited for narration."
             ),
         },
         {
@@ -446,9 +415,10 @@ async def seed_demo_book(
                     spoken_text=line_spec["display_text"],
                     lang_hint=line_spec["lang_hint"],
                     character_id=line_spec["character_id"],
-                    emotion_slot=line_spec["emotion_slot"],
-                    speed_factor=line_spec["speed_factor"],
+                    style_prompt=line_spec["style_prompt"],
                     pause_after_ms=line_spec["pause_after_ms"],
+                    scene_bgm_mood="noir_tension",
+                    scene_ambience="rain_on_window",
                 )
             )
         else:
@@ -457,9 +427,10 @@ async def seed_demo_book(
             existing_line.spoken_text = line_spec["display_text"]
             existing_line.lang_hint = line_spec["lang_hint"]
             existing_line.character_id = line_spec["character_id"]
-            existing_line.emotion_slot = line_spec["emotion_slot"]
-            existing_line.speed_factor = line_spec["speed_factor"]
+            existing_line.style_prompt = line_spec["style_prompt"]
             existing_line.pause_after_ms = line_spec["pause_after_ms"]
+            existing_line.scene_bgm_mood = "noir_tension"
+            existing_line.scene_ambience = "rain_on_window"
     await session.flush()
 
     from app.tasks.pipeline import run_book_render_job

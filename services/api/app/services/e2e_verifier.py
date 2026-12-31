@@ -188,7 +188,8 @@ async def run_e2e_smoke_verification(
                 "source_format": "epub",
                 "mode": "fiction",
                 "primary_lang": "yue",
-                "cantonese_register": "colloquial_dialogue_yue",
+                "cantonese_register": "adapted_yue",
+                "soundscape_mode": "audio_drama",
             },
             headers=headers,
         )
@@ -256,7 +257,7 @@ async def run_e2e_smoke_verification(
         target_line_id = str(lines[0]["line_id"])
         regen_resp = await client.patch(
             f"/v1/lines/{target_line_id}/regenerate",
-            json={"speed_factor": 0.9},
+            json={"style_prompt": "(calm, measured, slightly slower)"},
             headers=headers,
         )
         regen_resp.raise_for_status()

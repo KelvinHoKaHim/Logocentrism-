@@ -19,14 +19,12 @@ import type {
 } from '@/api/generated';
 import { useTheme } from '@/theme/ThemeProvider';
 
-type EmotionSlot = 'neutral' | 'warm' | 'tense' | 'sad' | 'excited';
-
-const EMOTION_SLOTS: { key: EmotionSlot; label: string }[] = [
-  { key: 'neutral', label: 'Neutral' },
-  { key: 'warm', label: 'Warm' },
-  { key: 'tense', label: 'Tense' },
-  { key: 'sad', label: 'Sad' },
-  { key: 'excited', label: 'Excited' },
+const STYLE_PRESETS = [
+  '(calm, measured, natural)',
+  '(warm, intimate, gentle)',
+  '(tense, restrained, slightly faster)',
+  '(sad, low, measured)',
+  '(excited, bright, quicker cadence)',
 ];
 
 export interface FixLineSheetProps {
@@ -48,14 +46,14 @@ export function FixLineSheet({
 }: FixLineSheetProps) {
   const { colors } = useTheme();
   const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
-  const [emotion, setEmotion] = useState<EmotionSlot>('neutral');
+  const [stylePrompt, setStylePrompt] = useState<string>('(calm, measured, natural)');
   const [pronunciationOverride, setPronunciationOverride] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
 
   useEffect(() => {
     if (!line) return;
     setSelectedCharId(line.character_id);
-    setEmotion((line.emotion_slot as EmotionSlot) ?? 'neutral');
+    setStylePrompt(line.style_prompt || '(calm, measured, natural)');
     setPronunciationOverride('');
   }, [line]);
 
@@ -68,7 +66,7 @@ export function FixLineSheet({
     try {
       const resp = await apiClient.regenerateLine(line.line_id, {
         character_id: selectedCharId,
-        emotion_slot: emotion,
+        style_prompt: stylePrompt,
         pronunciation_override: pronunciationOverride.trim() || null,
       });
       onRegenerated(resp.sync_manifest, resp.audio_url);
@@ -84,7 +82,7 @@ export function FixLineSheet({
               speaker_name: chosenChar?.canonical_name ?? item.speaker_name,
               is_narrator: chosenChar?.is_narrator ?? item.is_narrator,
               accent_color_idx: chosenChar?.accent_color_idx ?? item.accent_color_idx,
-              emotion_slot: emotion,
+              style_prompt: stylePrompt,
             }
           : item,
       );
@@ -144,14 +142,24 @@ export function FixLineSheet({
             })}
           </ScrollView>
 
-          <Text style={[styles.label, { color: colors.mutedInk }]}>CHANGE EMOTION</Text>
+          <Text style={[styles.label, { color: colors.mutedInk }]}>EDIT STYLE PROMPT</Text>
+          <TextInput
+            value={stylePrompt}
+            onChangeText={setStylePrompt}
+            placeholder="(calm, measured, natural)"
+            placeholderTextColor={colors.mutedInk}
+            style={[
+              styles.input,
+              { color: colors.primaryInk, borderColor: colors.border, backgroundColor: colors.chipBg },
+            ]}
+          />
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-            {EMOTION_SLOTS.map((slot) => {
-              const active = emotion === slot.key;
+            {STYLE_PRESETS.map((preset) => {
+              const active = stylePrompt === preset;
               return (
                 <Pressable
-                  key={slot.key}
-                  onPress={() => setEmotion(slot.key)}
+                  key={preset}
+                  onPress={() => setStylePrompt(preset)}
                   style={[
                     styles.chip,
                     {
@@ -165,7 +173,7 @@ export function FixLineSheet({
                       { color: active ? '#FFFFFF' : colors.primaryInk },
                     ]}
                   >
-                    {slot.label}
+                    {preset}
                   </Text>
                 </Pressable>
               );

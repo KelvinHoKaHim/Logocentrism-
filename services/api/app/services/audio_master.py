@@ -24,6 +24,7 @@ from app.services.storage import (
     StorageBackend,
     book_m4b_key,
     chapter_audio_key,
+    chapter_bgm_key,
     chapter_sync_key,
 )
 
@@ -32,6 +33,9 @@ TARGET_LUFS = -19.0
 CEILING_DBTP = -1.5
 ROOM_TONE_DBFS = -65.0
 AAC_BITRATE = "80k"
+SFX_UNDER_DB = -14.0
+BGM_DUCK_DB = -24.0
+SCENE_XFADE_SECONDS = 4.0
 
 
 class SyncManifestLine(BaseModel):
@@ -43,7 +47,7 @@ class SyncManifestLine(BaseModel):
     speaker_name: str
     is_narrator: bool
     accent_color_idx: int
-    emotion_slot: str
+    style_prompt: str
     display_text: str
     start_ms: int
     end_ms: int
@@ -55,6 +59,7 @@ class ChapterSyncManifest(BaseModel):
     chapter_id: uuid.UUID
     chapter_index: int
     duration_ms: int
+    soundscape_mode: str = "clean"
     lines: list[SyncManifestLine]
 
 
@@ -67,10 +72,16 @@ class StitchLineInput(BaseModel):
     speaker_name: str = "Narrator"
     is_narrator: bool = True
     accent_color_idx: int = 0
-    emotion_slot: str = "neutral"
+    style_prompt: str = "(calm, measured, natural)"
     display_text: str
     pause_after_ms: int = 400
     wav_bytes: bytes
+    scene_bgm_mood: str | None = None
+    scene_ambience: str | None = None
+    sfx_cue: dict[str, object] | None = None
+    sfx_wav_bytes: bytes | None = None
+    bgm_wav_bytes: bytes | None = None
+    ambience_wav_bytes: bytes | None = None
 
 
 def _resample_linear(mono: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
@@ -110,6 +121,15 @@ def normalize_wav_ebu_r128(
     if peak > ceiling_linear and peak > 0.0:
         normalized = normalized * (ceiling_linear / peak)
 
+    # Gentle broadcast EQ: 80 Hz high-pass + 1.5 dB warmth around 150 Hz
+    if normalized.size > 16:
+        hp_kernel = min(64, max(8, sample_rate // 80))
+        trend = np.convolve(normalized, np.ones(hp_kernel) / hp_kernel, mode="same")
+        hp = normalized - trend
+        warmth_kernel = min(128, max(16, sample_rate // 150))
+        warmth_lp = np.convolve(hp, np.ones(warmth_kernel) / warmth_kernel, mode="same")
+        warmth = 10.0 ** (1.5 / 20.0)
+        normalized = hp + (warmth - 1.0) * warmth_lp
     return normalized.astype(np.float32)
 
 
@@ -175,35 +195,91 @@ def _encode_pcm_to_m4a(
         return m4a_path.read_bytes()
 
 
+def _decode_wav_to_sr(wav_bytes: bytes, sample_rate: int) -> np.ndarray:
+    raw, src_sr = sf.read(io.BytesIO(wav_bytes), dtype="float32", always_2d=True)
+    mono = raw.mean(axis=1).astype(np.float32)
+    return _resample_linear(mono, int(src_sr), sample_rate)
+
+
+def _loop_to_length(src: np.ndarray, length: int) -> np.ndarray:
+    if src.size == 0 or length <= 0:
+        return np.zeros(max(0, length), dtype=np.float32)
+    repeats = int(math.ceil(length / src.size))
+    tiled = np.tile(src, repeats)[:length]
+    fade = min(src.size // 8, length // 8, 4000)
+    if fade > 1:
+        tiled[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
+        tiled[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+    return tiled.astype(np.float32)
+
+
 def master_chapter_audio(
     *,
     chapter_id: uuid.UUID,
     chapter_index: int,
     lines: Sequence[StitchLineInput],
     sample_rate: int = MASTER_SAMPLE_RATE,
-) -> tuple[bytes, ChapterSyncManifest]:
-    """Concatenate normalized PCM lines + room tone before single AAC encode."""
-    segments: list[np.ndarray] = []
+    soundscape_mode: str = "clean",
+) -> tuple[bytes, ChapterSyncManifest, bytes | None]:
+    """Concatenate normalized PCM lines + room tone; mix drama stems when enabled."""
+    voice_segments: list[np.ndarray] = []
+    sfx_timeline: list[tuple[int, np.ndarray, float]] = []
+    bgm_regions: list[tuple[int, int, np.ndarray | None, np.ndarray | None]] = []
     manifest_lines: list[SyncManifestLine] = []
     cursor_samples = 0
+    voice_mask: list[np.ndarray] = []
 
     for line in sorted(lines, key=lambda ln: ln.line_index):
         normalized = normalize_wav_ebu_r128(line.wav_bytes, sample_rate=sample_rate)
+        pause_ms = line.pause_after_ms
+        sfx_pcm: np.ndarray | None = None
+        sfx_timing = "after"
+        if soundscape_mode == "audio_drama" and line.sfx_wav_bytes:
+            sfx_pcm = _decode_wav_to_sr(line.sfx_wav_bytes, sample_rate)
+            cue = line.sfx_cue or {}
+            sfx_timing = str(cue.get("timing") or "after")
+            if sfx_timing in {"before", "after"}:
+                sfx_ms = round(sfx_pcm.size * 1000 / sample_rate)
+                pause_ms = max(pause_ms, sfx_ms)
+
         start_ms = round(cursor_samples * 1000 / sample_rate)
         clip_samples = int(normalized.size)
         end_ms = round((cursor_samples + clip_samples) * 1000 / sample_rate)
 
-        segments.append(normalized)
+        voice_segments.append(normalized)
+        voice_mask.append(np.ones(clip_samples, dtype=np.float32))
         cursor_samples += clip_samples
+        voice_start = cursor_samples - clip_samples
 
-        if line.pause_after_ms > 0:
+        if pause_ms > 0:
             room_tone = generate_room_tone_samples(
-                line.pause_after_ms,
+                pause_ms,
                 sample_rate=sample_rate,
                 seed=line.line_index,
             )
-            segments.append(room_tone)
+            voice_segments.append(room_tone)
+            voice_mask.append(np.zeros(int(room_tone.size), dtype=np.float32))
             cursor_samples += int(room_tone.size)
+
+        if sfx_pcm is not None:
+            gain = 10.0 ** (SFX_UNDER_DB / 20.0) if sfx_timing == "under" else 0.35
+            if sfx_timing == "before":
+                sfx_at = voice_start - int(sfx_pcm.size)
+            elif sfx_timing == "under":
+                sfx_at = voice_start
+            else:
+                sfx_at = voice_start + clip_samples
+            sfx_timeline.append((max(0, sfx_at), sfx_pcm, gain))
+
+        bgm_src = None
+        amb_src = None
+        if soundscape_mode == "audio_drama":
+            if line.bgm_wav_bytes:
+                bgm_src = _decode_wav_to_sr(line.bgm_wav_bytes, sample_rate) * 0.18
+            if line.ambience_wav_bytes:
+                amb_src = _decode_wav_to_sr(line.ambience_wav_bytes, sample_rate) * 0.12
+        region_end = cursor_samples
+        bgm_regions.append((voice_start, region_end, bgm_src, amb_src))
 
         manifest_lines.append(
             SyncManifestLine(
@@ -213,28 +289,74 @@ def master_chapter_audio(
                 speaker_name=line.speaker_name,
                 is_narrator=line.is_narrator,
                 accent_color_idx=line.accent_color_idx,
-                emotion_slot=line.emotion_slot,
+                style_prompt=line.style_prompt,
                 display_text=line.display_text,
                 start_ms=start_ms,
                 end_ms=end_ms,
             )
         )
 
-    if segments:
-        full_pcm = np.concatenate(segments)
+    if voice_segments:
+        voice_pcm = np.concatenate(voice_segments)
+        speaking = np.concatenate(voice_mask)
     else:
-        full_pcm = generate_room_tone_samples(250, sample_rate=sample_rate, seed=0)
-        cursor_samples = int(full_pcm.size)
+        voice_pcm = generate_room_tone_samples(250, sample_rate=sample_rate, seed=0)
+        speaking = np.zeros(int(voice_pcm.size), dtype=np.float32)
+        cursor_samples = int(voice_pcm.size)
+
+    mixed = voice_pcm.copy()
+    bgm_stem: np.ndarray | None = None
+    if soundscape_mode == "audio_drama":
+        bgm_stem = np.zeros_like(mixed)
+        for start, end, bgm_src, amb_src in bgm_regions:
+            length = max(0, end - start)
+            if bgm_src is not None:
+                looped = _loop_to_length(bgm_src, length)
+                fade = min(int(SCENE_XFADE_SECONDS * sample_rate), length // 2)
+                if fade > 1:
+                    looped[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
+                    looped[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+                bgm_stem[start:end] += looped
+            if amb_src is not None:
+                bgm_stem[start:end] += _loop_to_length(amb_src, length)
+        duck = 10.0 ** (BGM_DUCK_DB / 20.0)
+        swell = 10.0 ** (4.0 / 20.0)
+        envelope = np.where(speaking > 0.5, duck, min(1.0, duck * swell))
+        # Smooth envelope (~80ms)
+        kernel = max(3, int(0.08 * sample_rate))
+        if kernel % 2 == 0:
+            kernel += 1
+        pad = kernel // 2
+        padded = np.pad(envelope.astype(np.float64), (pad, pad), mode="edge")
+        window = np.ones(kernel, dtype=np.float64) / kernel
+        smooth = np.convolve(padded, window, mode="valid")[: envelope.size]
+        bgm_stem *= smooth.astype(np.float32)
+        mixed = mixed + bgm_stem
+        for at, sfx_pcm, gain in sfx_timeline:
+            end = min(mixed.size, at + sfx_pcm.size)
+            sl = sfx_pcm[: end - at] * gain
+            mixed[at:end] += sl
+
+        peak = float(np.max(np.abs(mixed))) if mixed.size else 0.0
+        ceiling = 10.0 ** (CEILING_DBTP / 20.0)
+        if peak > ceiling:
+            mixed *= ceiling / peak
+            if bgm_stem is not None:
+                bgm_stem *= ceiling / peak
 
     duration_ms = round(cursor_samples * 1000 / sample_rate)
-    m4a_bytes = _encode_pcm_to_m4a(full_pcm, sample_rate=sample_rate)
+    m4a_bytes = _encode_pcm_to_m4a(mixed, sample_rate=sample_rate)
+    bgm_m4a: bytes | None = None
+    if bgm_stem is not None:
+        bgm_m4a = _encode_pcm_to_m4a(bgm_stem, sample_rate=sample_rate)
     manifest = ChapterSyncManifest(
         chapter_id=chapter_id,
         chapter_index=chapter_index,
         duration_ms=duration_ms,
+        soundscape_mode=soundscape_mode,
         lines=manifest_lines,
     )
-    return m4a_bytes, manifest
+    return m4a_bytes, manifest, bgm_m4a
 
 
 async def re_stitch_chapter(
@@ -285,17 +407,46 @@ async def re_stitch_chapter(
                 speaker_name=speaker_name,
                 is_narrator=is_narrator,
                 accent_color_idx=color_idx,
-                emotion_slot=sl.emotion_slot,
+                style_prompt=sl.style_prompt,
                 display_text=sl.display_text,
                 pause_after_ms=sl.pause_after_ms,
                 wav_bytes=wav_bytes,
+                scene_bgm_mood=sl.scene_bgm_mood,
+                scene_ambience=sl.scene_ambience,
+                sfx_cue=sl.sfx_cue_json,
             )
         )
 
-    m4a_bytes, manifest = master_chapter_audio(
+    book = await session.get(Book, chapter.book_id)
+    soundscape_mode = book.soundscape_mode if book is not None else "clean"
+    if soundscape_mode == "audio_drama":
+        from app.services.sound_vault import resolve_vault_asset
+
+        for item in stitch_inputs:
+            bgm_asset = await resolve_vault_asset(
+                session, asset_type="bgm", query=item.scene_bgm_mood, storage=storage
+            )
+            amb_asset = await resolve_vault_asset(
+                session, asset_type="ambience", query=item.scene_ambience, storage=storage
+            )
+            sfx_query = None
+            if item.sfx_cue and item.sfx_cue.get("sound"):
+                sfx_query = str(item.sfx_cue.get("sound"))
+            sfx_asset = await resolve_vault_asset(
+                session, asset_type="sfx", query=sfx_query, storage=storage
+            )
+            if bgm_asset is not None:
+                item.bgm_wav_bytes = storage.get_bytes(bgm_asset.r2_wav_key)
+            if amb_asset is not None:
+                item.ambience_wav_bytes = storage.get_bytes(amb_asset.r2_wav_key)
+            if sfx_asset is not None:
+                item.sfx_wav_bytes = storage.get_bytes(sfx_asset.r2_wav_key)
+
+    m4a_bytes, manifest, bgm_m4a = master_chapter_audio(
         chapter_id=chapter.id,
         chapter_index=chapter.chapter_index,
         lines=stitch_inputs,
+        soundscape_mode=soundscape_mode,
     )
 
     audio_key = chapter_audio_key(chapter.book_id, chapter.chapter_index)
@@ -306,6 +457,10 @@ async def re_stitch_chapter(
         manifest.model_dump_json(indent=2).encode("utf-8"),
         content_type="application/json",
     )
+    if bgm_m4a is not None:
+        bgm_key = chapter_bgm_key(chapter.book_id, chapter.chapter_index)
+        storage.put_bytes(bgm_key, bgm_m4a, content_type="audio/mp4")
+        chapter.bgm_stem_r2_key = bgm_key
 
     by_line_id = {m.line_id: m for m in manifest.lines}
     for sl in script_lines:

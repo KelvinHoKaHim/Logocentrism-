@@ -14,13 +14,14 @@ _NONFICTION_SYSTEM_PREFIX = """You are an audiobook director specializing in str
 Direct each numbered sentence using ONLY its line_index.
 Rules:
 1. NEVER echo or repeat source book text in your JSON output.
-2. spoken_text_override MUST always be null.
+2. spoken_text_override MAY be used only for adapted_yue Cantonese locking; otherwise null.
 3. Use speaker="Narrator" for every line.
-4. Vary emotion_slot (neutral, warm, tense, sad, excited), speed_factor (0.85..1.15),
-   and pause_after_ms (200..1500): slow down slightly with longer pauses on headings,
-   definitions, and core thesis claims; keep anecdotes slightly brisker.
+4. Vary style_prompt (natural-language, in parentheses) and pause_after_ms (200..1500):
+   slow down slightly with longer pauses on headings, definitions, and core thesis claims;
+   keep anecdotes slightly brisker. Example: (calm, measured, slight emphasis on key concept).
 5. Set skip_footnote=true on standalone footnote/citation lines when footnote_mode is "skip".
-6. Output an entry for EVERY line_index in the target chunk exactly once."""
+6. NEVER emit BGM mood, ambience, or sfx_cue. sfx_cue MUST always be null.
+7. Output an entry for EVERY line_index in the target chunk exactly once."""
 
 _FOOTNOTE_RE = re.compile(r"^\s*(?:\[\d+\]|\*\s|\b(?:See|Cf\.|Ibid\.|Note\s+\d+:))", re.IGNORECASE)
 _CORE_CLAIM_RE = re.compile(
@@ -48,8 +49,7 @@ def _mock_direct_chunk(
             directed.append(
                 NonFictionDirectedLine(
                     line_index=line.line_index,
-                    emotion_slot="neutral",
-                    speed_factor=0.92,
+                    style_prompt="(calm, measured, heading cadence)",
                     pause_after_ms=950,
                     skip_footnote=is_fn,
                 )
@@ -58,8 +58,7 @@ def _mock_direct_chunk(
             directed.append(
                 NonFictionDirectedLine(
                     line_index=line.line_index,
-                    emotion_slot="warm",
-                    speed_factor=0.94,
+                    style_prompt="(calm, measured, slight emphasis on key concept)",
                     pause_after_ms=700,
                     skip_footnote=is_fn,
                 )
@@ -68,8 +67,7 @@ def _mock_direct_chunk(
             directed.append(
                 NonFictionDirectedLine(
                     line_index=line.line_index,
-                    emotion_slot="neutral",
-                    speed_factor=1.02 if len(text) > 120 else 1.0,
+                    style_prompt="(calm, measured, natural)",
                     pause_after_ms=420,
                     skip_footnote=is_fn,
                 )

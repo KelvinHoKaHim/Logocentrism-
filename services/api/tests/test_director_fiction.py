@@ -52,6 +52,8 @@ async def test_fiction_director_qwen_overlap_thinking_flags_and_alias_merge() ->
                     "pov_character": "Mei",
                     "characters_present": ["the stranger", "Mei"],
                     "scene_tension": "high",
+                    "bgm_mood": "noir_tension",
+                    "ambience": "rain_on_window",
                 },
                 "new_characters": [
                     {
@@ -73,8 +75,10 @@ async def test_fiction_director_qwen_overlap_thinking_flags_and_alias_merge() ->
                             if i % 2 == 0
                             else ("the stranger" if ((i // 2) % 2 == 0) else "Mei")
                         ),
-                        "emotion_slot": "tense" if i % 2 == 1 else "neutral",
-                        "speed_factor": 0.95 if i % 2 == 1 else 1.0,
+                        "style_prompt": (
+                            "(tense, restrained)" if i % 2 == 1 else "(calm, atmospheric)"
+                        ),
+                        "sfx_cue": None,
                         "pause_after_ms": 500,
                         "spoken_text_override": None,
                     }
@@ -88,22 +92,28 @@ async def test_fiction_director_qwen_overlap_thinking_flags_and_alias_merge() ->
                     "pov_character": "Mei",
                     "characters_present": ["the stranger", "Mei"],
                     "scene_tension": "high",
+                    "bgm_mood": "noir_tension",
+                    "ambience": "rain_on_window",
                 },
                 "new_characters": [],
                 "lines": [
                     {
                         "line_index": 12,
                         "speaker": "Narrator",
-                        "emotion_slot": "neutral",
-                        "speed_factor": 1.0,
+                        "style_prompt": "(calm, atmospheric, measured pace)",
+                        "sfx_cue": None,
                         "pause_after_ms": 400,
                         "spoken_text_override": None,
                     },
                     {
                         "line_index": 13,
                         "speaker": "the stranger",
-                        "emotion_slot": "tense",
-                        "speed_factor": 0.95,
+                        "style_prompt": "(tense, restrained, slightly faster)",
+                        "sfx_cue": {
+                            "sound": "heavy wooden door creaking open",
+                            "timing": "after",
+                            "intensity": "subtle",
+                        },
                         "pause_after_ms": 600,
                         "spoken_text_override": None,
                     },
@@ -116,6 +126,8 @@ async def test_fiction_director_qwen_overlap_thinking_flags_and_alias_merge() ->
                     "pov_character": "Julian Vance",
                     "characters_present": ["Julian Vance", "Mei"],
                     "scene_tension": "medium",
+                    "bgm_mood": "calm_reflection",
+                    "ambience": "harbor_night",
                 },
                 "new_characters": [
                     {
@@ -128,16 +140,16 @@ async def test_fiction_director_qwen_overlap_thinking_flags_and_alias_merge() ->
                     {
                         "line_index": 0,
                         "speaker": "Narrator",
-                        "emotion_slot": "neutral",
-                        "speed_factor": 1.0,
+                        "style_prompt": "(calm, atmospheric, measured pace)",
+                        "sfx_cue": None,
                         "pause_after_ms": 450,
                         "spoken_text_override": None,
                     },
                     {
                         "line_index": 1,
                         "speaker": "Julian Vance",
-                        "emotion_slot": "warm",
-                        "speed_factor": 0.96,
+                        "style_prompt": "(warm, intimate, gentle)",
+                        "sfx_cue": None,
                         "pause_after_ms": 600,
                         "spoken_text_override": None,
                     },
@@ -208,7 +220,8 @@ async def test_fiction_director_qwen_overlap_thinking_flags_and_alias_merge() ->
     # Chunk 2 prompt must carry all 12 annotated overlap lines from chunk 1
     chunk2_prompt = captured_calls[1]["messages"][1]["content"]
     assert "last 12 lines" in chunk2_prompt
-    assert "[11] [Mei | tense]" in chunk2_prompt
+    assert "[11] [Mei |" in chunk2_prompt
+    assert "tense" in chunk2_prompt
 
     # Every earlier "the stranger" line in chapter 0 must now be "Julian Vance"
     ch0_speakers = [ln.speaker for ln in result.chapter_lines[0]]
@@ -231,7 +244,7 @@ async def test_fiction_colloquial_dialogue_yue_overrides_dialogue_only() -> None
     result = await direct_fiction_book(
         [(0, "第一章", lines)],
         primary_lang="yue",
-        cantonese_register="colloquial_dialogue_yue",
+        cantonese_register="adapted_yue",
         llm_mode="mock",
     )
     directed = result.chapter_lines[0]
@@ -243,3 +256,21 @@ async def test_fiction_colloquial_dialogue_yue_overrides_dialogue_only() -> None
     assert "我哋" in directed[1].spoken_text_override
     assert directed[2].speaker == "Narrator"
     assert directed[2].spoken_text_override is None
+
+
+async def test_fiction_sfx_budget_caps_cues_per_50_lines() -> None:
+    from app.services.director.schemas import FictionDirectedLine, SfxCue, enforce_sfx_budget
+
+    lines = [
+        FictionDirectedLine(
+            line_index=i,
+            speaker="Narrator",
+            style_prompt="(calm, atmospheric, measured pace)",
+            sfx_cue=SfxCue(sound=f"cue-{i}", timing="after"),
+        )
+        for i in range(50)
+    ]
+    capped = enforce_sfx_budget(lines)
+    assert sum(1 for ln in capped if ln.sfx_cue is not None) == 4
+    assert capped[0].sfx_cue is not None
+    assert capped[4].sfx_cue is None

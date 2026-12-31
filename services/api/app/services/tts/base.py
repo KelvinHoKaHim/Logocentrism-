@@ -17,20 +17,13 @@ class VoiceConfig(BaseModel):
     voice_id: uuid.UUID
     name: str
     model_type: str = "zero_shot"
-    gpt_ckpt_r2_key: str | None = None
-    sovits_pth_r2_key: str | None = None
-    model_version: str = "gptsovits-v2pro-1.0"
+    ref_wav_r2_key: str | None = None
+    lora_r2_key: str | None = None
+    lora_version: int = 0
+    voice_design_prompt: str | None = None
+    model_version: str = "voxcpm2-1.0"
     gender: str | None = None
     primary_lang: str | None = None
-
-
-class EmotionClipConfig(BaseModel):
-    """Explicit emotion reference WAV descriptor paired with a single line."""
-
-    slot: str = "neutral"
-    r2_wav_key: str
-    ref_text: str
-    ref_lang: str = "en"
 
 
 class CachedClipResult(BaseModel):
@@ -43,16 +36,16 @@ class CachedClipResult(BaseModel):
 
 
 def compute_clip_hash(
-    normalized_text: str,
+    spoken_text: str,
     voice_id: uuid.UUID | str,
-    emotion_slot: str,
-    speed_factor: float,
+    lora_version: int,
+    style_prompt: str,
     model_version: str,
 ) -> str:
     """Compute exact deterministic cache key from AGENTS.md Rule #6."""
     payload = (
-        f"{normalized_text.strip()}|{voice_id}|{emotion_slot}|"
-        f"{speed_factor:.2f}|{model_version}"
+        f"{spoken_text.strip()}|{voice_id}|{lora_version}|"
+        f"{style_prompt.strip()}|{model_version}"
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -66,8 +59,7 @@ class TTSProvider(ABC):
         text: str,
         lang: str,
         voice_config: VoiceConfig,
-        emotion_clip: EmotionClipConfig | None,
-        speed_factor: float,
+        style_prompt: str,
     ) -> bytes:
         """Synthesize a single pre-chunked line into WAV bytes."""
 
@@ -76,17 +68,15 @@ class TTSProvider(ABC):
         text: str,
         lang: str,
         voice_config: VoiceConfig,
-        emotion_clip: EmotionClipConfig | None,
-        speed_factor: float,
+        style_prompt: str,
         storage: StorageBackend,
     ) -> CachedClipResult:
         """Check deterministic R2/local cache before calling synthesize_line."""
-        slot = emotion_clip.slot if emotion_clip is not None else "neutral"
         clip_hash = compute_clip_hash(
-            normalized_text=text,
+            spoken_text=text,
             voice_id=voice_config.voice_id,
-            emotion_slot=slot,
-            speed_factor=speed_factor,
+            lora_version=voice_config.lora_version,
+            style_prompt=style_prompt,
             model_version=voice_config.model_version,
         )
         key = clip_cache_key(clip_hash)
@@ -102,8 +92,7 @@ class TTSProvider(ABC):
             text=text,
             lang=lang,
             voice_config=voice_config,
-            emotion_clip=emotion_clip,
-            speed_factor=speed_factor,
+            style_prompt=style_prompt,
         )
         storage.put_bytes(key, wav_bytes, content_type="audio/wav")
         return CachedClipResult(

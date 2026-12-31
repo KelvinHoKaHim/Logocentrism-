@@ -146,7 +146,7 @@ export default function PlayerScreen() {
                 {item.speaker_name}
               </Text>
               <Text style={[styles.emotionPill, { color: colors.mutedInk }]}>
-                {item.emotion_slot}
+                {item.style_prompt}
               </Text>
             </View>
           )}

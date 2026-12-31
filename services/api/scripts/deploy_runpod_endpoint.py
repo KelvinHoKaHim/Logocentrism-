@@ -1,4 +1,4 @@
-"""CLI to deploy the RunPod Serverless GPT-SoVITS v2Pro FlashBoot endpoint (T6.3).
+"""CLI to deploy the RunPod Serverless VoxCPM 2 FlashBoot endpoint (T6.3).
 
 Usage:
     python -m scripts.deploy_runpod_endpoint --dry-run
@@ -25,7 +25,7 @@ def main() -> int:
         default="ghcr.io/kelvinhokahim/logocentrism-tts-worker:latest",
         help="Container image URI pushed to GHCR or DockerHub.",
     )
-    parser.add_argument("--name", default="audiobook-gptsovits-v2pro")
+    parser.add_argument("--name", default="audiobook-voxcpm2")
     parser.add_argument("--gpu-ids", default="ADA_24,AMPERE_24")
     parser.add_argument("--workers-min", type=int, default=0)
     parser.add_argument("--workers-max", type=int, default=3)

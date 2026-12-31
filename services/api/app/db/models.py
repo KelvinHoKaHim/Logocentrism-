@@ -8,7 +8,6 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
-    Float,
     ForeignKey,
     Index,
     Integer,
@@ -31,7 +30,7 @@ class Voice(Base):
     __tablename__ = "voices"
     __table_args__ = (
         CheckConstraint(
-            "model_type IN ('zero_shot', 'finetuned_v2pro')",
+            "model_type IN ('zero_shot', 'lora_voxcpm2', 'voice_design', 'doubao_preset')",
             name="ck_voices_model_type",
         ),
         CheckConstraint(
@@ -47,52 +46,19 @@ class Voice(Base):
     is_starter: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     model_type: Mapped[str] = mapped_column(Text, nullable=False)
     training_status: Mapped[str] = mapped_column(Text, nullable=False, default="ready")
-    gpt_ckpt_r2_key: Mapped[str | None] = mapped_column(Text, nullable=True)
-    sovits_pth_r2_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ref_wav_r2_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    lora_r2_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    lora_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    voice_design_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     profile_json: Mapped[dict[str, Any]] = mapped_column(JSONBCompat, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
 
-    emotion_clips: Mapped[list["VoiceEmotionClip"]] = relationship(
-        back_populates="voice",
-        cascade="all, delete-orphan",
-        passive_deletes=True,
-    )
     assigned_characters: Mapped[list["Character"]] = relationship(
         back_populates="assigned_voice",
         passive_deletes=True,
     )
-
-
-class VoiceEmotionClip(Base):
-    """Reference WAV clip belonging to a voice's 5-slot emotion bank."""
-
-    __tablename__ = "voice_emotion_clips"
-    __table_args__ = (
-        UniqueConstraint("voice_id", "slot", name="uq_voice_emotion_clips_voice_slot"),
-        CheckConstraint(
-            "slot IN ('neutral', 'warm', 'tense', 'sad', 'excited')",
-            name="ck_voice_emotion_clips_slot",
-        ),
-        CheckConstraint(
-            "ref_lang IN ('en', 'zh', 'yue')",
-            name="ck_voice_emotion_clips_ref_lang",
-        ),
-        CheckConstraint("duration_ms > 0", name="ck_voice_emotion_clips_duration_ms"),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    voice_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("voices.id", ondelete="CASCADE"), nullable=False
-    )
-    slot: Mapped[str] = mapped_column(Text, nullable=False)
-    r2_wav_key: Mapped[str] = mapped_column(Text, nullable=False)
-    ref_text: Mapped[str] = mapped_column(Text, nullable=False)
-    ref_lang: Mapped[str] = mapped_column(Text, nullable=False)
-    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
-
-    voice: Mapped["Voice"] = relationship(back_populates="emotion_clips")
 
 
 class Book(Base):
@@ -102,10 +68,15 @@ class Book(Base):
     __table_args__ = (
         CheckConstraint("source_format IN ('pdf', 'epub')", name="ck_books_source_format"),
         CheckConstraint("mode IN ('fiction', 'nonfiction')", name="ck_books_mode"),
+        CheckConstraint(
+            "soundscape_mode IN ('clean', 'audio_drama')",
+            name="ck_books_soundscape_mode",
+        ),
+        CheckConstraint("tts_engine IN ('voxcpm2', 'doubao_pro')", name="ck_books_tts_engine"),
         CheckConstraint("primary_lang IN ('en', 'zh', 'yue')", name="ck_books_primary_lang"),
         CheckConstraint(
             "cantonese_register IS NULL OR "
-            "cantonese_register IN ('literary_yue', 'colloquial_dialogue_yue')",
+            "cantonese_register IN ('adapted_yue', 'literary_yue')",
             name="ck_books_cantonese_register",
         ),
         CheckConstraint(
@@ -126,6 +97,8 @@ class Book(Base):
     source_r2_key: Mapped[str] = mapped_column(Text, nullable=False)
     source_format: Mapped[str] = mapped_column(Text, nullable=False)
     mode: Mapped[str] = mapped_column(Text, nullable=False)
+    soundscape_mode: Mapped[str] = mapped_column(Text, nullable=False, default="clean")
+    tts_engine: Mapped[str] = mapped_column(Text, nullable=False, default="voxcpm2")
     primary_lang: Mapped[str] = mapped_column(Text, nullable=False)
     cantonese_register: Mapped[str | None] = mapped_column(
         Text, nullable=True, default="literary_yue"
@@ -182,6 +155,7 @@ class Chapter(Base):
     rolling_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="pending")
     audio_r2_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bgm_stem_r2_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     sync_json_r2_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
@@ -212,6 +186,7 @@ class Character(Base):
     line_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_narrator: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     bio_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    voice_design_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     vocal_traits_json: Mapped[dict[str, Any]] = mapped_column(
         JSONBCompat, nullable=False, default=dict
     )
@@ -238,11 +213,6 @@ class ScriptLine(Base):
             "lang_hint IN ('en', 'zh', 'yue', 'mixed')",
             name="ck_script_lines_lang_hint",
         ),
-        CheckConstraint(
-            "emotion_slot IN ('neutral', 'warm', 'tense', 'sad', 'excited')",
-            name="ck_script_lines_emotion_slot",
-        ),
-        CheckConstraint("speed_factor > 0", name="ck_script_lines_speed_factor"),
         CheckConstraint("pause_after_ms >= 0", name="ck_script_lines_pause_after_ms"),
         CheckConstraint("start_ms IS NULL OR start_ms >= 0", name="ck_script_lines_start_ms"),
         CheckConstraint(
@@ -265,9 +235,13 @@ class ScriptLine(Base):
     character_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("characters.id", ondelete="SET NULL"), nullable=True
     )
-    emotion_slot: Mapped[str] = mapped_column(Text, nullable=False, default="neutral")
-    speed_factor: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+    style_prompt: Mapped[str] = mapped_column(
+        Text, nullable=False, default="(calm, measured, natural)"
+    )
     pause_after_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=400)
+    scene_bgm_mood: Mapped[str | None] = mapped_column(Text, nullable=True)
+    scene_ambience: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sfx_cue_json: Mapped[dict[str, Any] | None] = mapped_column(JSONBCompat, nullable=True)
     pronunciation_override: Mapped[str | None] = mapped_column(Text, nullable=True)
     clip_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     clip_r2_key: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -276,6 +250,29 @@ class ScriptLine(Base):
 
     chapter: Mapped["Chapter"] = relationship(back_populates="script_lines")
     character: Mapped["Character | None"] = relationship(back_populates="script_lines")
+
+
+class SoundVaultAsset(Base):
+    """Curated BGM, ambience, or spot SFX clip in the Sound Vault."""
+
+    __tablename__ = "sound_vault_assets"
+    __table_args__ = (
+        CheckConstraint(
+            "asset_type IN ('bgm', 'ambience', 'sfx')",
+            name="ck_sound_vault_assets_asset_type",
+        ),
+        UniqueConstraint("asset_type", "canonical_tag", name="uq_sound_vault_type_tag"),
+        Index("idx_sound_vault_assets_type_tag", "asset_type", "canonical_tag"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    asset_type: Mapped[str] = mapped_column(Text, nullable=False)
+    canonical_tag: Mapped[str] = mapped_column(Text, nullable=False)
+    mood_or_category: Mapped[str] = mapped_column(Text, nullable=False)
+    r2_wav_key: Mapped[str] = mapped_column(Text, nullable=False)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=1000)
+    is_generated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    tags: Mapped[list[str]] = mapped_column(StringArray, nullable=False, default=list)
 
 
 class PronunciationRule(Base):
@@ -314,7 +311,7 @@ class Job(Base):
     __table_args__ = (
         CheckConstraint(
             "job_type IN ("
-            "'voice_tag', 'voice_train', 'book_direct', "
+            "'voice_tag', 'voice_lora_train', 'book_direct', "
             "'chapter_render', 'line_regen', 'm4b_export'"
             ")",
             name="ck_jobs_job_type",

@@ -50,8 +50,10 @@ export interface BookResponse {
   source_r2_key: string;
   source_format: "pdf" | "epub";
   mode: "fiction" | "nonfiction";
+  soundscape_mode?: "clean" | "audio_drama";
+  tts_engine?: "voxcpm2" | "doubao_pro";
   primary_lang: "en" | "zh" | "yue";
-  cantonese_register?: "literary_yue" | "colloquial_dialogue_yue" | null;
+  cantonese_register?: "literary_yue" | "adapted_yue" | null;
   settings_json?: Record<string, unknown>;
   status: "uploaded" | "parsing" | "directing" | "awaiting_cast_review" | "rendering" | "ready" | "failed";
   progress_json?: Record<string, unknown>;
@@ -78,6 +80,7 @@ export interface ChapterSummaryResponse {
   rolling_summary?: string | null;
   status: "pending" | "directed" | "rendering" | "ready" | "failed";
   audio_r2_key?: string | null;
+  bgm_stem_r2_key?: string | null;
   sync_json_r2_key?: string | null;
   duration_ms?: number | null;
 }
@@ -86,6 +89,7 @@ export interface ChapterSyncManifest {
   chapter_id: string;
   chapter_index: number;
   duration_ms: number;
+  soundscape_mode?: string;
   lines: Array<SyncManifestLine>;
 }
 
@@ -97,6 +101,7 @@ export interface CharacterCastItemResponse {
   line_count: number;
   is_narrator: boolean;
   bio_text?: string | null;
+  voice_design_prompt?: string | null;
   vocal_traits_json?: Record<string, unknown>;
   assigned_voice_id?: string | null;
   assigned_voice_name?: string | null;
@@ -111,8 +116,10 @@ export interface CreateBookRequest {
   source_r2_key: string;
   source_format: "pdf" | "epub";
   mode?: "fiction" | "nonfiction";
+  soundscape_mode?: "clean" | "audio_drama";
+  tts_engine?: "voxcpm2" | "doubao_pro";
   primary_lang?: "en" | "zh" | "yue";
-  cantonese_register?: "literary_yue" | "colloquial_dialogue_yue" | null;
+  cantonese_register?: "literary_yue" | "adapted_yue" | null;
   settings_json?: Record<string, unknown>;
 }
 
@@ -122,7 +129,7 @@ export interface CreateVoiceRequest {
   raw_r2_key: string;
   lang_hint?: "en" | "zh" | "yue";
   ref_text?: string;
-  model_type?: "zero_shot" | "finetuned_v2pro";
+  model_type?: "zero_shot" | "lora_voxcpm2" | "voice_design" | "doubao_preset";
 }
 
 export interface DailyUsageResponse {
@@ -132,17 +139,6 @@ export interface DailyUsageResponse {
   token_limit: number;
   gpu_seconds_used: number;
   gpu_seconds_limit: number;
-}
-
-export interface EmotionClipResponse {
-  id: string;
-  voice_id: string;
-  slot: "neutral" | "warm" | "tense" | "sad" | "excited";
-  r2_wav_key: string;
-  audio_url?: string | null;
-  ref_text: string;
-  ref_lang: "en" | "zh" | "yue";
-  duration_ms: number;
 }
 
 export interface ExportM4bResponse {
@@ -161,6 +157,7 @@ export interface PlaybackResponse {
   chapter_id: string;
   chapter_index: number;
   audio_url: string;
+  bgm_audio_url?: string | null;
   sync_json_url: string;
   duration_ms: number;
   sync_manifest?: ChapterSyncManifest | null;
@@ -176,8 +173,7 @@ export interface PresignUploadResponse {
 export interface PreviewVoiceRequest {
   text: string;
   lang?: "en" | "zh" | "yue";
-  emotion_slot?: "neutral" | "warm" | "tense" | "sad" | "excited";
-  speed_factor?: number;
+  style_prompt?: string;
 }
 
 export interface PreviewVoiceResponse {
@@ -203,10 +199,10 @@ export interface PronunciationRuleResponse {
 
 export interface RegenerateLineRequest {
   character_id?: string | null;
-  emotion_slot?: "neutral" | "warm" | "tense" | "sad" | "excited" | null;
-  speed_factor?: number | null;
+  style_prompt?: string | null;
   pause_after_ms?: number | null;
   pronunciation_override?: string | null;
+  sfx_cue?: SfxCue | Record<string, unknown> | null;
 }
 
 export interface RegenerateLineResponse {
@@ -234,13 +230,21 @@ export interface ScriptLineResponse {
   character_id?: string | null;
   speaker_name?: string;
   is_narrator?: boolean;
-  emotion_slot: "neutral" | "warm" | "tense" | "sad" | "excited";
-  speed_factor: number;
+  style_prompt?: string;
   pause_after_ms: number;
+  scene_bgm_mood?: string | null;
+  scene_ambience?: string | null;
+  sfx_cue?: SfxCue | Record<string, unknown> | null;
   pronunciation_override?: string | null;
   clip_hash?: string | null;
   start_ms?: number | null;
   end_ms?: number | null;
+}
+
+export interface SfxCue {
+  sound: string;
+  timing?: "before" | "after" | "under";
+  intensity?: "subtle" | "medium" | "strong";
 }
 
 export interface SyncManifestLine {
@@ -250,29 +254,21 @@ export interface SyncManifestLine {
   speaker_name: string;
   is_narrator: boolean;
   accent_color_idx: number;
-  emotion_slot: string;
+  style_prompt: string;
   display_text: string;
   start_ms: number;
   end_ms: number;
 }
 
 export interface UpdateCharacterVoiceRequest {
-  assigned_voice_id: string;
+  assigned_voice_id?: string | null;
+  voice_design_prompt?: string | null;
   match_reason?: string | null;
 }
 
 export interface UpdateVoiceRequest {
   name?: string | null;
   profile_json?: VoiceProfile | Record<string, unknown> | null;
-}
-
-export interface UpsertEmotionClipRequest {
-  r2_wav_key: string;
-  ref_text?: string;
-  ref_lang?: "en" | "zh" | "yue";
-  duration_ms?: number;
-  trim_start_ms?: number | null;
-  trim_end_ms?: number | null;
 }
 
 export interface ValidationError {
@@ -304,12 +300,13 @@ export interface VoiceResponse {
   user_id?: string | null;
   name: string;
   is_starter: boolean;
-  model_type: "zero_shot" | "finetuned_v2pro";
+  model_type: "zero_shot" | "lora_voxcpm2" | "voice_design" | "doubao_preset";
   training_status: "ready" | "queued" | "training" | "failed";
-  gpt_ckpt_r2_key?: string | null;
-  sovits_pth_r2_key?: string | null;
+  ref_wav_r2_key?: string | null;
+  lora_r2_key?: string | null;
+  lora_version?: number;
+  voice_design_prompt?: string | null;
   profile_json?: Record<string, unknown>;
-  emotion_clips?: Array<EmotionClipResponse>;
   sample_url?: string | null;
   created_at: string;
 }

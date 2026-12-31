@@ -21,7 +21,7 @@ from botocore.exceptions import ClientError
 from app.config import Settings, get_settings
 
 _VALID_SOURCE_FORMATS = frozenset({"pdf", "epub"})
-_VALID_EMOTION_SLOTS = frozenset({"neutral", "warm", "tense", "sad", "excited"})
+_VALID_SOUND_TYPES = frozenset({"bgm", "ambience", "sfx"})
 _NOT_FOUND_CODES = frozenset({"404", "NoSuchKey", "NotFound"})
 
 
@@ -55,22 +55,34 @@ def upload_cover_key(user_id: uuid.UUID | str, book_id: uuid.UUID | str) -> str:
     return _validate_key(f"uploads/{user_id}/{book_id}/cover.jpg")
 
 
+def voice_ref_wav_key(voice_id: uuid.UUID | str) -> str:
+    return _validate_key(f"voices/{voice_id}/ref.wav")
+
+
+def voice_dataset_clip_key(voice_id: uuid.UUID | str, clip_idx: int) -> str:
+    if clip_idx < 0:
+        raise ValueError("clip_idx must be >= 0.")
+    return _validate_key(f"voices/{voice_id}/dataset/{clip_idx:03d}.wav")
+
+
 def voice_raw_clip_key(voice_id: uuid.UUID | str, clip_id: uuid.UUID | str) -> str:
-    return _validate_key(f"voices/{voice_id}/raw/{clip_id}.wav")
+    """Legacy helper used by existing upload routes; maps to dataset-style keys."""
+    return _validate_key(f"voices/{voice_id}/dataset/{clip_id}.wav")
 
 
-def voice_emotion_key(voice_id: uuid.UUID | str, slot: str) -> str:
-    if slot not in _VALID_EMOTION_SLOTS:
-        raise ValueError(f"Unsupported emotion slot: {slot!r}.")
-    return _validate_key(f"voices/{voice_id}/emotions/{slot}.wav")
+def voice_lora_key(voice_id: uuid.UUID | str, version: int) -> str:
+    if version < 1:
+        raise ValueError("lora version must be >= 1.")
+    return _validate_key(f"voices/{voice_id}/lora/v{version}/adapter.safetensors")
 
 
-def voice_gpt_weights_key(voice_id: uuid.UUID | str) -> str:
-    return _validate_key(f"voices/{voice_id}/weights/gpt.ckpt")
-
-
-def voice_sovits_weights_key(voice_id: uuid.UUID | str) -> str:
-    return _validate_key(f"voices/{voice_id}/weights/sovits.pth")
+def sound_vault_key(asset_type: str, canonical_tag: str) -> str:
+    if asset_type not in _VALID_SOUND_TYPES:
+        raise ValueError(f"Unsupported sound vault type: {asset_type!r}.")
+    slug = canonical_tag.strip().lower().replace(" ", "_")
+    if not slug or "/" in slug or ".." in slug:
+        raise ValueError(f"Invalid canonical tag: {canonical_tag!r}")
+    return _validate_key(f"sound_vault/{asset_type}/{slug}.wav")
 
 
 def clip_cache_key(clip_hash: str) -> str:
@@ -83,6 +95,12 @@ def chapter_audio_key(book_id: uuid.UUID | str, chapter_index: int) -> str:
     if chapter_index < 0:
         raise ValueError("chapter_index must be >= 0.")
     return _validate_key(f"books/{book_id}/chapters/ch_{chapter_index:03d}.m4a")
+
+
+def chapter_bgm_key(book_id: uuid.UUID | str, chapter_index: int) -> str:
+    if chapter_index < 0:
+        raise ValueError("chapter_index must be >= 0.")
+    return _validate_key(f"books/{book_id}/chapters/ch_{chapter_index:03d}_bgm.m4a")
 
 
 def chapter_sync_key(book_id: uuid.UUID | str, chapter_index: int) -> str:

@@ -67,6 +67,14 @@ async def voice_tag_task(
     return voice_id
 
 
+async def voice_lora_train_task(
+    ctx: dict[str, Any],
+    voice_id: str,
+    job_id: str | None = None,
+) -> str:
+    return await voice_train_task(ctx, voice_id, job_id)
+
+
 async def voice_train_task(
     ctx: dict[str, Any],
     voice_id: str,
@@ -175,6 +183,7 @@ class WorkerSettings:
         ping_job,
         voice_tag_task,
         voice_train_task,
+        voice_lora_train_task,
         book_direct_task,
         chapter_render_task,
         book_render_task,

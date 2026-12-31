@@ -19,7 +19,6 @@ from app.db.models import (
     PronunciationRule,
     ScriptLine,
     Voice,
-    VoiceEmotionClip,
 )
 from app.services.audio_master import ChapterSyncManifest, export_m4b, re_stitch_chapter
 from app.services.director.casting import auto_cast_book, extract_co_occurring_pairs
@@ -34,14 +33,13 @@ from app.services.storage import (
     StorageBackend,
     get_storage_backend,
     upload_cover_key,
-    voice_gpt_weights_key,
-    voice_sovits_weights_key,
+    voice_lora_key,
 )
 from app.services.tts import (
+    DoubaoTTSProvider,
     EdgeTTSProvider,
-    EmotionClipConfig,
     MockTTSProvider,
-    RunPodGPTSoVITSProvider,
+    RunPodVoxCPMProvider,
     TTSProvider,
     VoiceConfig,
 )
@@ -61,7 +59,13 @@ def get_tts_provider_dep(
         return MockTTSProvider()
     if settings.tts_provider == "edge":
         return EdgeTTSProvider()
-    return RunPodGPTSoVITSProvider(
+    if settings.tts_provider == "doubao":
+        return DoubaoTTSProvider(
+            api_key=settings.doubao_api_key,
+            base_url=settings.doubao_base_url,
+            model=settings.doubao_model,
+        )
+    return RunPodVoxCPMProvider(
         api_key=settings.runpod_api_key,
         endpoint_id=settings.runpod_tts_endpoint_id,
         storage=get_storage_backend(settings),
@@ -85,24 +89,13 @@ def build_voice_config(voice: Voice, settings: Settings) -> VoiceConfig:
         voice_id=voice.id,
         name=voice.name,
         model_type=voice.model_type,
-        gpt_ckpt_r2_key=voice.gpt_ckpt_r2_key,
-        sovits_pth_r2_key=voice.sovits_pth_r2_key,
+        ref_wav_r2_key=voice.ref_wav_r2_key,
+        lora_r2_key=voice.lora_r2_key,
+        lora_version=voice.lora_version,
+        voice_design_prompt=voice.voice_design_prompt,
         model_version=settings.tts_model_version,
         gender=str(profile.get("gender") or "") or None,
         primary_lang=str(langs[0]) if langs else None,
-    )
-
-
-def pick_emotion_clip(voice: Voice | None, emotion_slot: str) -> EmotionClipConfig | None:
-    if voice is None or not voice.emotion_clips:
-        return None
-    by_slot = {clip.slot: clip for clip in voice.emotion_clips}
-    chosen = by_slot.get(emotion_slot) or by_slot.get("neutral") or voice.emotion_clips[0]
-    return EmotionClipConfig(
-        slot=chosen.slot,
-        r2_wav_key=chosen.r2_wav_key,
-        ref_text=chosen.ref_text,
-        ref_lang=chosen.ref_lang,
     )
 
 
@@ -135,67 +128,16 @@ async def run_voice_tag_job(
         )
         voice.profile_json = profile.model_dump()
 
-        # Extract a clean 4-8s mastered neutral WAV and auto-transcribe when ref_text is blank.
-        from app.services.storage import voice_emotion_key
-        from app.services.voice_tagger import (
-            extract_clean_reference_clip,
-            transcribe_reference_clip,
-        )
+        from app.services.storage import voice_ref_wav_key
+        from app.services.voice_tagger import extract_clean_reference_clip
 
-        detected_lang: Literal["en", "zh", "yue"] = (
-            profile.languages_detected[0] if profile.languages_detected else lang_hint
-        )
-        neutral_key = raw_r2_key
-        neutral_wav: bytes | None = None
-        duration_ms = 5000
+        ref_key = voice_ref_wav_key(voice.id)
         try:
-            neutral_wav, duration_ms = extract_clean_reference_clip(audio_bytes)
-            canonical_neutral_key = voice_emotion_key(voice.id, "neutral")
-            storage.put_bytes(canonical_neutral_key, neutral_wav, content_type="audio/wav")
-            neutral_key = canonical_neutral_key
+            ref_wav, _duration_ms = extract_clean_reference_clip(audio_bytes)
+            storage.put_bytes(ref_key, ref_wav, content_type="audio/wav")
+            voice.ref_wav_r2_key = ref_key
         except Exception:
-            pass
-
-        if ref_text.strip():
-            final_text = ref_text.strip()
-            final_lang: Literal["en", "zh", "yue"] = lang_hint
-        elif neutral_wav is not None:
-            tx, tx_lang = await transcribe_reference_clip(
-                neutral_wav,
-                lang_hint=detected_lang,
-                qwen_client=qwen_client,
-                llm_mode=settings.llm_mode,
-            )
-            final_text = tx.strip() or "Auto-extracted reference clip."
-            final_lang = tx_lang
-        else:
-            final_text = "Auto-extracted reference clip."
-            final_lang = detected_lang
-
-        existing_clip = (
-            await session.execute(
-                select(VoiceEmotionClip).where(
-                    VoiceEmotionClip.voice_id == voice.id,
-                    VoiceEmotionClip.slot == "neutral",
-                )
-            )
-        ).scalar_one_or_none()
-        if existing_clip is None:
-            session.add(
-                VoiceEmotionClip(
-                    voice_id=voice.id,
-                    slot="neutral",
-                    r2_wav_key=neutral_key,
-                    ref_text=final_text,
-                    ref_lang=final_lang,
-                    duration_ms=duration_ms,
-                )
-            )
-        else:
-            existing_clip.r2_wav_key = neutral_key
-            existing_clip.ref_text = final_text
-            existing_clip.ref_lang = final_lang
-            existing_clip.duration_ms = duration_ms
+            voice.ref_wav_r2_key = voice.ref_wav_r2_key or raw_r2_key
 
         if job is not None:
             job.status = "succeeded"
@@ -222,10 +164,10 @@ async def run_voice_train_job(
     job = await session.get(Job, job_id) if job_id else None
 
     if settings.tts_provider == "mock":
-        voice.model_type = "finetuned_v2pro"
+        voice.model_type = "lora_voxcpm2"
         voice.training_status = "ready"
-        voice.gpt_ckpt_r2_key = voice_gpt_weights_key(voice.id)
-        voice.sovits_pth_r2_key = voice_sovits_weights_key(voice.id)
+        voice.lora_version = max(1, voice.lora_version + 1)
+        voice.lora_r2_key = voice_lora_key(voice.id, voice.lora_version)
         if job is not None:
             job.status = "succeeded"
     else:
@@ -233,7 +175,7 @@ async def run_voice_train_job(
         if job is not None:
             job.status = "queued"
         if settings.runpod_api_key and job_id is not None:
-            from app.services.tts.runpod_gptsovits import launch_ondemand_training_pod
+            from app.services.tts.runpod_voxcpm import launch_ondemand_training_pod
 
             await launch_ondemand_training_pod(
                 voice_id=voice.id,
@@ -308,10 +250,8 @@ async def run_book_direct_job(
         ]
 
         primary_lang: Literal["en", "zh", "yue"] = book.primary_lang  # type: ignore[assignment]
-        cantonese_reg: Literal["literary_yue", "colloquial_dialogue_yue"] = (
-            "colloquial_dialogue_yue"
-            if book.cantonese_register == "colloquial_dialogue_yue"
-            else "literary_yue"
+        cantonese_reg: Literal["literary_yue", "adapted_yue"] = (
+            "adapted_yue" if book.cantonese_register == "adapted_yue" else "literary_yue"
         )
 
         chapters_by_idx: dict[int, Chapter] = {}
@@ -383,8 +323,7 @@ async def run_book_direct_job(
                             spoken_text=src.spoken_text,
                             lang_hint=src.lang_hint,
                             character_id=narrator.id,
-                            emotion_slot=d.emotion_slot,
-                            speed_factor=d.speed_factor,
+                            style_prompt=d.style_prompt,
                             pause_after_ms=d.pause_after_ms,
                         )
                     )
@@ -418,6 +357,7 @@ async def run_book_direct_job(
                     line_count=spec.line_count,
                     is_narrator=spec.is_narrator,
                     bio_text=spec.bio_text,
+                    voice_design_prompt=spec.voice_design_prompt,
                     vocal_traits_json=spec.vocal_traits_json,
                 )
                 session.add(char_row)
@@ -440,9 +380,17 @@ async def run_book_direct_job(
                             spoken_text=d.spoken_text_override or src.spoken_text,
                             lang_hint=src.lang_hint,
                             character_id=char_row.id,
-                            emotion_slot=d.emotion_slot,
-                            speed_factor=d.speed_factor,
+                            style_prompt=d.style_prompt,
                             pause_after_ms=d.pause_after_ms,
+                            scene_bgm_mood=(
+                                "noir_tension" if book.soundscape_mode == "audio_drama" else None
+                            ),
+                            scene_ambience=(
+                                "rain_on_window" if book.soundscape_mode == "audio_drama" else None
+                            ),
+                            sfx_cue_json=(
+                                d.sfx_cue.model_dump() if d.sfx_cue is not None else None
+                            ),
                         )
                     )
                 co_seq_list.append(ch_char_seq)
@@ -457,7 +405,6 @@ async def run_book_direct_job(
                 Voice.training_status == "ready",
                 or_(Voice.is_starter.is_(True), Voice.user_id == book.user_id),
             )
-            .options(selectinload(Voice.emotion_clips))
         )
         available_voices = list((await session.execute(voice_stmt)).scalars())
         if available_voices and char_rows_by_name:
@@ -473,6 +420,8 @@ async def run_book_direct_job(
                 char_obj = char_by_id[a.character_id]
                 char_obj.assigned_voice_id = a.assigned_voice_id
                 char_obj.match_reason = a.match_reason
+                if a.voice_design_prompt:
+                    char_obj.voice_design_prompt = a.voice_design_prompt
 
         total_chars = sum(
             len(ln.display_text) for lines in presplit_by_idx.values() for ln in lines
@@ -529,9 +478,7 @@ async def run_chapter_render_job(
         select(ScriptLine)
         .where(ScriptLine.chapter_id == chapter_id)
         .options(
-            selectinload(ScriptLine.character)
-            .selectinload(Character.assigned_voice)
-            .selectinload(Voice.emotion_clips)
+            selectinload(ScriptLine.character).selectinload(Character.assigned_voice)
         )
         .order_by(ScriptLine.line_index.asc())
     )
@@ -541,7 +488,6 @@ async def run_chapter_render_job(
         await session.execute(
             select(Voice)
             .where(Voice.training_status == "ready")
-            .options(selectinload(Voice.emotion_clips))
             .limit(1)
         )
     ).scalar_one_or_none()
@@ -555,7 +501,15 @@ async def run_chapter_render_job(
             else fallback_voice
         )
         voice_cfg = build_voice_config(voice, settings)
-        emotion_cfg = pick_emotion_clip(voice, sl.emotion_slot)
+        if sl.character is not None and sl.character.assigned_voice_id is None:
+            voice_cfg = voice_cfg.model_copy(
+                update={
+                    "model_type": "voice_design",
+                    "voice_design_prompt": sl.character.voice_design_prompt,
+                    "ref_wav_r2_key": None,
+                    "lora_r2_key": None,
+                }
+            )
         text_to_speak = (sl.pronunciation_override or sl.spoken_text).strip()
         lang_for_tts = sl.lang_hint if sl.lang_hint in {"en", "zh", "yue"} else "yue"
 
@@ -563,8 +517,7 @@ async def run_chapter_render_job(
             text=text_to_speak,
             lang=lang_for_tts,
             voice_config=voice_cfg,
-            emotion_clip=emotion_cfg,
-            speed_factor=sl.speed_factor,
+            style_prompt=sl.style_prompt,
             storage=storage,
         )
         sl.clip_hash = result.clip_hash
@@ -676,9 +629,7 @@ async def run_line_regen_job(
             select(ScriptLine)
             .where(ScriptLine.id == line_id)
             .options(
-                selectinload(ScriptLine.character)
-                .selectinload(Character.assigned_voice)
-                .selectinload(Voice.emotion_clips)
+                selectinload(ScriptLine.character).selectinload(Character.assigned_voice)
             )
         )
     ).scalar_one_or_none()
@@ -695,13 +646,11 @@ async def run_line_regen_job(
             await session.execute(
                 select(Voice)
                 .where(Voice.training_status == "ready")
-                .options(selectinload(Voice.emotion_clips))
                 .limit(1)
             )
         ).scalar_one()
 
     voice_cfg = build_voice_config(voice, settings)
-    emotion_cfg = pick_emotion_clip(voice, sl.emotion_slot)
     text_to_speak = (sl.pronunciation_override or sl.spoken_text).strip()
     lang_for_tts = sl.lang_hint if sl.lang_hint in {"en", "zh", "yue"} else "yue"
 
@@ -709,8 +658,7 @@ async def run_line_regen_job(
         text=text_to_speak,
         lang=lang_for_tts,
         voice_config=voice_cfg,
-        emotion_clip=emotion_cfg,
-        speed_factor=sl.speed_factor,
+        style_prompt=sl.style_prompt,
         storage=storage,
     )
     sl.clip_hash = result.clip_hash

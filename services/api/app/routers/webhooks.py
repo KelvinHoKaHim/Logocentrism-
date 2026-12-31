@@ -88,16 +88,16 @@ async def handle_runpod_webhook(
                 job.status = "succeeded" if succeeded else "failed"
                 if payload.get("error"):
                     job.error_message = str(payload["error"])
-                if job.job_type == "voice_train":
+                if job.job_type in {"voice_lora_train", "voice_train"}:
                     voice = await session.get(Voice, job.target_id)
                     if voice is not None:
                         voice.training_status = "ready" if succeeded else "failed"
                         if succeeded:
-                            voice.model_type = "finetuned_v2pro"
-                        if payload.get("gpt_ckpt_r2_key"):
-                            voice.gpt_ckpt_r2_key = str(payload["gpt_ckpt_r2_key"])
-                        if payload.get("sovits_pth_r2_key"):
-                            voice.sovits_pth_r2_key = str(payload["sovits_pth_r2_key"])
+                            voice.model_type = "lora_voxcpm2"
+                        if payload.get("lora_r2_key"):
+                            voice.lora_r2_key = str(payload["lora_r2_key"])
+                        if payload.get("lora_version"):
+                            voice.lora_version = int(payload["lora_version"])
 
     await session.commit()
 

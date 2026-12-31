@@ -1,4 +1,4 @@
-"""Integration tests for RunPodGPTSoVITSProvider, retries, training pod, and webhook (T6.2)."""
+"""Integration tests for RunPodVoxCPMProvider, retries, LoRA training pod, and webhook (T6.2)."""
 
 from __future__ import annotations
 
@@ -20,13 +20,8 @@ from app.db import Base, Book, Chapter, ScriptLine, create_db_engine
 from app.db.session import get_db_session
 from app.main import create_app
 from app.services.storage import LocalDiskStorageBackend
-from app.services.tts import (
-    EmotionClipConfig,
-    MockTTSProvider,
-    RunPodGPTSoVITSProvider,
-    VoiceConfig,
-)
-from app.services.tts.runpod_gptsovits import (
+from app.services.tts import MockTTSProvider, RunPodVoxCPMProvider, VoiceConfig
+from app.services.tts.runpod_voxcpm import (
     build_training_pod_command,
     format_line_payload,
     launch_ondemand_training_pod,
@@ -39,28 +34,23 @@ async def test_runpod_provider_retries_503_and_formats_single_line_payload(tmp_p
     voice = VoiceConfig(
         voice_id=uuid.uuid4(),
         name="HK Lead",
-        model_type="finetuned_v2pro",
-        gpt_ckpt_r2_key="voices/v/weights/gpt.ckpt",
-        sovits_pth_r2_key="voices/v/weights/sovits.pth",
+        model_type="lora_voxcpm2",
+        lora_r2_key="voices/v/lora/v1/adapter.safetensors",
+        lora_version=1,
+        ref_wav_r2_key="voices/v/ref.wav",
     )
-    emo = EmotionClipConfig(
-        slot="tense",
-        r2_wav_key=f"voices/{voice.voice_id}/emotions/tense.wav",
-        ref_text="緊張對白",
-        ref_lang="yue",
-    )
+    style = "(tense, restrained, slightly faster)"
 
-    # Confirm single-line payload helper carries explicit (voice_id, emotion_r2_wav_key)
     single_payload = format_line_payload(
         line_id="l-0",
         text="你唔使再講。",
         lang="yue",
         voice_config=voice,
-        emotion_clip=emo,
-        speed_factor=0.95,
+        style_prompt=style,
     )
-    assert single_payload["emotion_r2_wav_key"] == emo.r2_wav_key
-    assert single_payload["gpt_ckpt_r2_key"] == "voices/v/weights/gpt.ckpt"
+    assert single_payload["lora_r2_key"] == "voices/v/lora/v1/adapter.safetensors"
+    assert single_payload["style_prompt"] == style
+    assert single_payload["mode"] == "lora"
 
     attempts = 0
     captured_requests: list[dict[str, Any]] = []
@@ -79,7 +69,7 @@ async def test_runpod_provider_retries_503_and_formats_single_line_payload(tmp_p
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
-        provider = RunPodGPTSoVITSProvider(
+        provider = RunPodVoxCPMProvider(
             api_key="rp-key",
             endpoint_id="ep-123",
             storage=storage,
@@ -87,12 +77,12 @@ async def test_runpod_provider_retries_503_and_formats_single_line_payload(tmp_p
             http_client=http_client,
             retry_backoff_seconds=0.001,
         )
-        wav = await provider.synthesize_line("你唔使再講。", "yue", voice, emo, 0.95)
+        wav = await provider.synthesize_line("你唔使再講。", "yue", voice, style)
 
     assert attempts == 2
     assert wav == b"RIFF-RUNPOD-WAV"
     assert len(captured_requests[0]["input"]["lines"]) == 1
-    assert captured_requests[0]["input"]["lines"][0]["emotion_r2_wav_key"] == emo.r2_wav_key
+    assert captured_requests[0]["input"]["lines"][0]["style_prompt"] == style
 
 
 async def test_ondemand_training_pod_command_auto_terminates() -> None:
@@ -105,7 +95,8 @@ async def test_ondemand_training_pod_command_auto_terminates() -> None:
     )
     assert "runpodctl remove pod" in cmd
     assert "EXIT" in cmd
-    assert f"voices/{vid}/weights/gpt.ckpt" in cmd
+    assert f"voices/{vid}/lora/v1/adapter.safetensors" in cmd
+    assert "train_voxcpm_lora.py" in cmd
 
     captured: list[dict[str, Any]] = []
 
@@ -145,13 +136,12 @@ def test_tts_provider_fallback_to_mock_and_chapter_webhook_restitch(tmp_path: Pa
     assert isinstance(get_tts_provider_dep(mock_cfg), MockTTSProvider)
 
     rp_cfg = Settings(
-        tts_provider="runpod_gptsovits",
+        tts_provider="runpod_voxcpm",
         runpod_api_key="k",
         runpod_tts_endpoint_id="ep",
     )
-    assert isinstance(get_tts_provider_dep(rp_cfg), RunPodGPTSoVITSProvider)
+    assert isinstance(get_tts_provider_dep(rp_cfg), RunPodVoxCPMProvider)
 
-    # Verify HMAC-signed chapter_render webhook triggers re_stitch_chapter
     db_path = tmp_path / "wh.db"
     storage = LocalDiskStorageBackend(tmp_path / "r2")
     secret = "wh-secret"
@@ -164,8 +154,7 @@ def test_tts_provider_fallback_to_mock_and_chapter_webhook_restitch(tmp_path: Pa
             "Hello from RunPod worker.",
             "en",
             VoiceConfig(voice_id=uuid.uuid4(), name="Tester"),
-            None,
-            1.0,
+            "(calm, measured, natural)",
         )
     )
     clip_key = "clips/rp-ch-line0.wav"

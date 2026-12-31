@@ -31,7 +31,8 @@ export interface ImportSettingsSheetProps {
 
 type BookMode = 'fiction' | 'nonfiction';
 type LangCode = 'yue' | 'en' | 'zh';
-type CantoneseRegister = 'literary_yue' | 'colloquial_dialogue_yue';
+type CantoneseRegister = 'literary_yue' | 'adapted_yue';
+type SoundscapeMode = 'clean' | 'audio_drama';
 type PacingPreset = 'measured' | 'balanced' | 'brisk';
 type CastScope = 'full' | 'leads_only';
 
@@ -47,7 +48,8 @@ export function ImportSettingsSheet({
   const [mode, setMode] = useState<BookMode>('fiction');
   const [primaryLang, setPrimaryLang] = useState<LangCode>('yue');
   const [cantoneseRegister, setCantoneseRegister] =
-    useState<CantoneseRegister>('colloquial_dialogue_yue');
+    useState<CantoneseRegister>('adapted_yue');
+  const [soundscapeMode, setSoundscapeMode] = useState<SoundscapeMode>('audio_drama');
   const [pacing, setPacing] = useState<PacingPreset>('balanced');
   const [castScope, setCastScope] = useState<CastScope>('full');
   const [skipFootnotes, setSkipFootnotes] = useState<boolean>(true);
@@ -104,6 +106,8 @@ export function ImportSettingsSheet({
         source_r2_key: sourceKey,
         source_format: file.format,
         mode,
+        soundscape_mode: soundscapeMode,
+        tts_engine: 'voxcpm2',
         primary_lang: primaryLang,
         cantonese_register:
           primaryLang === 'en' ? 'literary_yue' : cantoneseRegister,
@@ -127,6 +131,8 @@ export function ImportSettingsSheet({
         source_r2_key: `local/${file.name}`,
         source_format: file.format,
         mode,
+        soundscape_mode: soundscapeMode,
+        tts_engine: 'voxcpm2',
         primary_lang: primaryLang,
         cantonese_register: primaryLang === 'en' ? 'literary_yue' : cantoneseRegister,
         settings_json: {
@@ -212,6 +218,26 @@ export function ImportSettingsSheet({
               ))}
             </View>
 
+            <Text style={[styles.label, { color: colors.mutedInk }]}>SOUNDSCAPE</Text>
+            <View style={[styles.segmentRow, { backgroundColor: colors.chipBg }]}>
+              {(['audio_drama', 'clean'] as const).map((m) => (
+                <Pressable
+                  key={m}
+                  onPress={() => setSoundscapeMode(m)}
+                  style={[styles.segPill, soundscapeMode === m && { backgroundColor: colors.surface }]}
+                >
+                  <Text
+                    style={[
+                      styles.segText,
+                      { color: soundscapeMode === m ? colors.primaryInk : colors.mutedInk },
+                    ]}
+                  >
+                    {m === 'audio_drama' ? 'Audio Drama' : 'Clean Voice'}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
             <Text style={[styles.label, { color: colors.mutedInk }]}>PRIMARY LANGUAGE</Text>
             <View style={styles.chipRow}>
               {([
@@ -245,7 +271,7 @@ export function ImportSettingsSheet({
                 <View style={styles.chipRow}>
                   {([
                     ['literary_yue', '粵讀書面語 (Literary)'],
-                    ['colloquial_dialogue_yue', '口語化對白 (Colloquial)'],
+                    ['adapted_yue', '自然粵語對白 (Adapted)'],
                   ] as const).map(([reg, label]) => (
                     <Pressable
                       key={reg}
