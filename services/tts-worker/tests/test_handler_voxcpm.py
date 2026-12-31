@@ -458,3 +458,104 @@ def test_create_pretrained_server_rejects_running_loop() -> None:
         assert "AsyncVoxCPM2ServerPool" in str(exc)
     else:
         raise AssertionError("from_pretrained must refuse a running asyncio loop")
+
+
+def test_resolve_enforce_eager_defaults_true(monkeypatch: Any) -> None:
+    monkeypatch.delenv("VOXCPM_ENFORCE_EAGER", raising=False)
+    assert engine_mod.resolve_enforce_eager() is True
+    monkeypatch.setenv("VOXCPM_ENFORCE_EAGER", "")
+    assert engine_mod.resolve_enforce_eager() is True
+    monkeypatch.setenv("VOXCPM_ENFORCE_EAGER", "0")
+    assert engine_mod.resolve_enforce_eager() is False
+    monkeypatch.setenv("VOXCPM_ENFORCE_EAGER", "false")
+    assert engine_mod.resolve_enforce_eager() is False
+    monkeypatch.setenv("VOXCPM_ENFORCE_EAGER", "1")
+    assert engine_mod.resolve_enforce_eager() is True
+
+
+def _install_fake_nanovllm(monkeypatch: Any, captured: dict[str, Any]) -> None:
+    class _FakeLoRAConfig:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    class _FakeVoxCPM:
+        @staticmethod
+        def from_pretrained(**kwargs: Any) -> _ContractNanoServer:
+            captured.clear()
+            captured.update(kwargs)
+            return _ContractNanoServer()
+
+    pkg = types.ModuleType("nanovllm_voxcpm")
+    pkg.VoxCPM = _FakeVoxCPM  # type: ignore[attr-defined]
+    models = types.ModuleType("nanovllm_voxcpm.models")
+    voxcpm2 = types.ModuleType("nanovllm_voxcpm.models.voxcpm2")
+    config_mod = types.ModuleType("nanovllm_voxcpm.models.voxcpm2.config")
+    config_mod.LoRAConfig = _FakeLoRAConfig  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "nanovllm_voxcpm", pkg)
+    monkeypatch.setitem(sys.modules, "nanovllm_voxcpm.models", models)
+    monkeypatch.setitem(sys.modules, "nanovllm_voxcpm.models.voxcpm2", voxcpm2)
+    monkeypatch.setitem(sys.modules, "nanovllm_voxcpm.models.voxcpm2.config", config_mod)
+
+
+def test_create_pretrained_server_passes_enforce_eager_by_default(
+    monkeypatch: Any,
+) -> None:
+    captured: dict[str, Any] = {}
+    _install_fake_nanovllm(monkeypatch, captured)
+    monkeypatch.delenv("VOXCPM_ENFORCE_EAGER", raising=False)
+    server = engine_mod.create_pretrained_server(
+        model_source="openbmb/VoxCPM2",
+        lora_config="keep-lora",
+        devices=[0],
+    )
+    assert isinstance(server, _ContractNanoServer)
+    assert captured["enforce_eager"] is True
+    assert captured["lora_config"] == "keep-lora"
+    monkeypatch.setenv("VOXCPM_ENFORCE_EAGER", "0")
+    engine_mod.create_pretrained_server(
+        model_source="openbmb/VoxCPM2",
+        lora_config="keep-lora",
+        devices=[0],
+    )
+    assert captured["enforce_eager"] is False
+    engine_mod.create_pretrained_server(
+        model_source="openbmb/VoxCPM2",
+        lora_config="keep-lora",
+        devices=[0],
+        enforce_eager=True,
+    )
+    assert captured["enforce_eager"] is True
+
+
+def test_load_base_weights_keeps_lora_config_with_eager(tmp_path: Path, monkeypatch: Any) -> None:
+    captured: dict[str, Any] = {}
+    lora_seen: list[Any] = []
+
+    class _FakeLoRAConfig:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+            lora_seen.append(kwargs)
+
+    config_mod = types.ModuleType("nanovllm_voxcpm.models.voxcpm2.config")
+    config_mod.LoRAConfig = _FakeLoRAConfig  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "nanovllm_voxcpm", types.ModuleType("nanovllm_voxcpm"))
+    monkeypatch.setitem(sys.modules, "nanovllm_voxcpm.models", types.ModuleType("nanovllm_voxcpm.models"))
+    monkeypatch.setitem(
+        sys.modules,
+        "nanovllm_voxcpm.models.voxcpm2",
+        types.ModuleType("nanovllm_voxcpm.models.voxcpm2"),
+    )
+    monkeypatch.setitem(sys.modules, "nanovllm_voxcpm.models.voxcpm2.config", config_mod)
+
+    def _create_pretrained_server(**kwargs: Any) -> _ContractNanoServer:
+        captured.update(kwargs)
+        return _ContractNanoServer()
+
+    monkeypatch.setattr(engine_mod, "create_pretrained_server", _create_pretrained_server)
+    monkeypatch.delenv("VOXCPM_ENFORCE_EAGER", raising=False)
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    engine = engine_mod.NanoVllmVoxCPMEngine()
+    engine.load_base_weights(tmp_path)
+    assert captured["lora_config"].kwargs["enable_lm"] is True
+    assert captured["lora_config"].kwargs["enable_dit"] is True
+    assert lora_seen[0]["max_lora_rank"] == 32
