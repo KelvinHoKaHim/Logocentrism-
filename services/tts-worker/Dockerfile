@@ -36,7 +36,7 @@ RUN pip install --upgrade pip && \
     pip install -r /app/requirements.txt
 
 COPY download_weights.py entrypoint.sh handler.py train_gptsovits.py /app/
-RUN chmod +x /app/entrypoint.sh && mkdir -p "${GPTSOVITS_BASE_DIR}" "${R2_LOCAL_CACHE_DIR}"
+RUN chmod +x /app/entrypoint.sh && mkdir -p "${GPTSOVITS_BASE_DIR}/fast_langdetect" "${R2_LOCAL_CACHE_DIR}"
 
 # Bake lean GPT-SoVITS v2Pro base weights (~1.9 GB) into image for fast FlashBoot cold starts.
 # Override GPTSOVITS_PRETRAINED_URL with a mirrored .tar.gz bundle, or set

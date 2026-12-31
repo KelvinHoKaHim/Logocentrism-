@@ -7,3 +7,5 @@ PyYAML>=6.0
 # Pin below 4.50: newer transformers refuses torch.load of .bin BERT weights on torch<2.6
 transformers==4.49.0
 tokenizers>=0.21,<0.22
+# GPT-SoVITS TTS_infer_pack.resample imports resampy lazily; upstream requirements omit it.
+resampy>=0.4.2,<0.5

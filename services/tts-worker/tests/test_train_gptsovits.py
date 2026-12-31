@@ -246,15 +246,21 @@ def test_download_weights_generates_config_and_verifies(tmp_path: Path) -> None:
         skip_nltk_openjtalk=True,
         downloader=_fake_downloader,
     )
-    assert len(fetched_urls) == len(download_weights.LJ1995_REQUIRED_FILES) + 1
+    # lj1995 files + G2PW zip + fast-langdetect lid.176.bin
+    assert len(fetched_urls) == len(download_weights.LJ1995_REQUIRED_FILES) + 2
+    assert any(url.endswith("lid.176.bin") for url in fetched_urls)
     cfg_path = Path(summary["config_path"])
     cfg_text = cfg_path.read_text(encoding="utf-8")
     assert "version: v2Pro" in cfg_text
     assert "device: cuda" in cfg_text
     assert "is_half: true" in cfg_text
+    langdetect_model = (
+        repo_dir / "GPT_SoVITS" / "pretrained_models" / "fast_langdetect" / "lid.176.bin"
+    )
+    assert langdetect_model.is_file() and langdetect_model.stat().st_size > 0
 
     verified = download_weights.verify_weights(repo_dir)
-    assert len(verified) == len(download_weights.LJ1995_REQUIRED_FILES) + 1
+    assert len(verified) == len(download_weights.LJ1995_REQUIRED_FILES) + 2
 
     # Deleting a required file causes verify_weights to fail explicitly.
     (repo_dir / "GPT_SoVITS" / "pretrained_models" / "s1v3.ckpt").unlink()
@@ -263,3 +269,16 @@ def test_download_weights_generates_config_and_verifies(tmp_path: Path) -> None:
         raise AssertionError("Expected FileNotFoundError when s1v3.ckpt is missing")
     except FileNotFoundError as exc:
         assert "s1v3.ckpt" in str(exc)
+
+    langdetect_model.unlink()
+    try:
+        download_weights.verify_weights(repo_dir)
+        raise AssertionError("Expected FileNotFoundError when lid.176.bin is missing")
+    except FileNotFoundError as exc:
+        assert "lid.176.bin" in str(exc)
+
+
+def test_worker_requirements_include_resampy() -> None:
+    requirements = Path(__file__).resolve().parents[1] / "requirements.txt"
+    text = requirements.read_text(encoding="utf-8")
+    assert "resampy" in text

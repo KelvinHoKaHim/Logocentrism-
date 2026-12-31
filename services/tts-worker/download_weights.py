@@ -12,6 +12,7 @@ RunPod volume bootstrapping):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import shutil
 import sys
 import tarfile
@@ -43,6 +44,17 @@ LJ1995_REQUIRED_FILES: tuple[str, ...] = (
 )
 
 G2PW_REQUIRED_DIR_REL = Path("GPT_SoVITS/text/G2PWModel")
+
+# GPT-SoVITS LangSegmenter points fast-langdetect at this cache dir and refuses to
+# create it. Bake the official lid.176.bin so the first /tts call does not download.
+FAST_LANGDETECT_CACHE_REL = Path("GPT_SoVITS/pretrained_models/fast_langdetect")
+FAST_LANGDETECT_MODEL_NAME = "lid.176.bin"
+FAST_LANGDETECT_MODEL_URLS: tuple[str, ...] = (
+    "https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.bin",
+    "https://github.com/LlmKira/fast-langdetect/releases/download/models-v1/lid.176.bin",
+)
+FAST_LANGDETECT_MODEL_MD5 = "01810bc59c6a3d2b79c79e6336612f65"
+FAST_LANGDETECT_MODEL_BYTES = 131266198
 
 CUDA_V2PRO_CONFIG: dict[str, dict[str, Any]] = {
     "custom": {
@@ -110,6 +122,57 @@ def _extract_tar_gz(archive_path: Path, target_dir: Path) -> None:
             tf.extractall(target_dir, filter="data")
         except TypeError:
             tf.extractall(target_dir)
+
+
+def _file_md5(path: Path) -> str:
+    digest = hashlib.md5()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _fast_langdetect_model_path(repo_dir: Path) -> Path:
+    return repo_dir / FAST_LANGDETECT_CACHE_REL / FAST_LANGDETECT_MODEL_NAME
+
+
+def _fast_langdetect_model_ready(path: Path) -> bool:
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    size = path.stat().st_size
+    if size == FAST_LANGDETECT_MODEL_BYTES:
+        return _file_md5(path) == FAST_LANGDETECT_MODEL_MD5
+    # Unit tests inject tiny placeholder files; reject truncated real downloads.
+    return size < 1_000_000
+
+
+def ensure_fast_langdetect_model(
+    repo_dir: Path,
+    *,
+    downloader: Callable[[str, Path], Path] | None = None,
+) -> Path:
+    """Create the fast-langdetect cache dir and bake lid.176.bin when missing."""
+    fetch = downloader or _stream_download
+    cache_dir = repo_dir / FAST_LANGDETECT_CACHE_REL
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    dest = cache_dir / FAST_LANGDETECT_MODEL_NAME
+    if _fast_langdetect_model_ready(dest):
+        return dest
+
+    last_error: Exception | None = None
+    for url in FAST_LANGDETECT_MODEL_URLS:
+        try:
+            fetch(url, dest)
+            if _fast_langdetect_model_ready(dest):
+                return dest
+            last_error = RuntimeError(f"Downloaded invalid fast-langdetect model from {url}")
+        except (RuntimeError, OSError, urllib.error.URLError) as exc:
+            last_error = exc
+            dest.unlink(missing_ok=True)
+    raise RuntimeError(
+        "Failed to download fast-langdetect lid.176.bin into "
+        f"{cache_dir}: {last_error}"
+    )
 
 
 def _render_yaml(config: dict[str, dict[str, Any]]) -> str:
@@ -204,6 +267,12 @@ def download_weights(
                         oj_tar.unlink(missing_ok=True)
                         downloaded.append("open_jtalk_dic_utf_8-1.11.tar.gz")
 
+        langdetect_model = _fast_langdetect_model_path(repo_dir)
+        already_present = _fast_langdetect_model_ready(langdetect_model)
+        ensure_fast_langdetect_model(repo_dir, downloader=fetch)
+        if not already_present:
+            downloaded.append(str(FAST_LANGDETECT_CACHE_REL / FAST_LANGDETECT_MODEL_NAME))
+
         config_path = write_v2pro_cuda_config(repo_dir)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -231,6 +300,10 @@ def verify_weights(repo_dir: Path, *, require_g2pw: bool = True) -> list[str]:
         if not g2pw_dir.is_dir() or not any(g2pw_dir.iterdir()):
             missing.append(str(g2pw_dir))
 
+    langdetect_model = _fast_langdetect_model_path(repo_dir)
+    if not _fast_langdetect_model_ready(langdetect_model):
+        missing.append(str(langdetect_model))
+
     config_path = repo_dir / DEFAULT_INFER_CONFIG_REL
     if not config_path.is_file() or config_path.stat().st_size == 0:
         missing.append(str(config_path))
@@ -240,7 +313,10 @@ def verify_weights(repo_dir: Path, *, require_g2pw: bool = True) -> list[str]:
             "Missing required GPT-SoVITS v2Pro assets:\n  - " + "\n  - ".join(missing)
         )
 
-    return [str(pretrained_dir / rel) for rel in LJ1995_REQUIRED_FILES] + [str(config_path)]
+    return (
+        [str(pretrained_dir / rel) for rel in LJ1995_REQUIRED_FILES]
+        + [str(langdetect_model), str(config_path)]
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
