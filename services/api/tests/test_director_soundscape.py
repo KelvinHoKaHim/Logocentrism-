@@ -16,6 +16,8 @@ from app.services.director.soundscape import (
     catalog_bgm_tags,
     infer_scene_soundscape,
     persisted_audio_drama_scene_tags,
+    smooth_bgm_sequence,
+    smooth_chapter_soundscapes,
 )
 from app.services.qwen_client import QwenClient
 from app.services.splitter import PreSplitLine
@@ -451,3 +453,100 @@ def test_director_per_line_music_changes_bullying_and_phone_without_keywords() -
     assert "撕票吧" in texts[110]
     assert assigned[50].scene_bgm_mood == "winter_quiet"
     assert all(line.scene_ambience is None for line in assigned)
+
+
+def _expand_ranges(ranges: list[tuple[int, int, str]]) -> list[str]:
+    tags = [""] * (ranges[-1][1] + 1)
+    for start, end, tag in ranges:
+        for index in range(start, end + 1):
+            tags[index] = tag
+    return tags
+
+
+def test_short_mood_flips_do_not_fragment_the_scene_bed() -> None:
+    proposed = (
+        ["melancholy"] * 6
+        + ["calm_reflection"]
+        + ["melancholy"] * 9
+        + ["calm_reflection"] * 3
+        + ["melancholy"] * 8
+    )
+    assert smooth_bgm_sequence(proposed) == ["melancholy"] * len(proposed)
+
+
+def test_winter_bed_holds_through_later_melancholy_lines() -> None:
+    proposed = (
+        ["melancholy"] * 27
+        + ["winter_quiet"] * 4
+        + ["melancholy"] * 2
+        + ["winter_quiet"] * 2
+        + ["melancholy"]
+        + ["winter_quiet"]
+        + ["melancholy"] * 17
+        + ["storm_build"] * 4
+        + ["court_intrigue"] * 11
+    )
+    smoothed = smooth_bgm_sequence(proposed)
+    assert smoothed[0:27] == ["melancholy"] * 27
+    assert smoothed[27:54] == ["winter_quiet"] * 27
+    assert smoothed[54:58] == ["storm_build"] * 4
+    assert smoothed[58:69] == ["court_intrigue"] * 11
+    assert "noir_tension" not in smoothed
+    assert smoothed[50] == "winter_quiet"
+
+
+def test_live_director_fragmentation_is_smoothed_without_losing_confrontation() -> None:
+    # Continuity regression using the live-model tag ranges reported for chapter 1.
+    # This is not a substitute for a live qwen/qwen4-max verification run.
+    proposed = _expand_ranges(
+        [
+            (0, 5, "melancholy"),
+            (6, 6, "calm_reflection"),
+            (7, 15, "melancholy"),
+            (16, 18, "calm_reflection"),
+            (19, 26, "melancholy"),
+            (27, 30, "winter_quiet"),
+            (31, 32, "melancholy"),
+            (33, 34, "winter_quiet"),
+            (35, 35, "melancholy"),
+            (36, 36, "winter_quiet"),
+            (37, 53, "melancholy"),
+            (54, 57, "storm_build"),
+            (58, 68, "court_intrigue"),
+            (69, 82, "calm_reflection"),
+            (83, 95, "melancholy"),
+            (96, 99, "warm_intimate"),
+            (100, 112, "melancholy"),
+            (113, 117, "storm_build"),
+            (118, 128, "melancholy"),
+        ]
+    )
+    smoothed = smooth_bgm_sequence(proposed)
+    assert _ranges(smoothed) == [
+        (0, 26, "melancholy"),
+        (27, 53, "winter_quiet"),
+        (54, 57, "storm_build"),
+        (58, 112, "court_intrigue"),
+        (113, 128, "storm_build"),
+    ]
+    assert smoothed[50] == "winter_quiet"
+    assert smoothed[123] == "storm_build"
+    assert "noir_tension" not in smoothed
+
+
+def test_smoothed_chapter_keeps_unavailable_ambience_empty() -> None:
+    texts = ["终于下雪了。", "灰色的冬日城市。", "他有点寂寞。"]
+    directed = _directed(
+        texts,
+        bgm_moods=["winter_quiet", "melancholy", "melancholy"],
+        ambiences=["street_traffic", "street_traffic", "rain_on_window"],
+    )
+    assigned, _state = apply_line_soundscapes(
+        line_texts=texts,
+        directed=directed,
+        scene_state=SceneState(bgm_mood="winter_quiet", ambience=None),
+        available_ambience={"rain_on_window", "ocean_shore"},
+    )
+    smoothed = smooth_chapter_soundscapes(assigned)
+    assert [line.scene_bgm_mood for line in smoothed] == ["winter_quiet"] * 3
+    assert all(line.scene_ambience is None for line in smoothed)

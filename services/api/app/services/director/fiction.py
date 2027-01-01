@@ -23,6 +23,7 @@ from app.services.director.soundscape import (
     apply_line_soundscapes,
     catalog_prompt_block,
     infer_scene_soundscape,
+    smooth_chapter_soundscapes,
 )
 from app.services.qwen_client import QwenClient
 from app.services.splitter import PreSplitLine
@@ -44,7 +45,8 @@ Rules:
    Keep the previous line's music while the scene continues, including across chunk
    boundaries. Change per-line tags when the dramatic situation changes, even if that
    change happens inside this chunk and even if the line has no stock confrontation
-   keywords such as 对峙.
+   keywords such as 对峙. Do not flip the bed for a brief mood word or one reflective
+   sentence and then flip back.
 7. Set spoken_text_override to null unless cantonese_register == "adapted_yue".
    When adapted_yue, lightly adapt Mandarin function words into natural Cantonese
    (嘅/咗/喺/佢/冇/乜嘢) while preserving display_text off-screen.
@@ -514,7 +516,9 @@ async def direct_fiction_book(
                 f"tension={scene_state.scene_tension}."
             )
 
-        chapter_outputs[chapter_index] = enforce_sfx_budget(directed_for_chapter)
+        chapter_outputs[chapter_index] = enforce_sfx_budget(
+            smooth_chapter_soundscapes(directed_for_chapter)
+        )
         chapter_summaries[chapter_index] = rolling_summary
 
     # Whole-book alias reconciliation pass (enable_thinking=True when calling Qwen)

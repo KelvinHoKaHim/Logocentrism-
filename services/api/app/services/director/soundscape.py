@@ -186,6 +186,8 @@ def catalog_prompt_block(*, available_ambience: Collection[str] | None = None) -
         "scene continues, including across chunk boundaries. Change those tags when the "
         "location, weather, or dramatic situation changes, even if that change happens "
         "inside the current chunk and even if the line has no stock confrontation keywords. "
+        "Do not change the bed for a brief mood word or a single reflective sentence. "
+        "Keep the same scene music until the scene itself changes. "
         "Use rain_on_window only when rain is present. Use noir_tension only for noir, "
         "crime, or horror dread. Leave ambience null when no matching bed is available."
     )
@@ -402,6 +404,166 @@ def _guard_ambience(
     if ambience == RAIN_AMBIENCE and not scene_has_rain(rolling):
         ambience = None
     return _filter_available_ambience(ambience, available_ambience)
+
+
+# Catalog roles for continuity. These classify director tags; they do not read line text.
+_SCENE_BEDS = frozenset(
+    {
+        "winter_quiet",
+        "urban_night",
+        "pastoral",
+        "ocean_swell",
+        "library_dust",
+        "mystery",
+    }
+)
+_DRAMATIC_BEDS = frozenset(
+    {
+        "court_intrigue",
+        "storm_build",
+        "chase",
+        "farewell",
+        "festival",
+        "noir_tension",
+    }
+)
+_COLOR_BEDS = frozenset(
+    {
+        "melancholy",
+        "calm_reflection",
+        "warm_intimate",
+        "hope",
+        "childhood",
+    }
+)
+_MIN_SCENE_HOLD = 3
+_MIN_COLOR_HOLD = 5
+_FLIP_BACK_MAX = 4
+_MIN_AMBIENCE_HOLD = 3
+
+
+def _run_end(tags: Sequence[str | None], start: int) -> int:
+    tag = tags[start]
+    end = start + 1
+    while end < len(tags) and tags[end] == tag:
+        end += 1
+    return end
+
+
+def _accept_bgm_change(
+    current: str,
+    proposed: str,
+    *,
+    run: int,
+    returns_to_current: bool,
+    reaches_end: bool,
+) -> bool:
+    if proposed == current:
+        return True
+    # Scene and dramatic beds stay through later color-mood lines such as melancholy.
+    if (current in _SCENE_BEDS or current in _DRAMATIC_BEDS) and proposed in _COLOR_BEDS:
+        return False
+    # A held scene or dramatic change is real even if later lines fall back to a color mood.
+    if proposed in _SCENE_BEDS or proposed in _DRAMATIC_BEDS:
+        return run >= _MIN_SCENE_HOLD or (reaches_end and run >= 1)
+    if returns_to_current and run <= _FLIP_BACK_MAX:
+        return False
+    return run >= _MIN_COLOR_HOLD
+
+
+def _accept_ambience_change(
+    current: str | None,
+    proposed: str | None,
+    *,
+    run: int,
+    returns_to_current: bool,
+    reaches_end: bool,
+) -> bool:
+    if proposed == current:
+        return True
+    if returns_to_current and run <= _FLIP_BACK_MAX:
+        return False
+    return run >= _MIN_AMBIENCE_HOLD or (reaches_end and run >= 1)
+
+
+def smooth_bgm_sequence(proposed: Sequence[str]) -> list[str]:
+    """Hold a scene bed through isolated director flip-backs."""
+    if not proposed:
+        return []
+    smoothed = [proposed[0]] * len(proposed)
+    current = proposed[0]
+    index = 0
+    while index < len(proposed):
+        tag = proposed[index]
+        end = _run_end(proposed, index)
+        run = end - index
+        if tag == current:
+            for cursor in range(index, end):
+                smoothed[cursor] = current
+            index = end
+            continue
+        accept = _accept_bgm_change(
+            current,
+            tag,
+            run=run,
+            returns_to_current=end < len(proposed) and proposed[end] == current,
+            reaches_end=end == len(proposed),
+        )
+        chosen = tag if accept else current
+        for cursor in range(index, end):
+            smoothed[cursor] = chosen
+        if accept:
+            current = tag
+        index = end
+    return smoothed
+
+
+def smooth_ambience_sequence(proposed: Sequence[str | None]) -> list[str | None]:
+    """Hold ambience through isolated director flip-backs."""
+    if not proposed:
+        return []
+    smoothed: list[str | None] = [proposed[0]] * len(proposed)
+    current = proposed[0]
+    index = 0
+    while index < len(proposed):
+        tag = proposed[index]
+        end = _run_end(proposed, index)
+        run = end - index
+        if tag == current:
+            for cursor in range(index, end):
+                smoothed[cursor] = current
+            index = end
+            continue
+        accept = _accept_ambience_change(
+            current,
+            tag,
+            run=run,
+            returns_to_current=end < len(proposed) and proposed[end] == current,
+            reaches_end=end == len(proposed),
+        )
+        chosen = tag if accept else current
+        for cursor in range(index, end):
+            smoothed[cursor] = chosen
+        if accept:
+            current = tag
+        index = end
+    return smoothed
+
+
+def smooth_chapter_soundscapes(
+    directed: Sequence[FictionDirectedLine],
+) -> list[FictionDirectedLine]:
+    """Keep director scene judgment, then smooth short bed flip-backs across the chapter."""
+    if not directed:
+        return []
+    bgm = smooth_bgm_sequence(
+        [line.scene_bgm_mood or DEFAULT_BGM_MOOD for line in directed]
+    )
+    ambience = smooth_ambience_sequence([line.scene_ambience for line in directed])
+    return [
+        line.model_copy(update={"scene_bgm_mood": mood, "scene_ambience": bed})
+        for line, mood, bed in zip(directed, bgm, ambience, strict=True)
+    ]
 
 
 def apply_line_soundscapes(
