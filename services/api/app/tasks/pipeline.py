@@ -52,6 +52,11 @@ from app.services.tts import (
     compute_clip_hash,
 )
 from app.services.tts.runpod_gptsovits import resolve_slot_and_speed
+from app.services.tts.speech_prep import (
+    cantonese_voice_design_prompt,
+    prepare_line_for_tts,
+    voice_supports_yue,
+)
 from app.services.voice_tagger import categorize_voice_sample
 
 
@@ -567,10 +572,14 @@ async def run_book_direct_job(
                             speed_factor=fic_speed,
                             pause_after_ms=d.pause_after_ms,
                             scene_bgm_mood=(
-                                "noir_tension" if book.soundscape_mode == "audio_drama" else None
+                                (d.scene_bgm_mood or "calm_reflection")
+                                if book.soundscape_mode == "audio_drama"
+                                else None
                             ),
                             scene_ambience=(
-                                "rain_on_window" if book.soundscape_mode == "audio_drama" else None
+                                (d.scene_ambience or "rain_on_window")
+                                if book.soundscape_mode == "audio_drama"
+                                else None
                             ),
                             sfx_cue_json=(
                                 d.sfx_cue.model_dump() if d.sfx_cue is not None else None
@@ -695,22 +704,53 @@ async def run_chapter_render_job(
             else fallback_voice
         )
         voice_cfg = build_voice_config(voice, settings)
-        if sl.character is not None and sl.character.assigned_voice_id is None:
+        raw_spoken = (sl.pronunciation_override or sl.spoken_text).strip()
+        primary_lang = book.primary_lang if book is not None else "en"
+        cantonese_register = book.cantonese_register if book is not None else None
+        text_to_speak, lang_for_tts, style_for_tts = prepare_line_for_tts(
+            spoken_text=raw_spoken,
+            style_prompt=sl.style_prompt,
+            lang_hint=sl.lang_hint,
+            primary_lang=primary_lang,
+            cantonese_register=cantonese_register,
+        )
+        assigned = sl.character.assigned_voice if sl.character is not None else None
+        needs_yue_design = (
+            primary_lang == "yue"
+            and lang_for_tts == "yue"
+            and (
+                sl.character is not None
+                and (
+                    sl.character.assigned_voice_id is None
+                    or (assigned is not None and not voice_supports_yue(assigned.profile_json))
+                )
+            )
+        )
+        if sl.character is not None and (
+            sl.character.assigned_voice_id is None or needs_yue_design
+        ):
+            traits = sl.character.vocal_traits_json or {}
+            design = sl.character.voice_design_prompt
+            if primary_lang == "yue":
+                design = cantonese_voice_design_prompt(
+                    existing=design,
+                    gender=str(traits.get("gender") or "") or None,
+                    age_group=str(traits.get("age_group") or "") or None,
+                )
             voice_cfg = voice_cfg.model_copy(
                 update={
                     "model_type": "voice_design",
-                    "voice_design_prompt": sl.character.voice_design_prompt,
+                    "voice_design_prompt": design,
                     "ref_wav_r2_key": None,
                     "lora_r2_key": None,
+                    "lora_version": 0,
                 }
             )
-        text_to_speak = (sl.pronunciation_override or sl.spoken_text).strip()
-        lang_for_tts = sl.lang_hint if sl.lang_hint in {"en", "zh", "yue"} else "yue"
         expected_hash = compute_clip_hash(
             spoken_text=text_to_speak,
             voice_id=voice_cfg.voice_id,
             lora_version=voice_cfg.lora_version,
-            style_prompt=sl.style_prompt,
+            style_prompt=style_for_tts,
             model_version=voice_cfg.model_version,
         )
         if (
@@ -724,7 +764,7 @@ async def run_chapter_render_job(
             text=text_to_speak,
             lang=lang_for_tts,
             voice_config=voice_cfg,
-            style_prompt=sl.style_prompt,
+            style_prompt=style_for_tts,
             storage=storage,
             emotion_slot=sl.emotion_slot,
             speed_factor=sl.speed_factor,
@@ -867,21 +907,52 @@ async def run_line_regen_job(
 
     voice_cfg = build_voice_config(voice, settings)
     chapter = await session.get(Chapter, sl.chapter_id)
+    book = await session.get(Book, chapter.book_id) if chapter is not None else None
     if chapter is not None:
-        book = await session.get(Book, chapter.book_id)
         tts_provider = provider_for_book(
             settings,
             book.tts_engine if book is not None else None,
             tts_provider,
         )
-    text_to_speak = (sl.pronunciation_override or sl.spoken_text).strip()
-    lang_for_tts = sl.lang_hint if sl.lang_hint in {"en", "zh", "yue"} else "yue"
+    raw_spoken = (sl.pronunciation_override or sl.spoken_text).strip()
+    text_to_speak, lang_for_tts, style_for_tts = prepare_line_for_tts(
+        spoken_text=raw_spoken,
+        style_prompt=sl.style_prompt,
+        lang_hint=sl.lang_hint,
+        primary_lang=book.primary_lang if book is not None else "en",
+        cantonese_register=book.cantonese_register if book is not None else None,
+    )
+    assigned = sl.character.assigned_voice if sl.character is not None else None
+    if (
+        book is not None
+        and book.primary_lang == "yue"
+        and lang_for_tts == "yue"
+        and sl.character is not None
+        and (
+            sl.character.assigned_voice_id is None
+            or (assigned is not None and not voice_supports_yue(assigned.profile_json))
+        )
+    ):
+        traits = sl.character.vocal_traits_json or {}
+        voice_cfg = voice_cfg.model_copy(
+            update={
+                "model_type": "voice_design",
+                "voice_design_prompt": cantonese_voice_design_prompt(
+                    existing=sl.character.voice_design_prompt,
+                    gender=str(traits.get("gender") or "") or None,
+                    age_group=str(traits.get("age_group") or "") or None,
+                ),
+                "ref_wav_r2_key": None,
+                "lora_r2_key": None,
+                "lora_version": 0,
+            }
+        )
 
     result = await tts_provider.synthesize_cached(
         text=text_to_speak,
         lang=lang_for_tts,
         voice_config=voice_cfg,
-        style_prompt=sl.style_prompt,
+        style_prompt=style_for_tts,
         storage=storage,
         emotion_slot=sl.emotion_slot,
         speed_factor=sl.speed_factor,

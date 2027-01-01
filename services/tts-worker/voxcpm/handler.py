@@ -121,6 +121,7 @@ class MockNanoVllmEngine:
         prompt_text: str = "",
     ) -> bytes:
         del lang, style_prompt, ref_wav_path, voice_design_prompt, mode, prompt_text
+        # Mock ignores lang; production folds yue into the VoxCPM control prefix.
         return f"WAV:{text}".encode()
 
 

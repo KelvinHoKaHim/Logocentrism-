@@ -45,9 +45,20 @@ def score_tag_match(query: str, canonical_tag: str, extra_tags: list[str] | None
 
 
 def generate_placeholder_wav(
-    *, duration_ms: int, sample_rate: int = 48_000, seed: int = 0
+    *,
+    duration_ms: int,
+    sample_rate: int = 48_000,
+    seed: int = 0,
+    asset_type: str = "sfx",
 ) -> bytes:
-    """Deterministic low-level loop used when a vault WAV is not yet in R2."""
+    """Deterministic loop used when a vault WAV is not yet in R2."""
+    if asset_type == "bgm":
+        from app.db.seed import generate_underscore_pcm
+
+        pcm = generate_underscore_pcm(duration_ms, seed, sample_rate=sample_rate)
+        buf = io.BytesIO()
+        sf.write(buf, pcm, sample_rate, format="WAV", subtype="PCM_16")
+        return buf.getvalue()
     n = max(1, round(duration_ms * sample_rate / 1000.0))
     rng = np.random.default_rng(seed)
     noise = rng.standard_normal(n).astype(np.float64) * 0.02
@@ -106,6 +117,7 @@ async def resolve_vault_asset(
                 generate_placeholder_wav(
                     duration_ms=best.duration_ms,
                     seed=hash(best.canonical_tag) % 10_000,
+                    asset_type=asset_type,
                 ),
                 content_type="audio/wav",
             )

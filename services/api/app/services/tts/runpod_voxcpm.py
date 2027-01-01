@@ -34,16 +34,22 @@ def format_line_payload(
 ) -> dict[str, Any]:
     """Format a single pre-chunked sentence for Nano-vLLM-VoxCPM."""
     has_lora = bool(voice_config.lora_r2_key) and voice_config.lora_version >= 1
+    design_only = voice_config.model_type == "voice_design" or (
+        not voice_config.ref_wav_r2_key and not has_lora
+    )
     mode = "voice_design"
-    if has_lora:
+    if has_lora and not design_only:
         mode = "lora"
-    elif voice_config.ref_wav_r2_key:
+    elif voice_config.ref_wav_r2_key and not design_only:
         mode = "clone"
     # Controllable cloning: omit the stored ref transcript whenever a style
     # prompt is present. Sending prompt_text + latents is Hi-Fi mode, which
     # makes VoxCPM speak the parenthetical instead of using it as delivery.
     styled = bool((style_prompt or "").strip())
     hifi_transcript = "" if styled else (voice_config.ref_text or "")
+    ref_key = None
+    if mode != "voice_design":
+        ref_key = voice_config.ref_wav_r2_key or voice_ref_wav_key(voice_config.voice_id)
     return {
         "line_id": str(line_id),
         "text": text.strip(),
@@ -51,9 +57,9 @@ def format_line_payload(
         "voice_id": str(voice_config.voice_id),
         "style_prompt": style_prompt,
         "mode": mode,
-        "ref_wav_r2_key": voice_config.ref_wav_r2_key or voice_ref_wav_key(voice_config.voice_id),
-        "lora_r2_key": voice_config.lora_r2_key if has_lora else None,
-        "lora_version": voice_config.lora_version if has_lora else 0,
+        "ref_wav_r2_key": ref_key,
+        "lora_r2_key": voice_config.lora_r2_key if has_lora and mode == "lora" else None,
+        "lora_version": voice_config.lora_version if has_lora and mode == "lora" else 0,
         "voice_design_prompt": voice_config.voice_design_prompt,
         "prompt_text": hifi_transcript,
         "ref_text": hifi_transcript,

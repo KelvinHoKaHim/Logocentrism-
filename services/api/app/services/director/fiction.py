@@ -21,6 +21,7 @@ from app.services.director.schemas import (
 )
 from app.services.qwen_client import QwenClient
 from app.services.splitter import PreSplitLine
+from app.services.tts.speech_prep import lock_cantonese_style
 
 _FICTION_SYSTEM_PREFIX = """You are an expert audiobook director for multi-voice fiction.
 Direct each numbered sentence using ONLY its line_index.
@@ -31,10 +32,14 @@ Rules:
 4. Emit natural-language style_prompt in parentheses for VoxCPM 2 (never emotion slots).
 5. Budget sfx_cue: at most 4 cues per 50 lines. Use null when no SFX is needed.
 6. Include scene_state.bgm_mood and scene_state.ambience for Audio Drama mixing.
+   Prefer ambient underscore moods (drones, pads, textures). Avoid RPG battle cues.
 7. Set spoken_text_override to null unless cantonese_register == "adapted_yue".
    When adapted_yue, lightly adapt Mandarin function words into natural Cantonese
    (嘅/咗/喺/佢/冇/乜嘢) while preserving display_text off-screen.
-8. Output one directive per target line_index and record newly introduced characters/aliases
+   When literary_yue, keep spoken text identical to the original written wording
+   and put 广东话，书面语朗读 in every style_prompt so the line is read in Cantonese.
+8. When PRIMARY LANGUAGE is yue, every style_prompt must include 广东话.
+9. Output one directive per target line_index and record newly introduced characters/aliases
    with voice_design_prompt for minor characters."""
 
 _RECONCILE_SYSTEM_PREFIX = """You are reconciling a full-book Character Bible across chapters.
@@ -128,6 +133,7 @@ def _build_fiction_user_prompt(
     scene_state: SceneState,
     rolling_summary: str,
     cantonese_register: Literal["literary_yue", "adapted_yue"],
+    primary_lang: Literal["en", "zh", "yue"] = "en",
 ) -> str:
     overlap_lines = "\n".join(
         f"  [{idx}] [{speaker} | {style}] {text}" for idx, speaker, style, text in overlap
@@ -135,6 +141,7 @@ def _build_fiction_user_prompt(
     target_lines = "\n".join(f"[{ln.line_index}] {ln.display_text}" for ln in chunk)
     return (
         f"CHAPTER {chapter_index}: {chapter_title}\n"
+        f"PRIMARY LANGUAGE: {primary_lang}\n"
         f"CANTONESE REGISTER: {cantonese_register}\n"
         f"LAYER 1 — ANNOTATED TRAILING OVERLAP (read-only, last {len(overlap)} lines):\n"
         f"{overlap_lines or '  (start of chapter)'}\n\n"
@@ -364,7 +371,6 @@ async def direct_fiction_book(
     overlap_size: int = 12,
 ) -> FictionBookDirectResult:
     """Run whole-book Fiction directing pass with sliding windows and alias reconciliation."""
-    del primary_lang
     chapter_outputs: dict[int, list[FictionDirectedLine]] = {}
     chapter_summaries: dict[int, str] = {}
     known_characters: dict[str, NewCharacterEntry] = {}
@@ -379,6 +385,7 @@ async def direct_fiction_book(
         overlap: list[tuple[int, str, str, str]] = []
         scene_state = SceneState()
         rolling_summary = f"Chapter {chapter_index}: {chapter_title}."
+        chapter_lang: Literal["en", "zh", "yue"] = primary_lang
 
         for start in range(0, len(lines), chunk_size):
             chunk = lines[start : start + chunk_size]
@@ -402,6 +409,7 @@ async def direct_fiction_book(
                     scene_state=scene_state,
                     rolling_summary=rolling_summary,
                     cantonese_register=cantonese_register,
+                    primary_lang=chapter_lang,
                 )
                 output = await qwen_client.complete_json(
                     FictionChunkOutput,
@@ -427,13 +435,32 @@ async def direct_fiction_book(
                 )
 
             line_text_by_idx = {ln.line_index: ln.display_text for ln in chunk}
+            line_lang_by_idx = {ln.line_index: ln.lang_hint for ln in chunk}
+            scene_bgm = output.scene_state.bgm_mood
+            scene_amb = output.scene_state.ambience
             for idx in expected_indices:
                 directive = by_index[idx]
+                updates: dict[str, object] = {
+                    "scene_bgm_mood": scene_bgm,
+                    "scene_ambience": scene_amb,
+                }
                 if (
                     directive.speaker == "Narrator"
                     or cantonese_register != "adapted_yue"
                 ):
-                    directive = directive.model_copy(update={"spoken_text_override": None})
+                    updates["spoken_text_override"] = None
+                line_lang = line_lang_by_idx[idx]
+                tts_lang = (
+                    "yue"
+                    if primary_lang == "yue" and line_lang != "en"
+                    else ("en" if line_lang == "en" else primary_lang)
+                )
+                updates["style_prompt"] = lock_cantonese_style(
+                    directive.style_prompt,
+                    cantonese_register=cantonese_register,
+                    lang=tts_lang,
+                )
+                directive = directive.model_copy(update=updates)
                 directed_for_chapter.append(directive)
                 overlap.append(
                     (idx, directive.speaker, directive.style_prompt, line_text_by_idx[idx])

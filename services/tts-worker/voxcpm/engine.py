@@ -34,12 +34,29 @@ def normalize_control_instruction(raw: str | None) -> str:
     return instruction
 
 
+_YUE_LOCK_MARKERS = ("广东话", "廣東話", "粤语", "粵語", "cantonese")
+
+
+def apply_lang_to_instruction(instruction: str, lang: str) -> str:
+    """VoxCPM has no lang generate() argument; dialect must live in the control prefix."""
+    locked = instruction.strip()
+    if (lang or "").strip().lower() != "yue":
+        return locked
+    lowered = locked.lower()
+    if any(marker in locked or marker in lowered for marker in _YUE_LOCK_MARKERS):
+        return locked
+    if locked:
+        return f"广东话，{locked}"
+    return "广东话"
+
+
 def compose_target_text(
     spoken_text: str,
     *,
     style_prompt: str = "",
     voice_design_prompt: str | None = None,
     mode: str = "clone",
+    lang: str = "",
 ) -> str:
     """Prefix spoken text with a parenthetical delivery instruction.
 
@@ -53,6 +70,7 @@ def compose_target_text(
         instruction = normalize_control_instruction(voice_design_prompt or style_prompt)
     else:
         instruction = normalize_control_instruction(style_prompt)
+    instruction = apply_lang_to_instruction(instruction, lang)
     if spoken.startswith("("):
         return spoken
     if instruction:
@@ -416,7 +434,6 @@ class NanoVllmVoxCPMEngine:
         mode: str,
         prompt_text: str = "",
     ) -> bytes:
-        del lang
         if self._server is None:
             raise RuntimeError("VoxCPM engine is not loaded; call load_base_weights first.")
         target = compose_target_text(
@@ -424,6 +441,7 @@ class NanoVllmVoxCPMEngine:
             style_prompt=style_prompt,
             voice_design_prompt=voice_design_prompt,
             mode=mode,
+            lang=lang,
         )
         prompt_latents: bytes | None = None
         ref_latents: bytes | None = None
