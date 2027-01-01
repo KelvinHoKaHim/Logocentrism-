@@ -60,6 +60,15 @@ async def test_vault_cache_first_fallback_and_silence_when_disabled(tmp_path: Pa
                 generative_fallback=None,
             )
             assert silent is None
+
+            missing_ambience = await resolve_vault_asset(
+                session,
+                asset_type="ambience",
+                query="street_traffic",
+                storage=storage,
+            )
+            assert missing_ambience is None
+            assert storage.object_exists("sound_vault/ambience/street_traffic.wav") is False
     finally:
         await engine.dispose()
 

@@ -18,7 +18,7 @@ Place these invariants in `/AGENTS.md` at the repository root so Google Antigrav
 1. **Source of Truth:** Always reference `@docs/APP_SPEC.md` and `@docs/TASKS.md`. Never invent field names, API routes, color hexes, or JSON shapes that conflict with this spec.
 2. **One Task Per Turn:** Execute strictly one Task ID (e.g., `T2.4`) per turn, list files before editing, run verification commands, and check `[x]` only after verification passes.
 3. **Mock-First Vertical Slice:** Keep `MockTTSProvider` working so every backend, mixer, and mobile flow can be tested without a live NVIDIA GPU.
-4. **Index-Only LLM Output:** Pre-split chapters into numbered sentences in Python. Qwen 4 Max must output `{line_index, speaker, style_prompt, pause_after_ms, sfx_cue, spoken_text_override}` — never echo full book text in JSON.
+4. **Index-Only LLM Output:** Pre-split chapters into numbered sentences in Python. Qwen 4 Max must output `{line_index, speaker, style_prompt, pause_after_ms, sfx_cue, spoken_text_override, scene_bgm_mood, scene_ambience}` — never echo full book text in JSON.
 5. **No Unbounded Thinking Mode:** Qwen 4 Max runs with thinking mode **disabled** (`enable_thinking=False`) by default. Only enable it explicitly during whole-book cross-chapter alias reconciliation.
 6. **Deterministic Clip Caching:** Every synthesized line WAV is keyed in Cloudflare R2 by `sha256(spoken_text | voice_id | lora_version | style_prompt | model_version)`.
 7. **Zero-Drift Sync Manifest:** Export chapter audio as `.m4a` / `.m4b` (AAC), never VBR MP3. Whenever a single line is regenerated, re-stitch the chapter and **recompute every downstream `start_ms` and `end_ms`** in `ch_{n}_sync.json`.
@@ -84,6 +84,7 @@ audiobook-studio/
 
 ### 5.3 Qwen 4 Max Director & Sound Designer Architecture
 - **Context Caching:** Place static Director system prompt, JSON schema, Sound Vault mood/ambience vocabulary, and Character Bible in the prompt prefix for cache hits across chunks.
+- **Fiction soundscape matching:** `bgm_mood` and `ambience` must be catalog tags that fit the current scene. Use rain ambience only when rain is present. Leave ambience empty when no bed fits. The director emits `scene_bgm_mood` and `scene_ambience` on every directed line so music can change inside a chunk. Carry the continuing scene's music across later lines and across 25-line chunk boundaries until the scene actually changes. Do not flip the underscore for a brief mood word or a single reflective sentence. After the director chooses a scene bed, keep it through later color-mood lines until the scene or dramatic situation changes. A dramatic bed lasts through that dramatic scene, then yields when the director stays on a different fitting bed for a sustained stretch. A BGM bed must last long enough to underscore a scene. If a proposed bed lasts only a few lines, keep the surrounding scene bed instead of inserting a short sting.
 - **Thinking Mode:** Disabled (`enable_thinking=False`) for routine chunks and non-fiction; enabled only for cross-chapter alias reconciliation.
 - **Fiction Mode — 3-Layer Sliding Window:**
   1. **Annotated Trailing Overlap (~300–500 tokens):** Last 10–15 lines of the prior chunk *with resolved speaker tags* (read-only).
@@ -193,7 +194,9 @@ books/{book_id}/export/book.m4b
       "style_prompt": "(calm, atmospheric, measured pace)",
       "pause_after_ms": 500,
       "sfx_cue": { "sound": "heavy wooden door creaking open", "timing": "after", "intensity": "subtle" },
-      "spoken_text_override": null
+      "spoken_text_override": null,
+      "scene_bgm_mood": "noir_tension",
+      "scene_ambience": "rain_on_window"
     },
     {
       "line_index": 43,
@@ -201,7 +204,9 @@ books/{book_id}/export/book.m4b
       "style_prompt": "(广东话, low tense whisper, slightly faster)",
       "pause_after_ms": 650,
       "sfx_cue": null,
-      "spoken_text_override": "你唔使再講，我自己處理。"
+      "spoken_text_override": "你唔使再講，我自己處理。",
+      "scene_bgm_mood": "noir_tension",
+      "scene_ambience": "rain_on_window"
     }
   ]
 }

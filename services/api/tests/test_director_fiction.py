@@ -216,6 +216,10 @@ async def test_fiction_director_qwen_overlap_thinking_flags_and_alias_merge() ->
 
     # First 3 calls (chunks) MUST disable thinking; final reconciliation MUST enable thinking
     assert [bool(c["enable_thinking"]) for c in captured_calls] == [False, False, False, True]
+    chunk_prefix = captured_calls[0]["messages"][0]["content"][0]["text"]
+    assert "SOUND VAULT BGM CATALOG" in chunk_prefix
+    assert "winter_quiet" in chunk_prefix
+    assert "rain_on_window" in chunk_prefix
 
     # Chunk 2 prompt must carry all 12 annotated overlap lines from chunk 1
     chunk2_prompt = captured_calls[1]["messages"][1]["content"]
@@ -272,7 +276,15 @@ async def test_fiction_literary_yue_keeps_written_wording_and_locks_reading() ->
     assert directed[0].spoken_text_override is None
     assert "广东话" in directed[0].style_prompt
     assert "书面语朗读" in directed[0].style_prompt
-    assert directed[0].scene_bgm_mood in {"noir_tension", "calm_reflection"}
+    assert directed[0].scene_bgm_mood in {
+        "noir_tension",
+        "calm_reflection",
+        "melancholy",
+        "warm_intimate",
+        "winter_quiet",
+        "court_intrigue",
+    }
+    assert directed[0].scene_ambience != "rain_on_window"
 
 
 async def test_fiction_sfx_budget_caps_cues_per_50_lines() -> None:

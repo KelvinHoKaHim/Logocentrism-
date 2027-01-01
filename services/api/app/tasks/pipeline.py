@@ -25,6 +25,10 @@ from app.services.audio_master import ChapterSyncManifest, export_m4b, re_stitch
 from app.services.director.casting import auto_cast_book, extract_co_occurring_pairs
 from app.services.director.fiction import direct_fiction_book
 from app.services.director.nonfiction import direct_nonfiction_chapter
+from app.services.director.soundscape import (
+    available_ambience_tags,
+    persisted_audio_drama_scene_tags,
+)
 from app.services.guardrails import estimate_book_cost
 from app.services.parsers.epub_parser import parse_epub
 from app.services.parsers.pdf_parser import parse_pdf
@@ -527,12 +531,14 @@ async def run_book_direct_job(
                 (idx, chapters_by_idx[idx].title, presplit_by_idx[idx])
                 for idx in sorted(chapters_by_idx)
             ]
+            live_ambience = available_ambience_tags(storage)
             fic_result = await direct_fiction_book(
                 chapter_inputs,
                 primary_lang=primary_lang,
                 cantonese_register=cantonese_reg,
                 qwen_client=qwen_client,
                 llm_mode=settings.llm_mode,
+                available_ambience=live_ambience,
             )
 
             for spec in fic_result.characters:
@@ -559,6 +565,12 @@ async def run_book_direct_job(
                     char_row = char_rows_by_name.get(d.speaker) or char_rows_by_name["Narrator"]
                     ch_char_seq.append(char_row.id)
                     fic_slot, fic_speed = resolve_slot_and_speed(d.style_prompt)
+                    scene_bgm_mood, scene_ambience = persisted_audio_drama_scene_tags(
+                        soundscape_mode=book.soundscape_mode,
+                        scene_bgm_mood=d.scene_bgm_mood,
+                        scene_ambience=d.scene_ambience,
+                        available_ambience=live_ambience,
+                    )
                     session.add(
                         ScriptLine(
                             chapter_id=ch.id,
@@ -571,16 +583,8 @@ async def run_book_direct_job(
                             emotion_slot=fic_slot,
                             speed_factor=fic_speed,
                             pause_after_ms=d.pause_after_ms,
-                            scene_bgm_mood=(
-                                (d.scene_bgm_mood or "calm_reflection")
-                                if book.soundscape_mode == "audio_drama"
-                                else None
-                            ),
-                            scene_ambience=(
-                                (d.scene_ambience or "rain_on_window")
-                                if book.soundscape_mode == "audio_drama"
-                                else None
-                            ),
+                            scene_bgm_mood=scene_bgm_mood,
+                            scene_ambience=scene_ambience,
                             sfx_cue_json=(
                                 d.sfx_cue.model_dump() if d.sfx_cue is not None else None
                             ),
