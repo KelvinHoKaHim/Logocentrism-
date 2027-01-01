@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 import uuid
 from pathlib import Path
 
+import numpy as np
+import soundfile as sf
 from mutagen.mp4 import MP4
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Base, Book, Chapter, Character, ScriptLine, create_db_engine
 from app.services.audio_master import (
+    BGM_DUCK_DB,
+    MASTER_SAMPLE_RATE,
+    StitchLineInput,
     export_m4b,
     generate_room_tone_samples,
+    mix_chapter_pcm,
     normalize_wav_ebu_r128,
     re_stitch_chapter,
 )
@@ -39,6 +46,102 @@ def test_room_tone_is_subtle_nonzero_noise() -> None:
     assert tone.size == 16_000
     assert float((tone**2).mean()) > 0.0
     assert float(abs(tone).max()) < 0.01
+
+
+def _pcm_to_wav(pcm: np.ndarray, sample_rate: int = MASTER_SAMPLE_RATE) -> bytes:
+    buf = io.BytesIO()
+    sf.write(buf, np.asarray(pcm, dtype=np.float32), sample_rate, format="WAV")
+    return buf.getvalue()
+
+
+def _rms(pcm: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(np.square(pcm, dtype=np.float64))))
+
+
+def _corr(left: np.ndarray, right: np.ndarray) -> float:
+    a = left.astype(np.float64) - float(left.mean())
+    b = right.astype(np.float64) - float(right.mean())
+    denom = float(np.linalg.norm(a) * np.linalg.norm(b))
+    if denom <= 1e-12:
+        return 0.0
+    return float(np.dot(a, b) / denom)
+
+
+def _tone_wav(*, seconds: float, hz: float, amp: float = 0.35) -> bytes:
+    n = int(seconds * MASTER_SAMPLE_RATE)
+    t = np.arange(n, dtype=np.float64) / MASTER_SAMPLE_RATE
+    return _pcm_to_wav((amp * np.sin(2.0 * np.pi * hz * t)).astype(np.float32))
+
+
+def _unique_bed_wav(*, seconds: float = 12.0, seed: int = 7) -> tuple[bytes, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    pcm = rng.standard_normal(int(seconds * MASTER_SAMPLE_RATE)).astype(np.float32) * 0.4
+    return _pcm_to_wav(pcm), pcm
+
+
+def test_audio_drama_bed_is_continuous_and_audible_under_speech() -> None:
+    bgm_bytes, bgm_src = _unique_bed_wav()
+    voice_a = _tone_wav(seconds=1.2, hz=220.0, amp=0.4)
+    voice_b = _tone_wav(seconds=1.1, hz=330.0, amp=0.4)
+    lines = [
+        StitchLineInput(
+            line_id=uuid.uuid4(),
+            line_index=0,
+            display_text="First spoken line.",
+            pause_after_ms=400,
+            wav_bytes=voice_a,
+            scene_bgm_mood="noir_tension",
+            bgm_wav_bytes=bgm_bytes,
+        ),
+        StitchLineInput(
+            line_id=uuid.uuid4(),
+            line_index=1,
+            display_text="Second spoken line continues.",
+            pause_after_ms=400,
+            wav_bytes=voice_b,
+            scene_bgm_mood="noir_tension",
+            bgm_wav_bytes=bgm_bytes,
+        ),
+    ]
+    mixed, manifest, bgm_stem = mix_chapter_pcm(
+        chapter_id=uuid.uuid4(),
+        chapter_index=0,
+        lines=lines,
+        soundscape_mode="audio_drama",
+    )
+    assert bgm_stem is not None
+    assert mixed.size == bgm_stem.size
+    assert len(manifest.lines) == 2
+
+    sr = MASTER_SAMPLE_RATE
+    line1_start = round(manifest.lines[1].start_ms * sr / 1000)
+    window = 2048
+    interior = line1_start + int(0.2 * sr)
+    bed_win = bgm_stem[interior : interior + window]
+    continued = bgm_src[interior : interior + window]
+    restarted = bgm_src[:window]
+    assert _corr(bed_win, continued) > 0.95
+    assert _corr(bed_win, restarted) < 0.35
+
+    speaking = np.zeros(mixed.size, dtype=bool)
+    for line in manifest.lines:
+        start = round(line.start_ms * sr / 1000)
+        end = round(line.end_ms * sr / 1000)
+        # Skip envelope edges so pause swell / 80ms smoothing do not bias RMS.
+        pad = int(0.12 * sr)
+        speaking[start + pad : max(start + pad, end - pad)] = True
+    voice = mixed - bgm_stem
+    rel_db = 20.0 * np.log10(_rms(bgm_stem[speaking]) / (_rms(voice[speaking]) + 1e-12))
+    assert -28.0 <= rel_db <= -20.0, f"bed vs voice during speech was {rel_db:.1f} dB"
+    assert abs(rel_db - BGM_DUCK_DB) <= 3.0
+
+    # Compare a mid-pause window after line 0 with a mid-speech window.
+    pause_start = round(manifest.lines[0].end_ms * sr / 1000) + int(0.08 * sr)
+    pause_end = line1_start - int(0.08 * sr)
+    assert pause_end > pause_start + 64
+    pause_rms = _rms(bgm_stem[pause_start:pause_end])
+    speech_rms = _rms(bgm_stem[speaking])
+    assert pause_rms > speech_rms * 1.2
 
 
 async def test_re_stitch_shifts_downstream_timestamps_by_exact_delta_and_exports_m4b(
