@@ -19,6 +19,11 @@ from app.services.director.schemas import (
     WholeBookReconciliationOutput,
     enforce_sfx_budget,
 )
+from app.services.director.soundscape import (
+    apply_line_soundscapes,
+    catalog_prompt_block,
+    infer_scene_soundscape,
+)
 from app.services.qwen_client import QwenClient
 from app.services.splitter import PreSplitLine
 from app.services.tts.speech_prep import lock_cantonese_style
@@ -32,7 +37,10 @@ Rules:
 4. Emit natural-language style_prompt in parentheses for VoxCPM 2 (never emotion slots).
 5. Budget sfx_cue: at most 4 cues per 50 lines. Use null when no SFX is needed.
 6. Include scene_state.bgm_mood and scene_state.ambience for Audio Drama mixing.
+   Choose tags from the Sound Vault catalog that match the current scene.
    Prefer ambient underscore moods (drones, pads, textures). Avoid RPG battle cues.
+   Use rain_on_window only when rain is present. Leave ambience null when no bed fits.
+   Update bgm_mood and ambience when the scene changes, including inside this chunk.
 7. Set spoken_text_override to null unless cantonese_register == "adapted_yue".
    When adapted_yue, lightly adapt Mandarin function words into natural Cantonese
    (嘅/咗/喺/佢/冇/乜嘢) while preserving display_text off-screen.
@@ -121,7 +129,9 @@ def _normalize_speaker_name(raw_name: str) -> str:
 
 def _build_fiction_prefix(character_bible: list[NewCharacterEntry]) -> str:
     bible_json = json.dumps([c.model_dump() for c in character_bible], ensure_ascii=False)
-    return f"{_FICTION_SYSTEM_PREFIX}\n\nCHARACTER BIBLE:\n{bible_json}"
+    return (
+        f"{_FICTION_SYSTEM_PREFIX}\n\n{catalog_prompt_block()}\n\nCHARACTER BIBLE:\n{bible_json}"
+    )
 
 
 def _build_fiction_user_prompt(
@@ -266,13 +276,20 @@ def _mock_direct_fiction_chunk(
     tension: Literal["low", "medium", "high"] = (
         "high" if any("tense" in d.style_prompt for d in directed) else "low"
     )
+    chunk_text = " ".join(line.display_text for line in chunk)
+    inferred = infer_scene_soundscape(
+        chunk_text,
+        prior_bgm=scene_state.bgm_mood,
+        prior_ambience=scene_state.ambience,
+        prior_location=None if scene_state.location == "Unknown" else scene_state.location,
+    )
     updated_state = SceneState(
-        location=scene_state.location or "Rainy Wharf",
+        location=inferred.location or scene_state.location or "Unknown",
         pov_character=present[0] if present else "Narrator",
         characters_present=present,
         scene_tension=tension,
-        bgm_mood="noir_tension" if tension == "high" else "calm_reflection",
-        ambience="rain_on_window",
+        bgm_mood=inferred.bgm_mood,
+        ambience=inferred.ambience,
     )
     return FictionChunkOutput(
         scene_state=updated_state,
@@ -436,14 +453,10 @@ async def direct_fiction_book(
 
             line_text_by_idx = {ln.line_index: ln.display_text for ln in chunk}
             line_lang_by_idx = {ln.line_index: ln.lang_hint for ln in chunk}
-            scene_bgm = output.scene_state.bgm_mood
-            scene_amb = output.scene_state.ambience
+            chunk_directed: list[FictionDirectedLine] = []
             for idx in expected_indices:
                 directive = by_index[idx]
-                updates: dict[str, object] = {
-                    "scene_bgm_mood": scene_bgm,
-                    "scene_ambience": scene_amb,
-                }
+                updates: dict[str, object] = {}
                 if (
                     directive.speaker == "Narrator"
                     or cantonese_register != "adapted_yue"
@@ -460,13 +473,19 @@ async def direct_fiction_book(
                     cantonese_register=cantonese_register,
                     lang=tts_lang,
                 )
-                directive = directive.model_copy(update=updates)
+                chunk_directed.append(directive.model_copy(update=updates))
+            chunk_directed, scene_state = apply_line_soundscapes(
+                line_texts=[line_text_by_idx[idx] for idx in expected_indices],
+                directed=chunk_directed,
+                scene_state=output.scene_state,
+                prior_state=scene_state,
+            )
+            for idx, directive in zip(expected_indices, chunk_directed, strict=True):
                 directed_for_chapter.append(directive)
                 overlap.append(
                     (idx, directive.speaker, directive.style_prompt, line_text_by_idx[idx])
                 )
             overlap = overlap[-overlap_size:]
-            scene_state = output.scene_state
             present_str = ", ".join(scene_state.characters_present) or "Narrator"
             rolling_summary = (
                 f"Chapter {chapter_index} ({chapter_title}): active cast {present_str}, "

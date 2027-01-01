@@ -84,6 +84,7 @@ audiobook-studio/
 
 ### 5.3 Qwen 4 Max Director & Sound Designer Architecture
 - **Context Caching:** Place static Director system prompt, JSON schema, Sound Vault mood/ambience vocabulary, and Character Bible in the prompt prefix for cache hits across chunks.
+- **Fiction soundscape matching:** `bgm_mood` and `ambience` must be catalog tags that fit the current scene. Use rain ambience only when rain is present. Leave ambience empty when no bed fits. Update music and ambience when the scene changes, including inside a directing chunk.
 - **Thinking Mode:** Disabled (`enable_thinking=False`) for routine chunks and non-fiction; enabled only for cross-chapter alias reconciliation.
 - **Fiction Mode — 3-Layer Sliding Window:**
   1. **Annotated Trailing Overlap (~300–500 tokens):** Last 10–15 lines of the prior chunk *with resolved speaker tags* (read-only).
