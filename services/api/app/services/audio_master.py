@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import math
 import subprocess
@@ -9,6 +10,7 @@ import tempfile
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import pyloudnorm as pyln
@@ -34,8 +36,15 @@ CEILING_DBTP = -1.5
 ROOM_TONE_DBFS = -65.0
 AAC_BITRATE = "80k"
 SFX_UNDER_DB = -14.0
+# Target BGM+ambience RMS relative to voice RMS while speech is present (spec: -22 to -26 dB).
 BGM_DUCK_DB = -24.0
+# Pause swell on the already-matched bed (spec: +4 to +6 dB).
+BGM_PAUSE_SWELL_DB = 5.0
+# Keep ambience a touch quieter than music, matching the old 0.12/0.18 mix ratio.
+AMBIENCE_REL_TO_BGM = 0.12 / 0.18
 SCENE_XFADE_SECONDS = 4.0
+CHAPTER_EDGE_FADE_SECONDS = 0.5
+BED_ENVELOPE_SECONDS = 0.08
 
 
 class SyncManifestLine(BaseModel):
@@ -202,33 +211,172 @@ def _decode_wav_to_sr(wav_bytes: bytes, sample_rate: int) -> np.ndarray:
     return _resample_linear(mono, int(src_sr), sample_rate)
 
 
-def _loop_to_length(src: np.ndarray, length: int) -> np.ndarray:
+def _loop_from_offset(src: np.ndarray, length: int, offset: int) -> np.ndarray:
+    """Tile `src` to `length` samples starting at `offset` (no region fade-in/out)."""
     if src.size == 0 or length <= 0:
         return np.zeros(max(0, length), dtype=np.float32)
-    repeats = int(math.ceil(length / src.size))
-    tiled = np.tile(src, repeats)[:length]
-    fade = min(src.size // 8, length // 8, 4000)
-    if fade > 1:
-        tiled[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
-        tiled[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
-    return tiled.astype(np.float32)
+    start = int(offset) % int(src.size)
+    idx = np.arange(start, start + length, dtype=np.int64) % src.size
+    return np.asarray(src[idx], dtype=np.float32)
 
 
-def master_chapter_audio(
+def _rms(pcm: np.ndarray) -> float:
+    if pcm.size == 0:
+        return 0.0
+    return float(np.sqrt(np.mean(np.square(pcm, dtype=np.float64))))
+
+
+def _smooth_gain_envelope(envelope: np.ndarray, sample_rate: int) -> np.ndarray:
+    kernel = max(3, int(BED_ENVELOPE_SECONDS * sample_rate))
+    if kernel % 2 == 0:
+        kernel += 1
+    pad = kernel // 2
+    padded = np.pad(envelope.astype(np.float64), (pad, pad), mode="edge")
+    window = np.ones(kernel, dtype=np.float64) / kernel
+    return np.convolve(padded, window, mode="valid")[: envelope.size].astype(np.float32)
+
+
+class _BedRegion(NamedTuple):
+    start: int
+    end: int
+    bgm: np.ndarray | None
+    amb: np.ndarray | None
+    bgm_key: bytes | None
+    amb_key: bytes | None
+
+
+def _decode_wav_cached(
+    cache: dict[bytes, np.ndarray],
+    wav_bytes: bytes | None,
+    sample_rate: int,
+) -> tuple[np.ndarray | None, bytes | None]:
+    if not wav_bytes:
+        return None, None
+    key = hashlib.sha256(wav_bytes).digest()
+    cached = cache.get(key)
+    if cached is None:
+        cached = _decode_wav_to_sr(wav_bytes, sample_rate)
+        cache[key] = cached
+    return cached, key
+
+
+def _merge_bed_scenes(regions: Sequence[_BedRegion]) -> list[_BedRegion]:
+    scenes: list[_BedRegion] = []
+    for region in regions:
+        scene_key = (region.bgm_key, region.amb_key)
+        if scenes and (scenes[-1].bgm_key, scenes[-1].amb_key) == scene_key:
+            prev = scenes[-1]
+            scenes[-1] = prev._replace(end=region.end)
+        else:
+            scenes.append(region)
+    return scenes
+
+
+def _build_continuous_bed(
+    regions: Sequence[_BedRegion],
+    total_samples: int,
+    sample_rate: int,
+) -> np.ndarray:
+    """Loop BGM/ambience across a chapter, crossfading only at scene boundaries."""
+    stem = np.zeros(total_samples, dtype=np.float32)
+    scenes = _merge_bed_scenes(regions)
+    if not scenes:
+        return stem
+
+    xfade = max(1, int(SCENE_XFADE_SECONDS * sample_rate))
+    edge_fade = max(1, int(CHAPTER_EDGE_FADE_SECONDS * sample_rate))
+    playheads: dict[bytes, int] = {}
+
+    def _take_playhead(key: bytes | None, src: np.ndarray | None) -> int:
+        if key is None or src is None or src.size == 0:
+            return 0
+        return playheads.get(key, 0)
+
+    def _advance_playhead(key: bytes | None, src: np.ndarray | None, consumed: int) -> None:
+        if key is None or src is None or src.size == 0 or consumed <= 0:
+            return
+        playheads[key] = (playheads.get(key, 0) + consumed) % src.size
+
+    for i, scene in enumerate(scenes):
+        length = max(0, scene.end - scene.start)
+        if length <= 0:
+            continue
+        overlap = 0 if i == 0 else min(xfade, length, scene.start)
+        gen_len = length + overlap
+        # New/continued scene audio starts at the beginning of the crossfade window.
+        bgm_off = _take_playhead(scene.bgm_key, scene.bgm)
+        amb_off = _take_playhead(scene.amb_key, scene.amb)
+        layer = np.zeros(gen_len, dtype=np.float32)
+        if scene.bgm is not None and scene.bgm.size > 0:
+            layer += _loop_from_offset(scene.bgm, gen_len, bgm_off)
+            _advance_playhead(scene.bgm_key, scene.bgm, gen_len)
+        if scene.amb is not None and scene.amb.size > 0:
+            layer += _loop_from_offset(scene.amb, gen_len, amb_off) * np.float32(
+                AMBIENCE_REL_TO_BGM
+            )
+            _advance_playhead(scene.amb_key, scene.amb, gen_len)
+
+        place = scene.start - overlap
+        if i == 0:
+            fade_in = min(edge_fade, max(0, length // 2))
+            if fade_in > 1:
+                layer[:fade_in] *= np.sqrt(np.linspace(0.0, 1.0, fade_in, dtype=np.float32))
+            stem[scene.start : scene.end] += layer
+        else:
+            if overlap > 1:
+                fade_out = np.sqrt(np.linspace(1.0, 0.0, overlap, dtype=np.float32))
+                fade_in = np.sqrt(np.linspace(0.0, 1.0, overlap, dtype=np.float32))
+                stem[place:scene.start] *= fade_out
+                layer[:overlap] *= fade_in
+            stem[place : place + gen_len] += layer
+
+    last = scenes[-1]
+    fade_out_n = min(edge_fade, max(0, (last.end - last.start) // 2))
+    if fade_out_n > 1 and last.end <= stem.size:
+        stem[last.end - fade_out_n : last.end] *= np.sqrt(
+            np.linspace(1.0, 0.0, fade_out_n, dtype=np.float32)
+        )
+    return stem
+
+
+def _match_bed_under_voice(
+    bed: np.ndarray,
+    voice: np.ndarray,
+    speaking: np.ndarray,
+    *,
+    under_voice_db: float = BGM_DUCK_DB,
+) -> np.ndarray:
+    """Scale the bed so speaking-region RMS is `under_voice_db` below voice RMS."""
+    mask = speaking > 0.5
+    if not np.any(mask):
+        return bed
+    voice_rms = _rms(voice[mask])
+    bed_rms = _rms(bed[mask])
+    if voice_rms <= 1e-12 or bed_rms <= 1e-12:
+        return bed
+    target = voice_rms * (10.0 ** (under_voice_db / 20.0))
+    return (bed * np.float32(target / bed_rms)).astype(np.float32)
+
+
+def mix_chapter_pcm(
     *,
     chapter_id: uuid.UUID,
     chapter_index: int,
     lines: Sequence[StitchLineInput],
     sample_rate: int = MASTER_SAMPLE_RATE,
     soundscape_mode: str = "clean",
-) -> tuple[bytes, ChapterSyncManifest, bytes | None]:
-    """Concatenate normalized PCM lines + room tone; mix drama stems when enabled."""
+) -> tuple[np.ndarray, ChapterSyncManifest, np.ndarray | None]:
+    """Concatenate normalized PCM lines + room tone; mix drama stems when enabled.
+
+    Returns mixed PCM, the zero-drift sync manifest, and the BGM/ambience stem (or None).
+    """
     voice_segments: list[np.ndarray] = []
     sfx_timeline: list[tuple[int, np.ndarray, float]] = []
-    bgm_regions: list[tuple[int, int, np.ndarray | None, np.ndarray | None]] = []
+    bgm_regions: list[_BedRegion] = []
     manifest_lines: list[SyncManifestLine] = []
     cursor_samples = 0
     voice_mask: list[np.ndarray] = []
+    wav_cache: dict[bytes, np.ndarray] = {}
 
     for line in sorted(lines, key=lambda ln: ln.line_index):
         normalized = normalize_wav_ebu_r128(line.wav_bytes, sample_rate=sample_rate)
@@ -272,15 +420,23 @@ def master_chapter_audio(
                 sfx_at = voice_start + clip_samples
             sfx_timeline.append((max(0, sfx_at), sfx_pcm, gain))
 
-        bgm_src = None
-        amb_src = None
+        bgm_src: np.ndarray | None = None
+        amb_src: np.ndarray | None = None
+        bgm_key: bytes | None = None
+        amb_key: bytes | None = None
         if soundscape_mode == "audio_drama":
-            if line.bgm_wav_bytes:
-                bgm_src = _decode_wav_to_sr(line.bgm_wav_bytes, sample_rate) * 0.18
-            if line.ambience_wav_bytes:
-                amb_src = _decode_wav_to_sr(line.ambience_wav_bytes, sample_rate) * 0.12
-        region_end = cursor_samples
-        bgm_regions.append((voice_start, region_end, bgm_src, amb_src))
+            bgm_src, bgm_key = _decode_wav_cached(wav_cache, line.bgm_wav_bytes, sample_rate)
+            amb_src, amb_key = _decode_wav_cached(wav_cache, line.ambience_wav_bytes, sample_rate)
+        bgm_regions.append(
+            _BedRegion(
+                start=voice_start,
+                end=cursor_samples,
+                bgm=bgm_src,
+                amb=amb_src,
+                bgm_key=bgm_key,
+                amb_key=amb_key,
+            )
+        )
 
         manifest_lines.append(
             SyncManifestLine(
@@ -309,30 +465,11 @@ def master_chapter_audio(
     mixed = voice_pcm.copy()
     bgm_stem: np.ndarray | None = None
     if soundscape_mode == "audio_drama":
-        bgm_stem = np.zeros_like(mixed)
-        for start, end, bgm_src, amb_src in bgm_regions:
-            length = max(0, end - start)
-            if bgm_src is not None:
-                looped = _loop_to_length(bgm_src, length)
-                fade = min(int(SCENE_XFADE_SECONDS * sample_rate), length // 2)
-                if fade > 1:
-                    looped[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
-                    looped[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
-                bgm_stem[start:end] += looped
-            if amb_src is not None:
-                bgm_stem[start:end] += _loop_to_length(amb_src, length)
-        duck = 10.0 ** (BGM_DUCK_DB / 20.0)
-        swell = 10.0 ** (4.0 / 20.0)
-        envelope = np.where(speaking > 0.5, duck, min(1.0, duck * swell))
-        # Smooth envelope (~80ms)
-        kernel = max(3, int(0.08 * sample_rate))
-        if kernel % 2 == 0:
-            kernel += 1
-        pad = kernel // 2
-        padded = np.pad(envelope.astype(np.float64), (pad, pad), mode="edge")
-        window = np.ones(kernel, dtype=np.float64) / kernel
-        smooth = np.convolve(padded, window, mode="valid")[: envelope.size]
-        bgm_stem *= smooth.astype(np.float32)
+        bgm_stem = _build_continuous_bed(bgm_regions, mixed.size, sample_rate)
+        bgm_stem = _match_bed_under_voice(bgm_stem, voice_pcm, speaking)
+        swell = 10.0 ** (BGM_PAUSE_SWELL_DB / 20.0)
+        envelope = np.where(speaking > 0.5, 1.0, swell).astype(np.float32)
+        bgm_stem *= _smooth_gain_envelope(envelope, sample_rate)
         mixed = mixed + bgm_stem
         for at, sfx_pcm, gain in sfx_timeline:
             end = min(mixed.size, at + sfx_pcm.size)
@@ -343,14 +480,9 @@ def master_chapter_audio(
         ceiling = 10.0 ** (CEILING_DBTP / 20.0)
         if peak > ceiling:
             mixed *= ceiling / peak
-            if bgm_stem is not None:
-                bgm_stem *= ceiling / peak
+            bgm_stem *= ceiling / peak
 
     duration_ms = round(cursor_samples * 1000 / sample_rate)
-    m4a_bytes = _encode_pcm_to_m4a(mixed, sample_rate=sample_rate)
-    bgm_m4a: bytes | None = None
-    if bgm_stem is not None:
-        bgm_m4a = _encode_pcm_to_m4a(bgm_stem, sample_rate=sample_rate)
     manifest = ChapterSyncManifest(
         chapter_id=chapter_id,
         chapter_index=chapter_index,
@@ -358,6 +490,29 @@ def master_chapter_audio(
         soundscape_mode=soundscape_mode,
         lines=manifest_lines,
     )
+    return mixed, manifest, bgm_stem
+
+
+def master_chapter_audio(
+    *,
+    chapter_id: uuid.UUID,
+    chapter_index: int,
+    lines: Sequence[StitchLineInput],
+    sample_rate: int = MASTER_SAMPLE_RATE,
+    soundscape_mode: str = "clean",
+) -> tuple[bytes, ChapterSyncManifest, bytes | None]:
+    """Concatenate normalized PCM lines + room tone; mix drama stems when enabled."""
+    mixed, manifest, bgm_stem = mix_chapter_pcm(
+        chapter_id=chapter_id,
+        chapter_index=chapter_index,
+        lines=lines,
+        sample_rate=sample_rate,
+        soundscape_mode=soundscape_mode,
+    )
+    m4a_bytes = _encode_pcm_to_m4a(mixed, sample_rate=sample_rate)
+    bgm_m4a: bytes | None = None
+    if bgm_stem is not None:
+        bgm_m4a = _encode_pcm_to_m4a(bgm_stem, sample_rate=sample_rate)
     return m4a_bytes, manifest, bgm_m4a
 
 
