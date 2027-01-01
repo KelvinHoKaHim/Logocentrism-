@@ -48,6 +48,7 @@ from app.services.tts import (
     DoubaoTTSProvider,
     EdgeTTSProvider,
     EmotionClipConfig,
+    LanguageRoutedTTSProvider,
     MockTTSProvider,
     RunPodGPTSoVITSProvider,
     RunPodVoxCPMProvider,
@@ -59,6 +60,7 @@ from app.services.tts.runpod_gptsovits import resolve_slot_and_speed
 from app.services.tts.speech_prep import (
     cantonese_voice_design_prompt,
     prepare_line_for_tts,
+    speak_latin_runs_as_words,
     voice_supports_yue,
 )
 from app.services.voice_tagger import categorize_voice_sample
@@ -85,10 +87,20 @@ def _doubao_provider(settings: Settings) -> DoubaoTTSProvider:
     )
 
 
-def _gptsovits_provider(settings: Settings) -> RunPodGPTSoVITSProvider:
+def _gptsovits_provider(
+    settings: Settings,
+    *,
+    require_endpoint: bool = False,
+) -> RunPodGPTSoVITSProvider:
+    endpoint_id = (settings.runpod_tts_endpoint_id or "").strip()
+    if require_endpoint and not endpoint_id:
+        raise RuntimeError(
+            "Cantonese synthesis requires RUNPOD_TTS_ENDPOINT_ID pointing at the "
+            "live GPT-SoVITS Serverless endpoint."
+        )
     return RunPodGPTSoVITSProvider(
         api_key=settings.runpod_api_key,
-        endpoint_id=settings.runpod_tts_endpoint_id,
+        endpoint_id=endpoint_id,
         storage=get_storage_backend(settings),
         model_version=settings.tts_model_version,
         webhook_base_url=settings.public_webhook_base_url,
@@ -121,7 +133,8 @@ def resolve_tts_provider(
 
     Process-wide TTS_PROVIDER=mock always wins (local vertical slice).
     TTS_PROVIDER=runpod and runpod_gptsovits keep the live GPT-SoVITS RunPod worker.
-    VoxCPM is opt-in via TTS_PROVIDER=runpod_voxcpm.
+    TTS_PROVIDER=runpod_voxcpm keeps English and Mandarin on VoxCPM and sends
+    Cantonese lines to GPT-SoVITS.
     book.tts_engine=doubao_pro selects Doubao when not in mock mode.
     """
     if settings.tts_provider == "mock":
@@ -133,7 +146,10 @@ def resolve_tts_provider(
     if settings.tts_provider in {"runpod", "runpod_gptsovits"}:
         return _gptsovits_provider(settings)
     if settings.tts_provider == "runpod_voxcpm":
-        return _voxcpm_provider(settings)
+        return LanguageRoutedTTSProvider(
+            default=_voxcpm_provider(settings),
+            cantonese=_gptsovits_provider(settings, require_endpoint=True),
+        )
     return MockTTSProvider()
 
 
@@ -149,7 +165,7 @@ def provider_for_book(
     tts_engine: str | None,
     fallback: TTSProvider,
 ) -> TTSProvider:
-    """Honor book.tts_engine=doubao_pro without overriding mock or live GPT-SoVITS."""
+    """Honor book.tts_engine=doubao_pro without overriding mock or language routing."""
     if settings.tts_provider == "mock":
         return fallback
     if tts_engine == "doubao_pro":
@@ -757,9 +773,23 @@ async def run_chapter_render_job(
             style_prompt=style_for_tts,
             model_version=voice_cfg.model_version,
         )
+        skip_hashes = {expected_hash}
+        if lang_for_tts == "yue":
+            # Keep already-rendered clips whose hash was computed before
+            # Cantonese synthesis text was converted to traditional characters.
+            legacy_text = speak_latin_runs_as_words(raw_spoken.strip())
+            skip_hashes.add(
+                compute_clip_hash(
+                    spoken_text=legacy_text,
+                    voice_id=voice_cfg.voice_id,
+                    lora_version=voice_cfg.lora_version,
+                    style_prompt=style_for_tts,
+                    model_version=voice_cfg.model_version,
+                )
+            )
         if (
             sl.clip_r2_key
-            and sl.clip_hash == expected_hash
+            and sl.clip_hash in skip_hashes
             and storage.object_exists(sl.clip_r2_key)
         ):
             continue

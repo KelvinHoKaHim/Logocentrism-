@@ -38,6 +38,7 @@ from app.services.storage import (
     voice_raw_clip_key,
 )
 from app.services.tts import TTSProvider
+from app.services.tts.speech_prep import prepare_preview_text
 from app.tasks.arq_client import enqueue_arq_job
 from app.tasks.pipeline import (
     build_voice_config,
@@ -460,9 +461,10 @@ async def preview_voice(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
     voice_cfg = build_voice_config(voice, settings)
+    preview_text, preview_lang = prepare_preview_text(text=body.text, lang=body.lang)
     result = await tts_provider.synthesize_cached(
-        text=body.text,
-        lang=body.lang,
+        text=preview_text,
+        lang=preview_lang,
         voice_config=voice_cfg,
         style_prompt=body.style_prompt,
         storage=storage,

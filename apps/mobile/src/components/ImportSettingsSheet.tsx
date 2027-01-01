@@ -243,7 +243,7 @@ export function ImportSettingsSheet({
             <Text style={[styles.label, { color: colors.mutedInk }]}>ENGINE</Text>
             <View style={[styles.segmentRow, { backgroundColor: colors.chipBg }]}>
               {([
-                ['voxcpm2', 'VoxCPM 2 Standard'],
+                ['voxcpm2', 'Studio Standard'],
                 ['doubao_pro', 'Doubao Studio Pro'],
               ] as const).map(([code, label]) => (
                 <Pressable
@@ -262,9 +262,14 @@ export function ImportSettingsSheet({
                 </Pressable>
               ))}
             </View>
+            {ttsEngine === 'voxcpm2' && (
+              <Text style={[styles.estimateMeta, { color: colors.mutedInk, marginBottom: 12 }]}>
+                English and Mandarin use VoxCPM. Cantonese uses GPT-SoVITS.
+              </Text>
+            )}
             {ttsEngine === 'doubao_pro' && (
               <Text style={[styles.estimateMeta, { color: colors.brandAccent, marginBottom: 12 }]}>
-                Cloud Pro costs extra. Live GPT-SoVITS is unchanged until you opt in on the worker.
+                Cloud Pro costs extra. Doubao stays on for every language in this book.
               </Text>
             )}
 

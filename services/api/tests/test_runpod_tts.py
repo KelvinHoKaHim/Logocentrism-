@@ -25,6 +25,7 @@ from app.services.storage import LocalDiskStorageBackend
 from app.services.tts import (
     DoubaoTTSProvider,
     EmotionClipConfig,
+    LanguageRoutedTTSProvider,
     MockTTSProvider,
     RunPodGPTSoVITSProvider,
     RunPodVoxCPMProvider,
@@ -173,8 +174,13 @@ def test_tts_provider_matrix_keeps_live_gptsovits_and_opt_in_voxcpm() -> None:
         runpod_voxcpm_endpoint_id="voxcpm-ep",
     )
     vox_provider = get_tts_provider_dep(vox_cfg)
-    assert isinstance(vox_provider, RunPodVoxCPMProvider)
-    assert vox_provider.endpoint_id == "voxcpm-ep"
+    assert isinstance(vox_provider, LanguageRoutedTTSProvider)
+    assert isinstance(vox_provider.provider_for_lang("en"), RunPodVoxCPMProvider)
+    assert isinstance(vox_provider.provider_for_lang("zh"), RunPodVoxCPMProvider)
+    assert vox_provider.provider_for_lang("en").endpoint_id == "voxcpm-ep"
+    yue_provider = vox_provider.provider_for_lang("yue")
+    assert isinstance(yue_provider, RunPodGPTSoVITSProvider)
+    assert yue_provider.endpoint_id == "gptsovits-ep"
     assert get_tts_provider_dep(live_cfg).endpoint_id == "ep"
     doubao_book = resolve_tts_provider(vox_cfg, tts_engine="doubao_pro")
     assert isinstance(doubao_book, DoubaoTTSProvider)
@@ -646,8 +652,10 @@ def test_tts_provider_fallback_to_mock_and_chapter_webhook_restitch(tmp_path: Pa
         runpod_tts_endpoint_id="gptsovits-ep",
         runpod_voxcpm_endpoint_id="voxcpm-ep",
     )
-    assert isinstance(get_tts_provider_dep(rp_cfg), RunPodVoxCPMProvider)
-    assert get_tts_provider_dep(rp_cfg).endpoint_id == "voxcpm-ep"
+    routed = get_tts_provider_dep(rp_cfg)
+    assert isinstance(routed, LanguageRoutedTTSProvider)
+    assert routed.provider_for_lang("en").endpoint_id == "voxcpm-ep"
+    assert routed.provider_for_lang("yue").endpoint_id == "gptsovits-ep"
 
     db_path = tmp_path / "wh.db"
     storage = LocalDiskStorageBackend(tmp_path / "r2")

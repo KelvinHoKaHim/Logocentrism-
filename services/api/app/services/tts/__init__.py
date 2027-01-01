@@ -9,6 +9,7 @@ from app.services.tts.base import (
 )
 from app.services.tts.doubao_seed import DoubaoDisabledError, DoubaoTTSProvider
 from app.services.tts.edge_provider import EdgeTTSProvider
+from app.services.tts.language_route import LanguageRoutedTTSProvider
 from app.services.tts.mock_provider import MockTTSProvider
 from app.services.tts.runpod_gptsovits import RunPodGPTSoVITSProvider
 from app.services.tts.runpod_voxcpm import RunPodDispatchError, RunPodVoxCPMProvider
@@ -19,6 +20,7 @@ __all__ = [
     "DoubaoTTSProvider",
     "EdgeTTSProvider",
     "EmotionClipConfig",
+    "LanguageRoutedTTSProvider",
     "MockTTSProvider",
     "RunPodDispatchError",
     "RunPodGPTSoVITSProvider",
