@@ -10,38 +10,170 @@ Uses OpenAI-compatible SDK against DashScope HK/SG endpoints with:
 from __future__ import annotations
 
 import json
+import logging
 import re
+from copy import deepcopy
 from typing import Any, TypeVar
 
 import httpx
-from openai import AsyncOpenAI
+from openai import APIStatusError, AsyncOpenAI
 from pydantic import BaseModel, ValidationError
 
 from app.config import Settings, get_settings
+
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
 
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
+_JSON_DECODER = json.JSONDecoder()
+_RAW_RESPONSE_LIMIT = 8000
+_JSON_SCHEMA_REJECT_STATUSES = {400, 404, 422}
 
 
 class QwenStructuredOutputError(RuntimeError):
     """Raised when Qwen fails to return valid schema-conforming JSON after retries."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        raw_response: str | None = None,
+        cleaned_response: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.raw_response = raw_response
+        self.cleaned_response = cleaned_response
+
+
+def _truncate_for_diagnosis(text: str | None, *, limit: int = _RAW_RESPONSE_LIMIT) -> str:
+    if not text:
+        return ""
+    if len(text) <= limit:
+        return text
+    omitted = len(text) - limit
+    return f"{text[:limit]}\n...[truncated {omitted} chars]"
+
+
+def _json_value_at(text: str, start: int) -> str | None:
+    try:
+        _, end = _JSON_DECODER.raw_decode(text, start)
+    except json.JSONDecodeError:
+        return None
+    return text[start:end]
+
+
+def _extract_json_value(text: str) -> str | None:
+    """Return the first complete JSON object or array, leaving valid JSON intact."""
+    stripped = text.strip()
+    if not stripped:
+        return None
+    try:
+        json.loads(stripped)
+    except json.JSONDecodeError:
+        pass
+    else:
+        return stripped
+
+    if stripped[0] in "{[":
+        value = _json_value_at(stripped, 0)
+        if value is not None:
+            return value
+
+    for idx, char in enumerate(stripped):
+        if char not in "{[":
+            continue
+        value = _json_value_at(stripped, idx)
+        if value is not None:
+            return value
+    return None
+
 
 def strip_json_wrappers(raw_text: str) -> str:
-    """Strip optional <think> blocks and Markdown code fences around JSON output."""
+    """Strip think blocks, Markdown fences, and surrounding prose around JSON.
+
+    Valid JSON objects and arrays are preserved. Arrays are never sliced into
+    concatenated objects by trimming from the first `{` to the last `}`.
+    """
     cleaned = _THINK_BLOCK_RE.sub("", raw_text).strip()
     fence_match = _CODE_FENCE_RE.search(cleaned)
     if fence_match:
-        cleaned = fence_match.group(1).strip()
-    # Fallback: trim any leading/trailing prose outside outermost braces
-    if not cleaned.startswith("{") and "{" in cleaned and "}" in cleaned:
-        start = cleaned.find("{")
-        end = cleaned.rfind("}")
-        if end > start:
-            cleaned = cleaned[start : end + 1]
-    return cleaned
+        fenced = fence_match.group(1).strip()
+        extracted = _extract_json_value(fenced)
+        if extracted is not None:
+            return extracted
+        cleaned = fenced
+    extracted = _extract_json_value(cleaned)
+    return extracted if extracted is not None else cleaned
+
+
+def _is_nullable_schema(node: dict[str, Any]) -> bool:
+    node_type = node.get("type")
+    if node_type == "null":
+        return True
+    if isinstance(node_type, list) and "null" in node_type:
+        return True
+    for key in ("anyOf", "oneOf"):
+        options = node.get(key)
+        if isinstance(options, list) and any(
+            isinstance(option, dict) and _is_nullable_schema(option) for option in options
+        ):
+            return True
+    return False
+
+
+def _make_nullable_schema(node: dict[str, Any]) -> dict[str, Any]:
+    if _is_nullable_schema(node):
+        return node
+    return {"anyOf": [node, {"type": "null"}]}
+
+
+def adapt_schema_for_strict_provider(schema: dict[str, Any]) -> dict[str, Any]:
+    """Adapt a Pydantic JSON Schema for providers that require strict objects.
+
+    Every object lists all properties as required and sets additionalProperties
+    to false. Fields that were optional in the application schema become
+    nullable so omitted values can be expressed as null. Application-side
+    Pydantic validation is unchanged.
+    """
+
+    def _adapt(node: Any) -> Any:
+        if isinstance(node, list):
+            return [_adapt(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+
+        adapted = {key: _adapt(value) for key, value in node.items() if key != "$schema"}
+        properties = adapted.get("properties")
+        if isinstance(properties, dict):
+            originally_required = set(adapted.get("required") or [])
+            strict_properties: dict[str, Any] = {}
+            for name, prop in properties.items():
+                if name not in originally_required and isinstance(prop, dict):
+                    strict_properties[name] = _make_nullable_schema(prop)
+                else:
+                    strict_properties[name] = prop
+            adapted["properties"] = strict_properties
+            adapted["required"] = list(properties.keys())
+            adapted["additionalProperties"] = False
+        elif adapted.get("type") == "object":
+            adapted.setdefault("additionalProperties", False)
+        return adapted
+
+    return _adapt(deepcopy(schema))
+
+
+def build_json_schema_response_format(response_model: type[BaseModel]) -> dict[str, Any]:
+    """Build an OpenAI/OpenRouter `json_schema` response_format payload."""
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": response_model.__name__,
+            "strict": True,
+            "schema": adapt_schema_for_strict_provider(response_model.model_json_schema()),
+        },
+    }
 
 
 def build_cached_messages(
@@ -82,6 +214,35 @@ def _extract_message_text(response: Any) -> str:
     return str(content or "")
 
 
+def _schema_retry_prompt(exc: Exception, schema_json: str) -> str:
+    return (
+        "Your previous JSON output failed schema validation:\n"
+        f"{exc}\n"
+        "Return ONLY valid JSON that matches this JSON Schema. "
+        "Do not wrap the result in an array or rewrite it into a different shape. "
+        "Do not include markdown or commentary.\n"
+        f"{schema_json}"
+    )
+
+
+def _is_json_schema_rejection(exc: Exception) -> bool:
+    status = getattr(exc, "status_code", None)
+    if status not in _JSON_SCHEMA_REJECT_STATUSES:
+        return False
+    text = str(exc).lower()
+    needles = (
+        "json_schema",
+        "response_format",
+        "structured",
+        "schema",
+        "require_parameters",
+        "no endpoints",
+        "additionalproperties",
+        "strict",
+    )
+    return status == 404 or any(needle in text for needle in needles)
+
+
 class QwenClient:
     """Async Qwen client supporting DashScope and OpenRouter with thinking disabled by default."""
 
@@ -103,6 +264,7 @@ class QwenClient:
                 bool(cfg.openrouter_api_key) and not bool(cfg.dashscope_api_key)
             )
         self._is_openrouter = use_openrouter
+        self._json_schema_supported = True
 
         default_headers: dict[str, str] | None = None
         if use_openrouter:
@@ -127,6 +289,91 @@ class QwenClient:
             default_headers=default_headers,
         )
 
+    def _response_format(self, response_model: type[BaseModel]) -> dict[str, Any]:
+        if self._json_schema_supported:
+            return build_json_schema_response_format(response_model)
+        return {"type": "json_object"}
+
+    def _extra_body_for_format(
+        self,
+        extra_body: dict[str, Any],
+        response_format: dict[str, Any],
+    ) -> dict[str, Any]:
+        body = dict(extra_body)
+        if self._is_openrouter and response_format.get("type") == "json_schema":
+            provider = dict(body.get("provider") or {})
+            provider["require_parameters"] = True
+            body["provider"] = provider
+        return body
+
+    async def _create_chat_completion(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, Any]],
+        temperature: float,
+        extra_body: dict[str, Any],
+        response_model: type[BaseModel],
+    ) -> Any:
+        response_format = self._response_format(response_model)
+        try:
+            return await self._client.chat.completions.create(
+                model=model,
+                messages=messages,  # type: ignore[arg-type]
+                temperature=temperature,
+                response_format=response_format,  # type: ignore[arg-type]
+                extra_body=self._extra_body_for_format(extra_body, response_format),
+            )
+        except APIStatusError as exc:
+            if response_format.get("type") != "json_schema" or not _is_json_schema_rejection(exc):
+                raise
+            logger.warning(
+                "Provider rejected json_schema response_format (%s); falling back to json_object",
+                exc,
+            )
+            self._json_schema_supported = False
+            fallback_format = {"type": "json_object"}
+            return await self._client.chat.completions.create(
+                model=model,
+                messages=messages,  # type: ignore[arg-type]
+                temperature=temperature,
+                response_format=fallback_format,
+                extra_body=extra_body,
+            )
+
+    def _raise_structured_output_error(
+        self,
+        response_model: type[T],
+        *,
+        attempts: int,
+        last_error: Exception | None,
+        raw_text: str | None,
+        cleaned: str | None,
+        audio: bool = False,
+    ) -> None:
+        source = " from audio" if audio else ""
+        raw_excerpt = _truncate_for_diagnosis(raw_text)
+        cleaned_excerpt = _truncate_for_diagnosis(cleaned)
+        logger.error(
+            "Failed to parse valid %s%s after %s attempts: %s | raw_response=%s",
+            response_model.__name__,
+            source,
+            attempts,
+            last_error,
+            raw_excerpt,
+        )
+        message = (
+            f"Failed to parse valid {response_model.__name__}{source} after {attempts} attempts: "
+            f"{last_error}"
+        )
+        if raw_excerpt:
+            message = f"{message}\nRaw model response:\n{raw_excerpt}"
+        raise QwenStructuredOutputError(
+            message,
+            raw_response=raw_text,
+            cleaned_response=cleaned_excerpt or cleaned,
+        ) from last_error
+
     async def complete_json(
         self,
         response_model: type[T],
@@ -150,17 +397,21 @@ class QwenClient:
         if self._is_openrouter:
             extra_body["reasoning"] = {"enabled": enable_thinking}
         last_error: Exception | None = None
+        last_raw: str | None = None
+        last_cleaned: str | None = None
 
         for attempt in range(max_retries + 1):
-            response = await self._client.chat.completions.create(
+            response = await self._create_chat_completion(
                 model=target_model,
-                messages=messages,  # type: ignore[arg-type]
+                messages=messages,
                 temperature=temperature,
-                response_format={"type": "json_object"},
                 extra_body=extra_body,
+                response_model=response_model,
             )
             raw_text = _extract_message_text(response)
             cleaned = strip_json_wrappers(raw_text)
+            last_raw = raw_text
+            last_cleaned = cleaned
             try:
                 return response_model.model_validate_json(cleaned)
             except (ValidationError, ValueError) as exc:
@@ -171,18 +422,18 @@ class QwenClient:
                 messages.append(
                     {
                         "role": "user",
-                        "content": (
-                            "Your previous JSON output failed schema validation:\n"
-                            f"{exc}\n"
-                            "Output ONLY corrected valid JSON with no markdown or commentary."
-                        ),
+                        "content": _schema_retry_prompt(exc, schema_json),
                     }
                 )
 
-        raise QwenStructuredOutputError(
-            f"Failed to parse valid {response_model.__name__} after {max_retries + 1} attempts: "
-            f"{last_error}"
-        ) from last_error
+        self._raise_structured_output_error(
+            response_model,
+            attempts=max_retries + 1,
+            last_error=last_error,
+            raw_text=last_raw,
+            cleaned=last_cleaned,
+        )
+        raise AssertionError("unreachable")
 
     async def complete_audio_json(
         self,
@@ -243,17 +494,21 @@ class QwenClient:
         ]
         target_model = model or self.omni_model
         last_error: Exception | None = None
+        last_raw: str | None = None
+        last_cleaned: str | None = None
 
         for attempt in range(max_retries + 1):
-            response = await self._client.chat.completions.create(
+            response = await self._create_chat_completion(
                 model=target_model,
-                messages=messages,  # type: ignore[arg-type]
+                messages=messages,
                 temperature=0.1,
-                response_format={"type": "json_object"},
                 extra_body=extra_body,
+                response_model=response_model,
             )
             raw_text = _extract_message_text(response)
             cleaned = strip_json_wrappers(raw_text)
+            last_raw = raw_text
+            last_cleaned = cleaned
             try:
                 return response_model.model_validate_json(cleaned)
             except (ValidationError, ValueError) as exc:
@@ -264,17 +519,19 @@ class QwenClient:
                 messages.append(
                     {
                         "role": "user",
-                        "content": (
-                            f"Previous JSON failed validation:\n{exc}\n"
-                            "Output ONLY valid corrected JSON."
-                        ),
+                        "content": _schema_retry_prompt(exc, schema_json),
                     }
                 )
 
-        raise QwenStructuredOutputError(
-            f"Failed to parse valid {response_model.__name__} from audio after "
-            f"{max_retries + 1} attempts: {last_error}"
-        ) from last_error
+        self._raise_structured_output_error(
+            response_model,
+            attempts=max_retries + 1,
+            last_error=last_error,
+            raw_text=last_raw,
+            cleaned=last_cleaned,
+            audio=True,
+        )
+        raise AssertionError("unreachable")
 
     async def close(self) -> None:
         await self._client.close()
