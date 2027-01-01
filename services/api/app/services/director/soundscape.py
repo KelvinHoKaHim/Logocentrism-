@@ -438,6 +438,8 @@ _COLOR_BEDS = frozenset(
 )
 _MIN_SCENE_HOLD = 3
 _MIN_COLOR_HOLD = 5
+_MIN_BED_LINES = 5
+_MIN_CHAPTER_FOR_BED_LENGTH = 25
 _FLIP_BACK_MAX = 4
 _MIN_AMBIENCE_HOLD = 3
 
@@ -492,6 +494,66 @@ def _accept_ambience_change(
     return run >= _MIN_AMBIENCE_HOLD or (reaches_end and run >= 1)
 
 
+def _surrounding_bed(
+    tag: str,
+    previous: tuple[int, int, str] | None,
+    following: tuple[int, int, str] | None,
+) -> str:
+    if previous is None and following is None:
+        return tag
+    if previous is None:
+        return following[2]
+    if following is None:
+        return previous[2]
+    previous_tag = previous[2]
+    following_tag = following[2]
+    if previous_tag == following_tag:
+        return previous_tag
+    previous_len = previous[1] - previous[0]
+    following_len = following[1] - following[0]
+    # A too-short dramatic sting joins the neighboring dramatic scene.
+    if tag in _DRAMATIC_BEDS and following_tag in _DRAMATIC_BEDS:
+        return following_tag
+    if tag in _DRAMATIC_BEDS and previous_tag in _DRAMATIC_BEDS:
+        return previous_tag
+    return previous_tag if previous_len >= following_len else following_tag
+
+
+def enforce_minimum_bed_length(
+    tags: Sequence[str],
+    *,
+    min_lines: int = _MIN_BED_LINES,
+) -> list[str]:
+    """Replace a too-short bed with the surrounding scene underscore."""
+    if len(tags) < _MIN_CHAPTER_FOR_BED_LENGTH:
+        return list(tags)
+    smoothed = list(tags)
+    changed = True
+    while changed:
+        changed = False
+        runs: list[tuple[int, int, str]] = []
+        index = 0
+        while index < len(smoothed):
+            end = _run_end(smoothed, index)
+            runs.append((index, end, smoothed[index]))
+            index = end
+        if len(runs) <= 1:
+            break
+        for run_index, (start, end, tag) in enumerate(runs):
+            if end - start >= min_lines:
+                continue
+            previous = runs[run_index - 1] if run_index > 0 else None
+            following = runs[run_index + 1] if run_index + 1 < len(runs) else None
+            replacement = _surrounding_bed(tag, previous, following)
+            if replacement == tag:
+                continue
+            for cursor in range(start, end):
+                smoothed[cursor] = replacement
+            changed = True
+            break
+    return smoothed
+
+
 def smooth_bgm_sequence(proposed: Sequence[str]) -> list[str]:
     """Hold a scene bed through isolated director flip-backs."""
     if not proposed:
@@ -521,7 +583,7 @@ def smooth_bgm_sequence(proposed: Sequence[str]) -> list[str]:
         if accept:
             current = tag
         index = end
-    return smoothed
+    return enforce_minimum_bed_length(smoothed)
 
 
 def smooth_ambience_sequence(proposed: Sequence[str | None]) -> list[str | None]:

@@ -489,10 +489,12 @@ def test_winter_bed_holds_through_later_melancholy_lines() -> None:
     smoothed = smooth_bgm_sequence(proposed)
     assert smoothed[0:27] == ["melancholy"] * 27
     assert smoothed[27:54] == ["winter_quiet"] * 27
-    assert smoothed[54:58] == ["storm_build"] * 4
-    assert smoothed[58:69] == ["court_intrigue"] * 11
+    assert smoothed[54:69] == ["court_intrigue"] * 15
+    assert "storm_build" not in smoothed
     assert "noir_tension" not in smoothed
     assert smoothed[50] == "winter_quiet"
+    assert smoothed[53] == "winter_quiet"
+    assert smoothed[54] == "court_intrigue"
 
 
 def test_live_director_fragmentation_is_smoothed_without_losing_confrontation() -> None:
@@ -525,19 +527,52 @@ def test_live_director_fragmentation_is_smoothed_without_losing_confrontation() 
     assert _ranges(smoothed) == [
         (0, 26, "melancholy"),
         (27, 53, "winter_quiet"),
-        (54, 57, "storm_build"),
-        (58, 68, "court_intrigue"),
+        (54, 68, "court_intrigue"),
         (69, 82, "calm_reflection"),
         (83, 112, "melancholy"),
         (113, 117, "storm_build"),
         (118, 128, "melancholy"),
     ]
     assert smoothed[50] == "winter_quiet"
+    assert smoothed[53] == "winter_quiet"
+    assert smoothed[54] == "court_intrigue"
     assert smoothed[69] != "court_intrigue"
     assert smoothed[96] == "melancholy"
     assert smoothed[113] == "storm_build"
     assert smoothed[123] != "court_intrigue"
     assert "noir_tension" not in smoothed
+    for start, end, _tag in _ranges(smoothed):
+        assert end - start + 1 >= 5
+
+
+def test_latest_live_short_storm_beds_are_absorbed_into_surrounding_scenes() -> None:
+    # Continuity regression using the live-model beds reported for commit f5086d9.
+    # This is not a substitute for a live qwen/qwen4-max verification run.
+    proposed = _expand_ranges(
+        [
+            (0, 26, "melancholy"),
+            (27, 53, "winter_quiet"),
+            (54, 57, "storm_build"),
+            (58, 68, "court_intrigue"),
+            (69, 84, "calm_reflection"),
+            (85, 115, "melancholy"),
+            (116, 118, "storm_build"),
+            (119, 128, "melancholy"),
+        ]
+    )
+    smoothed = smooth_bgm_sequence(proposed)
+    assert _ranges(smoothed) == [
+        (0, 26, "melancholy"),
+        (27, 53, "winter_quiet"),
+        (54, 68, "court_intrigue"),
+        (69, 84, "calm_reflection"),
+        (85, 128, "melancholy"),
+    ]
+    assert "storm_build" not in smoothed
+    assert smoothed[69] != "court_intrigue"
+    assert smoothed[128] != "court_intrigue"
+    for start, end, _tag in _ranges(smoothed):
+        assert end - start + 1 >= 5
 
 
 def test_dramatic_bed_yields_after_sustained_director_change_but_not_short_flips() -> None:
