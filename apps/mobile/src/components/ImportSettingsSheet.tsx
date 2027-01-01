@@ -56,6 +56,7 @@ export function ImportSettingsSheet({
   const [castScope, setCastScope] = useState<CastScope>('full');
   const [skipFootnotes, setSkipFootnotes] = useState<boolean>(true);
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!file) return;
@@ -77,35 +78,34 @@ export function ImportSettingsSheet({
 
   const handleAnalyze = async () => {
     setSubmitting(true);
+    setErrorMsg(null);
     try {
-      let sourceKey = '';
-      let bookId: string | undefined;
+      if (!file.uri) {
+        throw new Error('No source file was selected.');
+      }
 
-      if (file.uri) {
-        const presign = await apiClient.presignBookUpload({
-          source_format: file.format,
-          content_type:
-            file.format === 'epub' ? 'application/epub+zip' : 'application/pdf',
-        });
-        const resp = await fetch(file.uri);
-        const blob = await resp.blob();
-        await fetch(presign.upload_url, {
-          method: 'PUT',
-          headers: {
-            'Content-Type':
-              file.format === 'epub' ? 'application/epub+zip' : 'application/pdf',
-          },
-          body: blob,
-        });
-        sourceKey = presign.r2_key;
-        bookId = presign.resource_id;
+      const contentType =
+        file.format === 'epub' ? 'application/epub+zip' : 'application/pdf';
+      const presign = await apiClient.presignBookUpload({
+        source_format: file.format,
+        content_type: contentType,
+      });
+      const resp = await fetch(file.uri);
+      const blob = await resp.blob();
+      const putResp = await fetch(presign.upload_url, {
+        method: 'PUT',
+        headers: { 'Content-Type': contentType },
+        body: blob,
+      });
+      if (!putResp.ok) {
+        throw new Error(`Upload failed (HTTP ${putResp.status}).`);
       }
 
       const created = await apiClient.createBook({
-        id: bookId,
+        id: presign.resource_id,
         title: title.trim() || 'Imported Book',
         author: author.trim() || null,
-        source_r2_key: sourceKey,
+        source_r2_key: presign.r2_key,
         source_format: file.format,
         mode,
         soundscape_mode: soundscapeMode,
@@ -121,35 +121,13 @@ export function ImportSettingsSheet({
       });
       onBookCreated(created);
       onClose();
-    } catch {
-      // Offline demo fallback simulating live directing queue entry
-      onBookCreated({
-        id: `local-book-${Date.now()}`,
-        user_id: '00000000-0000-4000-8000-000000000001',
-        title: title.trim() || 'Imported Book',
-        author: author.trim() || 'Studio Author',
-        cover_r2_key: null,
-        cover_url: null,
-        source_r2_key: `local/${file.name}`,
-        source_format: file.format,
-        mode,
-        soundscape_mode: soundscapeMode,
-        tts_engine: ttsEngine,
-        primary_lang: primaryLang,
-        cantonese_register: primaryLang === 'en' ? 'literary_yue' : cantoneseRegister,
-        settings_json: {
-          pacing_preset: pacing,
-          cast_scope: castScope,
-          footnote_mode: skipFootnotes ? 'skip' : 'inline',
-        },
-        status: 'parsing',
-        progress_json: { stage: 'parsing', chapters_done: 0, chapters_total: estChapters },
-        m4b_r2_key: null,
-        m4b_url: null,
-        chapters: [],
-        created_at: new Date().toISOString(),
-      });
-      onClose();
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      if (raw.includes('API 401')) {
+        setErrorMsg('Sign in to save this book to your account, then try again.');
+      } else {
+        setErrorMsg(raw);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -423,6 +401,10 @@ export function ImportSettingsSheet({
               </Text>
             </View>
 
+            {errorMsg ? (
+              <Text style={[styles.errorText, { color: colors.danger }]}>{errorMsg}</Text>
+            ) : null}
+
             <Pressable
               onPress={() => void handleAnalyze()}
               disabled={submitting}
@@ -516,6 +498,7 @@ const styles = StyleSheet.create({
   },
   estimateTitle: { fontSize: 13, fontWeight: '700', marginBottom: 4 },
   estimateMeta: { fontSize: 12, lineHeight: 17 },
+  errorText: { fontSize: 13, lineHeight: 18, marginBottom: 12 },
   cta: { borderRadius: 14, paddingVertical: 14, alignItems: 'center' },
   ctaText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
 });

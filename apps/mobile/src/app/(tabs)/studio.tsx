@@ -1,16 +1,19 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
+import { router } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { apiClient } from '@/api/client';
 import type { BookResponse } from '@/api/generated';
+import { useAuth } from '@/auth/AuthProvider';
 import { CastAndScriptSheet } from '@/components/CastAndScriptSheet';
 import {
   ImportSettingsSheet,
   type SelectedSourceFile,
 } from '@/components/ImportSettingsSheet';
+import { SignInButton } from '@/components/SignInButton';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
 import { useTheme } from '@/theme/ThemeProvider';
 import { CHROME_TYPE } from '@/theme/typography';
@@ -19,6 +22,7 @@ const PIPELINE_STEPS = ['parsing', 'directing', 'awaiting_cast_review', 'renderi
 
 export default function StudioScreen() {
   const { colors } = useTheme();
+  const { canSaveUserData, session } = useAuth();
   const [books, setBooks] = useState<BookResponse[]>([]);
   const [pickedFile, setPickedFile] = useState<SelectedSourceFile | null>(null);
   const [selectedBookForCast, setSelectedBookForCast] = useState<BookResponse | null>(null);
@@ -30,7 +34,7 @@ export default function StudioScreen() {
 
   useEffect(() => {
     void loadBooks();
-  }, [loadBooks]);
+  }, [loadBooks, session?.access_token]);
 
   useRealtimeUpdates(
     useCallback(
@@ -43,35 +47,14 @@ export default function StudioScreen() {
     ),
   );
 
-  // Advance offline mock books from parsing -> directing -> awaiting_cast_review
-  useEffect(() => {
-    const localParsing = books.find((b) => b.id.startsWith('local-book-') && b.status === 'parsing');
-    if (!localParsing) return;
-    const t1 = setTimeout(() => {
-      setBooks((prev) =>
-        prev.map((b) =>
-          b.id === localParsing.id
-            ? { ...b, status: 'directing', progress_json: { stage: 'directing', chapters_done: 1, chapters_total: 2 } }
-            : b,
-        ),
-      );
-    }, 1200);
-    const t2 = setTimeout(() => {
-      setBooks((prev) =>
-        prev.map((b) =>
-          b.id === localParsing.id
-            ? { ...b, status: 'awaiting_cast_review', progress_json: { stage: 'awaiting_cast_review', chapters_done: 2, chapters_total: 2 } }
-            : b,
-        ),
-      );
-    }, 2600);
-    return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-    };
-  }, [books]);
+  const requireSignInToSave = (): boolean => {
+    if (canSaveUserData) return true;
+    router.push('/login');
+    return false;
+  };
 
   const handlePickDocument = async () => {
+    if (!requireSignInToSave()) return;
     const res = await DocumentPicker.getDocumentAsync({
       type: ['application/pdf', 'application/epub+zip'],
       copyToCacheDirectory: true,
@@ -88,6 +71,7 @@ export default function StudioScreen() {
   };
 
   const handleLoadSampleBook = () => {
+    if (!requireSignInToSave()) return;
     const demoKey =
       books.find((b) => b.source_r2_key.endsWith('.epub'))?.source_r2_key ??
       'uploads/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-00000000d001/source.epub';
@@ -107,10 +91,29 @@ export default function StudioScreen() {
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: colors.canvas }]} edges={['top']}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <Text style={[CHROME_TYPE.screenTitle, { color: colors.primaryInk }]}>Studio</Text>
+        <View style={styles.header}>
+          <Text style={[CHROME_TYPE.screenTitle, { color: colors.primaryInk }]}>Studio</Text>
+          <SignInButton />
+        </View>
         <Text style={[CHROME_TYPE.body, { color: colors.mutedInk, marginTop: 4, marginBottom: 18 }]}>
           Import a book to run whole-book directing, character bios, and auto-casting.
         </Text>
+        {!canSaveUserData ? (
+          <Pressable
+            onPress={() => router.push('/login')}
+            accessibilityRole="button"
+            accessibilityLabel="Sign in to save books"
+            style={[styles.signInBanner, { backgroundColor: colors.activeLineFill, borderColor: colors.brandAccent }]}
+          >
+            <Text style={[styles.signInBannerTitle, { color: colors.primaryInk }]}>
+              Sign in to save books
+            </Text>
+            <Text style={[styles.signInBannerBody, { color: colors.mutedInk }]}>
+              Uploaded books stay on your account after reload. Demo titles remain available without
+              an account.
+            </Text>
+          </Pressable>
+        ) : null}
 
         {/* Top dashed dropzone */}
         <Pressable
@@ -254,6 +257,21 @@ export default function StudioScreen() {
 const styles = StyleSheet.create({
   root: { flex: 1 },
   content: { paddingHorizontal: 18, paddingTop: 12, paddingBottom: 170 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  signInBanner: {
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 16,
+    gap: 4,
+  },
+  signInBannerTitle: { fontSize: 14, fontWeight: '700' },
+  signInBannerBody: { fontSize: 12, lineHeight: 17 },
   dropzone: {
     borderWidth: 1.5,
     borderStyle: 'dashed',

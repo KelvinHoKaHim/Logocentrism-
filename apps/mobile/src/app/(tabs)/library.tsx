@@ -14,10 +14,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { apiClient } from '@/api/client';
 import type { BookResponse } from '@/api/generated';
-import { supabase } from '@/api/supabase';
+import { useAuth } from '@/auth/AuthProvider';
 import { useAudioPlayer } from '@/audio/AudioPlayerContext';
 import { downloadM4bOffline, isBookAvailableOffline } from '@/audio/offlineManager';
-import { AuthSheet } from '@/components/AuthSheet';
+import { SignInButton } from '@/components/SignInButton';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
 import { useTheme } from '@/theme/ThemeProvider';
 import { CHROME_TYPE } from '@/theme/typography';
@@ -34,6 +34,7 @@ const FILTERS: { key: ShelfFilter; label: string }[] = [
 
 export default function LibraryScreen() {
   const { colors, isDark, toggleTheme } = useTheme();
+  const { session } = useAuth();
   const { activeBook, positionMs, durationMs, loadChapter, isPlaying, togglePlayPause } =
     useAudioPlayer();
 
@@ -41,17 +42,6 @@ export default function LibraryScreen() {
   const [filter, setFilter] = useState<ShelfFilter>('all');
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [offlineIds, setOfflineIds] = useState<Record<string, boolean>>({});
-  const [authVisible, setAuthVisible] = useState<boolean>(false);
-  const [isSignedIn, setIsSignedIn] = useState<boolean>(false);
-
-  const checkSession = useCallback(async () => {
-    if (!supabase) {
-      setIsSignedIn(false);
-      return;
-    }
-    const { data } = await supabase.auth.getSession();
-    setIsSignedIn(Boolean(data.session));
-  }, []);
 
   const refreshBooks = useCallback(async () => {
     const list = await apiClient.listBooks();
@@ -65,16 +55,7 @@ export default function LibraryScreen() {
 
   useEffect(() => {
     void refreshBooks();
-    void checkSession();
-    if (!supabase) return;
-    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
-      setIsSignedIn(Boolean(session));
-      void refreshBooks();
-    });
-    return () => {
-      data.subscription.unsubscribe();
-    };
-  }, [refreshBooks, checkSession]);
+  }, [refreshBooks, session?.access_token]);
 
   useRealtimeUpdates(
     useCallback(
@@ -126,26 +107,7 @@ export default function LibraryScreen() {
         <View style={styles.header}>
           <Text style={[CHROME_TYPE.screenTitle, { color: colors.primaryInk }]}>Library</Text>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Pressable
-              onPress={() => setAuthVisible(true)}
-              style={[styles.themeBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
-              accessibilityLabel="Account and sign in"
-            >
-              <Ionicons name="person-circle-outline" size={20} color={colors.primaryInk} />
-              {isSignedIn && (
-                <View
-                  style={{
-                    position: 'absolute',
-                    top: 6,
-                    right: 6,
-                    width: 7,
-                    height: 7,
-                    borderRadius: 4,
-                    backgroundColor: colors.success,
-                  }}
-                />
-              )}
-            </Pressable>
+            <SignInButton />
             <Pressable
               onPress={toggleTheme}
               style={[styles.themeBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
@@ -311,14 +273,6 @@ export default function LibraryScreen() {
           })}
         </View>
       </ScrollView>
-      <AuthSheet
-        visible={authVisible}
-        onClose={() => setAuthVisible(false)}
-        onAuthChanged={() => {
-          void checkSession();
-          void refreshBooks();
-        }}
-      />
     </SafeAreaView>
   );
 }
