@@ -9,7 +9,13 @@ import httpx
 import pytest
 from pydantic import BaseModel
 
-from app.services.qwen_client import QwenClient, QwenStructuredOutputError
+from app.services.director.schemas import FictionChunkOutput
+from app.services.qwen_client import (
+    QwenClient,
+    QwenStructuredOutputError,
+    adapt_schema_for_strict_provider,
+    strip_json_wrappers,
+)
 
 
 class _SamplePayload(BaseModel):
@@ -246,3 +252,280 @@ def test_settings_loads_runpod_api_key_from_config_toml(
 
     test_settings = Settings(app_env="test", runpod_api_key="")
     assert test_settings.runpod_api_key == ""
+
+
+_FICTION_LINE_ARRAY = """[
+    {
+        "line_index": 0,
+        "speaker": "Narrator",
+        "style_prompt": "(calm, atmospheric, measured pace)",
+        "pause_after_ms": 450,
+        "sfx_cue": null,
+        "spoken_text_override": null
+    },
+    {
+        "line_index": 1,
+        "speaker": "Mei",
+        "style_prompt": "(tense, restrained)",
+        "pause_after_ms": 500,
+        "sfx_cue": null,
+        "spoken_text_override": null
+    }
+]"""
+
+
+def test_strip_json_wrappers_keeps_valid_array_intact() -> None:
+    cleaned = strip_json_wrappers(_FICTION_LINE_ARRAY)
+    parsed = json.loads(cleaned)
+    assert isinstance(parsed, list)
+    assert parsed[0]["line_index"] == 0
+    assert parsed[1]["line_index"] == 1
+    assert cleaned.lstrip().startswith("[")
+    assert cleaned.rstrip().endswith("]")
+
+
+def test_strip_json_wrappers_keeps_valid_object_and_strips_wrappers() -> None:
+    raw = (
+        "<think>plan the chunk</think>\n"
+        "Here is the directing JSON:\n"
+        "```json\n"
+        '{"speaker": "Narrator", "score": 9}\n'
+        "```\n"
+        "Thanks."
+    )
+    cleaned = strip_json_wrappers(raw)
+    assert json.loads(cleaned) == {"speaker": "Narrator", "score": 9}
+
+
+def test_adapt_schema_for_strict_provider_requires_properties() -> None:
+    adapted = adapt_schema_for_strict_provider(FictionChunkOutput.model_json_schema())
+    assert adapted["additionalProperties"] is False
+    assert set(adapted["required"]) == {"scene_state", "new_characters", "lines"}
+    line_schema = adapted["$defs"]["FictionDirectedLine"]
+    assert line_schema["additionalProperties"] is False
+    assert set(line_schema["required"]) == {
+        "line_index",
+        "speaker",
+        "style_prompt",
+        "pause_after_ms",
+        "sfx_cue",
+        "spoken_text_override",
+    }
+    # Application model still accepts omitted defaulted fields.
+    parsed = FictionChunkOutput.model_validate(
+        {"lines": [{"line_index": 0, "speaker": "Narrator"}]}
+    )
+    assert parsed.lines[0].pause_after_ms == 450
+
+
+async def test_qwen_client_sends_strict_json_schema_response_format() -> None:
+    captured_bodies: list[dict[str, Any]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured_bodies.append(json.loads(request.content.decode("utf-8")))
+        return _make_chat_response('{"speaker": "Narrator", "score": 9}')
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
+        client = QwenClient(
+            api_key="test-key",
+            base_url="https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            http_client=http_client,
+        )
+        result = await client.complete_json(
+            _SamplePayload,
+            static_system_prefix="PREFIX",
+            dynamic_user_prompt="PROMPT",
+        )
+
+    assert result.score == 9
+    response_format = captured_bodies[0]["response_format"]
+    assert response_format["type"] == "json_schema"
+    assert response_format["json_schema"]["strict"] is True
+    assert response_format["json_schema"]["name"] == "_SamplePayload"
+    schema = response_format["json_schema"]["schema"]
+    assert schema["additionalProperties"] is False
+    assert set(schema["required"]) == {"speaker", "score"}
+
+
+async def test_qwen_client_falls_back_to_json_object_when_schema_rejected() -> None:
+    captured_formats: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_formats.append(body["response_format"]["type"])
+        if body["response_format"]["type"] == "json_schema":
+            return httpx.Response(
+                400,
+                json={"error": {"message": "json_schema is not supported", "code": 400}},
+            )
+        return _make_chat_response('{"speaker": "Narrator", "score": 4}')
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
+        client = QwenClient(
+            api_key="test-key",
+            base_url="https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            http_client=http_client,
+        )
+        result = await client.complete_json(
+            _SamplePayload,
+            static_system_prefix="PREFIX",
+            dynamic_user_prompt="PROMPT",
+        )
+
+    assert result == _SamplePayload(speaker="Narrator", score=4)
+    assert captured_formats == ["json_schema", "json_object"]
+
+
+async def test_qwen_client_does_not_slice_json_array_into_objects() -> None:
+    replies = [
+        _FICTION_LINE_ARRAY,
+        json.dumps(
+            {
+                "scene_state": {"location": "Pier"},
+                "new_characters": [],
+                "lines": [
+                    {"line_index": 0, "speaker": "Narrator"},
+                    {"line_index": 1, "speaker": "Mei"},
+                ],
+            }
+        ),
+    ]
+    captured_retry_prompts: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        if len(body["messages"]) > 2:
+            captured_retry_prompts.append(body["messages"][-1]["content"])
+        return _make_chat_response(replies.pop(0))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
+        client = QwenClient(
+            api_key="test-key",
+            base_url="https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            http_client=http_client,
+        )
+        result = await client.complete_json(
+            FictionChunkOutput,
+            static_system_prefix="PREFIX",
+            dynamic_user_prompt="PROMPT",
+            max_retries=2,
+        )
+
+    assert [line.speaker for line in result.lines] == ["Narrator", "Mei"]
+    assert captured_retry_prompts
+    retry = captured_retry_prompts[0]
+    assert "failed schema validation" in retry
+    assert "JSON Schema" in retry
+    # The invalid array must be rejected as-is rather than rewritten into {"lines": [...]}.
+    validation_excerpt = retry.split("failed schema validation:", 1)[1].split("Return ONLY", 1)[0]
+    assert '"lines"' not in validation_excerpt
+
+
+async def test_qwen_client_retries_schema_invalid_json_without_rewriting() -> None:
+    replies = [
+        '{"speaker": "Narrator"}',
+        '{"speaker": "Julian Vance", "score": 10}',
+    ]
+    assistant_payloads: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        if len(body["messages"]) >= 3 and body["messages"][-2]["role"] == "assistant":
+            assistant_payloads.append(body["messages"][-2]["content"])
+        return _make_chat_response(replies.pop(0))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
+        client = QwenClient(
+            api_key="test-key",
+            base_url="https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            http_client=http_client,
+        )
+        result = await client.complete_json(
+            _SamplePayload,
+            static_system_prefix="PREFIX",
+            dynamic_user_prompt="PROMPT",
+            max_retries=1,
+        )
+
+    assert result == _SamplePayload(speaker="Julian Vance", score=10)
+    assert assistant_payloads == ['{"speaker": "Narrator"}']
+
+
+async def test_qwen_client_preserves_raw_response_after_parse_failure() -> None:
+    raw = _FICTION_LINE_ARRAY
+
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        return _make_chat_response(raw)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
+        client = QwenClient(
+            api_key="test-key",
+            base_url="https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            http_client=http_client,
+        )
+        with pytest.raises(QwenStructuredOutputError) as exc_info:
+            await client.complete_json(
+                FictionChunkOutput,
+                static_system_prefix="PREFIX",
+                dynamic_user_prompt="PROMPT",
+                max_retries=0,
+            )
+
+    err = exc_info.value
+    assert err.raw_response == raw
+    assert '"line_index": 0' in str(err)
+    assert "Raw model response:" in str(err)
+    parsed_cleaned = json.loads(err.cleaned_response or "")
+    assert isinstance(parsed_cleaned, list)
+
+
+async def test_qwen_client_openrouter_json_schema_requires_supported_parameters() -> None:
+    from app.config import Settings
+
+    captured_bodies: list[dict[str, Any]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured_bodies.append(json.loads(request.content.decode("utf-8")))
+        return _make_chat_response('{"speaker": "Narrator", "score": 7}')
+
+    settings = Settings(
+        app_env="test",
+        llm_mode="openrouter",
+        openrouter_api_key="or-test",
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
+        client = QwenClient(settings=settings, http_client=http_client)
+        await client.complete_json(
+            _SamplePayload,
+            static_system_prefix="PREFIX",
+            dynamic_user_prompt="CHUNK",
+        )
+
+    body = captured_bodies[0]
+    assert body["response_format"]["type"] == "json_schema"
+    assert body["provider"]["require_parameters"] is True
+
+
+async def test_qwen_client_audio_json_requests_schema_and_parses_object() -> None:
+    captured_bodies: list[dict[str, Any]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured_bodies.append(json.loads(request.content.decode("utf-8")))
+        return _make_chat_response('{"speaker": "VoiceSample", "score": 8}')
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
+        client = QwenClient(
+            api_key="test-key",
+            base_url="https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            omni_model="qwen3.8-omni-flash",
+            http_client=http_client,
+        )
+        result = await client.complete_audio_json(
+            _SamplePayload,
+            system_prompt="TAG_AUDIO",
+            user_prompt="Analyze voice",
+            audio_b64="AAAA",
+        )
+
+    assert result.speaker == "VoiceSample"
+    assert captured_bodies[0]["response_format"]["type"] == "json_schema"
