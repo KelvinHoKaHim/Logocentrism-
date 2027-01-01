@@ -49,6 +49,7 @@ from app.services.tts import (
     RunPodVoxCPMProvider,
     TTSProvider,
     VoiceConfig,
+    compute_clip_hash,
 )
 from app.services.tts.runpod_gptsovits import resolve_slot_and_speed
 from app.services.voice_tagger import categorize_voice_sample
@@ -57,6 +58,14 @@ from app.services.voice_tagger import categorize_voice_sample
 def get_storage_dep() -> StorageBackend:
     """Dependency returning configured StorageBackend."""
     return get_storage_backend()
+
+
+async def _persist_progress(session: AsyncSession) -> None:
+    """Flush render progress and commit it when the caller is not in session.begin()."""
+    await session.flush()
+    # session.begin() owns the transaction; committing here would close that block.
+    if session.sync_session._trans_context_manager is None:
+        await session.commit()
 
 
 def _doubao_provider(settings: Settings) -> DoubaoTTSProvider:
@@ -648,7 +657,7 @@ async def run_chapter_render_job(
     if chapter is None:
         raise ValueError(f"Chapter not found: {chapter_id}")
     chapter.status = "rendering"
-    await session.flush()
+    await _persist_progress(session)
     book = await session.get(Book, chapter.book_id)
     tts_provider = provider_for_book(
         settings,
@@ -697,6 +706,19 @@ async def run_chapter_render_job(
             )
         text_to_speak = (sl.pronunciation_override or sl.spoken_text).strip()
         lang_for_tts = sl.lang_hint if sl.lang_hint in {"en", "zh", "yue"} else "yue"
+        expected_hash = compute_clip_hash(
+            spoken_text=text_to_speak,
+            voice_id=voice_cfg.voice_id,
+            lora_version=voice_cfg.lora_version,
+            style_prompt=sl.style_prompt,
+            model_version=voice_cfg.model_version,
+        )
+        if (
+            sl.clip_r2_key
+            and sl.clip_hash == expected_hash
+            and storage.object_exists(sl.clip_r2_key)
+        ):
+            continue
 
         result = await tts_provider.synthesize_cached(
             text=text_to_speak,
@@ -709,8 +731,10 @@ async def run_chapter_render_job(
         )
         sl.clip_hash = result.clip_hash
         sl.clip_r2_key = result.r2_key
+        # Persist each finished clip so an OOM kill during later mixing does not
+        # roll back every synthesized line.
+        await _persist_progress(session)
 
-    await session.flush()
     return await re_stitch_chapter(session, chapter_id, storage)
 
 
@@ -761,7 +785,7 @@ async def run_book_render_job(
             "chapters_done": 0,
             "chapters_total": total,
         }
-        await session.flush()
+        await _persist_progress(session)
 
         total_duration_ms = 0
         for idx, ch in enumerate(chapters):

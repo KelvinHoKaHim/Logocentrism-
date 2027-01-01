@@ -9,23 +9,30 @@ import uuid
 from pathlib import Path
 
 import numpy as np
+import pytest
 import soundfile as sf
 from mutagen.mp4 import MP4
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.config import Settings
 from app.db import Base, Book, Chapter, Character, ScriptLine, create_db_engine
+from app.db.seed import seed_starter_voices
 from app.services.audio_master import (
     BGM_DUCK_DB,
     MASTER_SAMPLE_RATE,
     StitchLineInput,
     export_m4b,
     generate_room_tone_samples,
+    master_chapter_audio,
     mix_chapter_pcm,
     normalize_wav_ebu_r128,
     re_stitch_chapter,
 )
+from app.services.sound_vault import generate_placeholder_wav
 from app.services.storage import LocalDiskStorageBackend
 from app.services.tts import MockTTSProvider, VoiceConfig
+from app.tasks.pipeline import run_chapter_render_job
 
 # Valid 1x1 JPEG bytes for cover art embedding check
 _TINY_JPEG = (
@@ -316,5 +323,246 @@ async def test_re_stitch_shifts_downstream_timestamps_by_exact_delta_and_exports
             ch_data = json.loads(ch_probe.stdout)
             assert len(ch_data["chapters"]) == 1
             assert ch_data["chapters"][0]["tags"]["title"] == "Chapter 1"
+    finally:
+        await engine.dispose()
+
+
+def _pcm_wav_bytes(duration_s: float = 0.4, sample_rate: int = 32_000) -> bytes:
+    n = max(1, round(duration_s * sample_rate))
+    t = np.linspace(0.0, duration_s, n, endpoint=False)
+    pcm = (0.2 * np.sin(2.0 * np.pi * 180.0 * t)).astype(np.float32)
+    buf = io.BytesIO()
+    sf.write(buf, pcm, sample_rate, format="WAV", subtype="PCM_16")
+    return buf.getvalue()
+
+
+class _CountingStorage(LocalDiskStorageBackend):
+    def __init__(self, base_dir: Path) -> None:
+        super().__init__(base_dir)
+        self.get_keys: list[str] = []
+
+    def get_bytes(self, key: str) -> bytes:
+        self.get_keys.append(key)
+        return super().get_bytes(key)
+
+
+async def test_re_stitch_loads_repeated_scene_assets_once(tmp_path: Path) -> None:
+    storage = _CountingStorage(tmp_path / "r2")
+    tts = MockTTSProvider()
+    voice = VoiceConfig(voice_id=uuid.uuid4(), name="Test Narrator")
+    engine = create_db_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            book = Book(
+                user_id=uuid.uuid4(),
+                title="Shared Beds",
+                source_r2_key="uploads/u/b/source.epub",
+                source_format="epub",
+                mode="fiction",
+                soundscape_mode="audio_drama",
+                primary_lang="en",
+            )
+            session.add(book)
+            await session.flush()
+            narrator = Character(
+                book_id=book.id,
+                canonical_name="Narrator",
+                is_narrator=True,
+                line_count=8,
+            )
+            chapter = Chapter(book_id=book.id, chapter_index=0, title="Chapter 1")
+            session.add_all([narrator, chapter])
+            await session.flush()
+
+            for idx in range(8):
+                text = f"Shared scene line {idx}."
+                clip = await tts.synthesize_cached(
+                    text, "en", voice, "(calm, measured, natural)", storage
+                )
+                session.add(
+                    ScriptLine(
+                        chapter_id=chapter.id,
+                        line_index=idx,
+                        display_text=text,
+                        spoken_text=text,
+                        lang_hint="en",
+                        character_id=narrator.id,
+                        style_prompt="(calm, measured, natural)",
+                        pause_after_ms=200,
+                        scene_bgm_mood="noir_tension",
+                        scene_ambience="rain_on_window",
+                        clip_hash=clip.clip_hash,
+                        clip_r2_key=clip.r2_key,
+                    )
+                )
+            await session.commit()
+
+            storage.get_keys.clear()
+            manifest = await re_stitch_chapter(session, chapter.id, storage)
+            await session.commit()
+            assert len(manifest.lines) == 8
+            assert storage.get_keys.count("sound_vault/bgm/noir_tension.wav") == 1
+            assert storage.get_keys.count("sound_vault/ambience/rain_on_window.wav") == 1
+    finally:
+        await engine.dispose()
+
+
+def test_master_chapter_audio_decodes_repeated_beds_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    decode_calls: list[int] = []
+    original = __import__(
+        "app.services.audio_master", fromlist=["_decode_wav_to_sr"]
+    )._decode_wav_to_sr
+
+    def _counting_decode(wav_bytes: bytes, sample_rate: int) -> np.ndarray:
+        decode_calls.append(len(wav_bytes))
+        return original(wav_bytes, sample_rate)
+
+    monkeypatch.setattr("app.services.audio_master._decode_wav_to_sr", _counting_decode)
+
+    voice = _pcm_wav_bytes()
+    bgm = generate_placeholder_wav(duration_ms=32000, seed=1)
+    amb = generate_placeholder_wav(duration_ms=30000, seed=2)
+    lines = [
+        StitchLineInput(
+            line_id=uuid.uuid4(),
+            line_index=idx,
+            display_text=f"Line {idx}",
+            wav_bytes=voice,
+            pause_after_ms=120,
+            scene_bgm_mood="noir_tension",
+            scene_ambience="rain_on_window",
+            bgm_wav_bytes=bytes(bytearray(bgm)),
+            ambience_wav_bytes=bytes(bytearray(amb)),
+        )
+        for idx in range(12)
+    ]
+    _m4a, manifest, bgm_m4a = master_chapter_audio(
+        chapter_id=uuid.uuid4(),
+        chapter_index=0,
+        lines=lines,
+        soundscape_mode="audio_drama",
+    )
+    assert len(manifest.lines) == 12
+    assert bgm_m4a is not None
+    # Unique per-line copies of the same beds must still decode once each.
+    assert decode_calls.count(len(bgm)) == 1
+    assert decode_calls.count(len(amb)) == 1
+
+
+def test_audio_drama_129_line_chapter_mixes_with_shared_beds() -> None:
+    voice = _pcm_wav_bytes(0.35)
+    bgm = generate_placeholder_wav(duration_ms=32000, seed=1)
+    amb = generate_placeholder_wav(duration_ms=30000, seed=2)
+    lines = [
+        StitchLineInput(
+            line_id=uuid.uuid4(),
+            line_index=idx,
+            display_text=f"Chapter line {idx}",
+            wav_bytes=voice,
+            pause_after_ms=80,
+            scene_bgm_mood="noir_tension",
+            scene_ambience="rain_on_window",
+            bgm_wav_bytes=bytes(bytearray(bgm)),
+            ambience_wav_bytes=bytes(bytearray(amb)),
+        )
+        for idx in range(129)
+    ]
+    m4a, manifest, bgm_m4a = master_chapter_audio(
+        chapter_id=uuid.uuid4(),
+        chapter_index=0,
+        lines=lines,
+        soundscape_mode="audio_drama",
+    )
+    assert len(manifest.lines) == 129
+    assert manifest.duration_ms > 0
+    assert len(m4a) > 500
+    assert bgm_m4a is not None and len(bgm_m4a) > 500
+
+
+async def test_chapter_render_commits_clips_before_restitch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "render.db"
+    engine = create_db_engine(f"sqlite+aiosqlite:///{db_path}")
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    storage = LocalDiskStorageBackend(tmp_path / "r2")
+    settings = Settings(tts_provider="mock", storage_mode="local", llm_mode="mock")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with session_factory() as session:
+            await seed_starter_voices(session)
+            book = Book(
+                user_id=uuid.uuid4(),
+                title="Clip Progress",
+                source_r2_key="uploads/u/b/source.epub",
+                source_format="epub",
+                mode="fiction",
+                soundscape_mode="audio_drama",
+                primary_lang="en",
+            )
+            session.add(book)
+            await session.flush()
+            narrator = Character(
+                book_id=book.id,
+                canonical_name="Narrator",
+                is_narrator=True,
+                line_count=3,
+            )
+            chapter = Chapter(book_id=book.id, chapter_index=0, title="Chapter 1")
+            session.add_all([narrator, chapter])
+            await session.flush()
+            for idx in range(3):
+                text = f"Progress line {idx}."
+                session.add(
+                    ScriptLine(
+                        chapter_id=chapter.id,
+                        line_index=idx,
+                        display_text=text,
+                        spoken_text=text,
+                        lang_hint="en",
+                        character_id=narrator.id,
+                        style_prompt="(calm, measured, natural)",
+                        pause_after_ms=200,
+                    )
+                )
+            await session.commit()
+            chapter_id = chapter.id
+
+        async def _boom(*_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("simulated mixer OOM")
+
+        monkeypatch.setattr("app.tasks.pipeline.re_stitch_chapter", _boom)
+
+        async with session_factory() as session:
+            try:
+                await run_chapter_render_job(
+                    session,
+                    chapter_id=chapter_id,
+                    storage=storage,
+                    tts_provider=MockTTSProvider(),
+                    settings=settings,
+                )
+            except RuntimeError as exc:
+                assert "simulated mixer OOM" in str(exc)
+            else:
+                raise AssertionError("expected re_stitch_chapter to fail")
+
+        async with session_factory() as session:
+            rows = list(
+                (
+                    await session.execute(
+                        select(ScriptLine)
+                        .where(ScriptLine.chapter_id == chapter_id)
+                        .order_by(ScriptLine.line_index.asc())
+                    )
+                ).scalars()
+            )
+            assert len(rows) == 3
+            assert all(row.clip_r2_key for row in rows)
+            assert all(storage.object_exists(row.clip_r2_key or "") for row in rows)
     finally:
         await engine.dispose()
