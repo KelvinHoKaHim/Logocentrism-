@@ -46,7 +46,8 @@ Rules:
    boundaries. Change per-line tags when the dramatic situation changes, even if that
    change happens inside this chunk and even if the line has no stock confrontation
    keywords such as 对峙. Do not flip the bed for a brief mood word or one reflective
-   sentence and then flip back.
+   sentence and then flip back. After a dramatic scene ends, change the bed for the
+   following scene. A later dramatic beat may take its own bed.
 7. Set spoken_text_override to null unless cantonese_register == "adapted_yue".
    When adapted_yue, lightly adapt Mandarin function words into natural Cantonese
    (嘅/咗/喺/佢/冇/乜嘢) while preserving display_text off-screen.

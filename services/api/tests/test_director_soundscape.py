@@ -526,12 +526,36 @@ def test_live_director_fragmentation_is_smoothed_without_losing_confrontation() 
         (0, 26, "melancholy"),
         (27, 53, "winter_quiet"),
         (54, 57, "storm_build"),
-        (58, 112, "court_intrigue"),
-        (113, 128, "storm_build"),
+        (58, 68, "court_intrigue"),
+        (69, 82, "calm_reflection"),
+        (83, 112, "melancholy"),
+        (113, 117, "storm_build"),
+        (118, 128, "melancholy"),
     ]
     assert smoothed[50] == "winter_quiet"
-    assert smoothed[123] == "storm_build"
+    assert smoothed[69] != "court_intrigue"
+    assert smoothed[96] == "melancholy"
+    assert smoothed[113] == "storm_build"
+    assert smoothed[123] != "court_intrigue"
     assert "noir_tension" not in smoothed
+
+
+def test_dramatic_bed_yields_after_sustained_director_change_but_not_short_flips() -> None:
+    proposed = (
+        ["court_intrigue"] * 11
+        + ["calm_reflection"] * 8
+        + ["warm_intimate"] * 2
+        + ["calm_reflection"] * 6
+        + ["storm_build"] * 5
+        + ["melancholy"]
+    )
+    smoothed = smooth_bgm_sequence(proposed)
+    assert smoothed[0:11] == ["court_intrigue"] * 11
+    assert smoothed[11:19] == ["calm_reflection"] * 8
+    assert smoothed[19:21] == ["calm_reflection"] * 2
+    assert smoothed[21:27] == ["calm_reflection"] * 6
+    assert smoothed[27:32] == ["storm_build"] * 5
+    assert smoothed[32] == "storm_build"
 
 
 def test_smoothed_chapter_keeps_unavailable_ambience_empty() -> None:

@@ -460,12 +460,18 @@ def _accept_bgm_change(
 ) -> bool:
     if proposed == current:
         return True
-    # Scene and dramatic beds stay through later color-mood lines such as melancholy.
-    if (current in _SCENE_BEDS or current in _DRAMATIC_BEDS) and proposed in _COLOR_BEDS:
+    # A scene bed such as winter_quiet stays through later color-mood lines.
+    if current in _SCENE_BEDS and proposed in _COLOR_BEDS:
         return False
     # A held scene or dramatic change is real even if later lines fall back to a color mood.
     if proposed in _SCENE_BEDS or proposed in _DRAMATIC_BEDS:
         return run >= _MIN_SCENE_HOLD or (reaches_end and run >= 1)
+    # A dramatic bed lasts through that scene, then yields when the director
+    # stays on a different fitting bed for a sustained stretch.
+    if current in _DRAMATIC_BEDS:
+        if returns_to_current and run <= _FLIP_BACK_MAX:
+            return False
+        return run >= _MIN_COLOR_HOLD
     if returns_to_current and run <= _FLIP_BACK_MAX:
         return False
     return run >= _MIN_COLOR_HOLD
