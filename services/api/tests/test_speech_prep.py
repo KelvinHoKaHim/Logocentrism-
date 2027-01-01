@@ -3,8 +3,10 @@
 from app.services.tts.speech_prep import (
     lock_cantonese_style,
     prepare_line_for_tts,
+    prepare_preview_text,
     resolve_tts_lang,
     speak_latin_runs_as_words,
+    to_hongkong_traditional,
 )
 
 
@@ -18,7 +20,8 @@ def test_literary_yue_keeps_wording_and_locks_cantonese_reading() -> None:
         cantonese_register="literary_yue",
     )
     assert lang == "yue"
-    assert "怎么怎么怎么为什么为什么为什么" in text
+    assert "怎麼怎麼怎麼為什麼為什麼為什麼" in text
+    assert "怎么怎么怎么为什么为什么为什么" not in text
     assert "嘅" not in text
     assert "blablablabla" in text
     assert "BLABLABLABLA" not in text
@@ -62,3 +65,40 @@ def test_yue_book_reads_literary_chinese_as_cantonese() -> None:
         )
         == "yue"
     )
+
+
+def test_cantonese_synthesis_text_converts_to_hongkong_traditional() -> None:
+    assert to_hongkong_traditional("你怎么还在这里") == "你怎麼還在這裏"
+    text, lang, _style = prepare_line_for_tts(
+        spoken_text="你怎么还在这里",
+        style_prompt="(calm, measured, natural)",
+        lang_hint="zh",
+        primary_lang="yue",
+        cantonese_register="literary_yue",
+    )
+    assert lang == "yue"
+    assert text == "你怎麼還在這裏"
+
+
+def test_mandarin_synthesis_text_is_not_converted_to_traditional() -> None:
+    text, lang, _style = prepare_line_for_tts(
+        spoken_text="你怎么还在这里",
+        style_prompt="(calm, measured, natural)",
+        lang_hint="zh",
+        primary_lang="zh",
+        cantonese_register="literary_yue",
+    )
+    assert lang == "zh"
+    assert text == "你怎么还在这里"
+
+
+def test_cantonese_preview_uses_traditional_text() -> None:
+    text, lang = prepare_preview_text(text="你怎么还在这里", lang="yue")
+    assert lang == "yue"
+    assert text == "你怎麼還在這裏"
+    marker_text, marker_lang = prepare_preview_text(
+        text="雨點打喺渡輪碼頭嘅玻璃上",
+        lang="zh",
+    )
+    assert marker_lang == "yue"
+    assert marker_text == "雨點打喺渡輪碼頭嘅玻璃上"

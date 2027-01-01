@@ -5,10 +5,40 @@ from __future__ import annotations
 import re
 from typing import Any
 
+import zhconv
+
 _CJK_RE = re.compile(r"[\u3400-\u9FFF]")
 _ALL_CAPS_LATIN_RE = re.compile(r"[A-Z]{2,}")
+_CANTONESE_MARKER_RE = re.compile(r"[喺嘅唔佢咗咩嚟哋咁冇係畀諗睇聽講]")
 _YUE_LOCK_MARKERS = ("广东话", "廣東話", "粤语", "粵語", "cantonese")
 _LITERARY_MARKERS = ("书面语", "書面語", "literary")
+
+
+def to_hongkong_traditional(text: str) -> str:
+    """Convert Cantonese synthesis text to Hong Kong traditional characters.
+
+    Display text is never rewritten; this only affects the string sent to TTS.
+    """
+    return zhconv.convert(text, "zh-hk")
+
+
+def resolve_preview_lang(*, text: str, lang: str) -> str:
+    """Choose the preview synthesis language from the request and the sentence."""
+    normalized = (lang or "").strip().lower()
+    if normalized == "yue" or _CANTONESE_MARKER_RE.search(text or ""):
+        return "yue"
+    if normalized in {"en", "zh", "yue"}:
+        return normalized
+    return "en"
+
+
+def prepare_preview_text(*, text: str, lang: str) -> tuple[str, str]:
+    """Return (tts_text, tts_lang) for a voice preview."""
+    preview_lang = resolve_preview_lang(text=text, lang=lang)
+    spoken = text.strip()
+    if preview_lang == "yue":
+        spoken = to_hongkong_traditional(spoken)
+    return spoken, preview_lang
 
 
 def speak_latin_runs_as_words(text: str) -> str:
@@ -116,6 +146,8 @@ def prepare_line_for_tts(
         primary_lang=primary_lang,
         spoken_text=spoken_text,
     )
+    if lang == "yue":
+        text = to_hongkong_traditional(text)
     style = lock_cantonese_style(
         style_prompt,
         cantonese_register=cantonese_register,
