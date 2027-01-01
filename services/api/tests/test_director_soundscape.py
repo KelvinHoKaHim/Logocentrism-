@@ -9,13 +9,17 @@ import httpx
 
 from app.db.seed import SOUND_VAULT_SEED
 from app.services.director.fiction import direct_fiction_book
+from app.services.director.schemas import FictionDirectedLine, SceneState
 from app.services.director.soundscape import (
+    apply_line_soundscapes,
     catalog_ambience_tags,
     catalog_bgm_tags,
+    infer_scene_soundscape,
     persisted_audio_drama_scene_tags,
 )
 from app.services.qwen_client import QwenClient
 from app.services.splitter import PreSplitLine
+from app.services.storage import LocalDiskStorageBackend
 
 _CATALOG_BGM = {
     str(item["canonical_tag"]) for item in SOUND_VAULT_SEED if item["asset_type"] == "bgm"
@@ -191,3 +195,112 @@ async def test_qwen_chunk_rain_and_noir_are_corrected_when_scene_has_neither() -
 def test_catalog_helpers_cover_seed_tags() -> None:
     assert set(catalog_bgm_tags()) == _CATALOG_BGM
     assert set(catalog_ambience_tags()) == _CATALOG_AMB
+
+
+def _directed(texts: list[str]) -> list[FictionDirectedLine]:
+    return [
+        FictionDirectedLine(
+            line_index=i,
+            speaker="Narrator",
+            style_prompt="(calm, atmospheric, measured pace)",
+        )
+        for i, _text in enumerate(texts)
+    ]
+
+
+def test_chinese_false_positives_and_missed_vehicle_are_fixed() -> None:
+    vehicle = infer_scene_soundscape("车已经开了快三个小时了")
+    assert vehicle.location == "vehicle interior"
+    assert vehicle.ambience == "office_hvac"
+
+    scenery = infer_scene_soundscape("他看着窗外的风景")
+    assert scenery.ambience != "wind_in_trees"
+
+    reunion = infer_scene_soundscape("说不定都不会再见面了")
+    assert reunion.bgm_mood != "farewell"
+
+    station = infer_scene_soundscape("火车到了火车站")
+    assert station.location == "station square"
+    assert station.ambience == "street_traffic"
+
+    irritated = infer_scene_soundscape("他有点烦躁")
+    assert irritated.bgm_mood != "melancholy"
+
+
+def test_director_catalog_choice_is_kept_when_it_fits_the_scene() -> None:
+    texts = [
+        "车已经开了快三个小时了。",
+        "他有点烦躁，看着窗外的风景。",
+        "说不定都不会再见面了。",
+    ]
+    assigned, _state = apply_line_soundscapes(
+        line_texts=texts,
+        directed=_directed(texts),
+        scene_state=SceneState(
+            location="vehicle interior",
+            bgm_mood="winter_quiet",
+            ambience=None,
+        ),
+    )
+    assert [line.scene_bgm_mood for line in assigned] == [
+        "winter_quiet",
+        "winter_quiet",
+        "winter_quiet",
+    ]
+    assert all(line.scene_bgm_mood != "farewell" for line in assigned)
+    assert all(line.scene_bgm_mood != "melancholy" for line in assigned)
+    assert all(line.scene_ambience != "wind_in_trees" for line in assigned)
+    assert all(line.scene_ambience != "rain_on_window" for line in assigned)
+
+
+def test_scene_change_inside_chunk_can_update_music_without_dropping_prior_judgment() -> None:
+    texts = [
+        "车已经开了快三个小时了。",
+        "后来下起了雪。",
+        "他们走进火车站广场。",
+        "对面有人拦住他们对峙。",
+    ]
+    assigned, _state = apply_line_soundscapes(
+        line_texts=texts,
+        directed=_directed(texts),
+        scene_state=SceneState(
+            location="vehicle interior",
+            bgm_mood="winter_quiet",
+            ambience=None,
+        ),
+        available_ambience={"rain_on_window", "ocean_shore"},
+    )
+    assert assigned[0].scene_bgm_mood == "winter_quiet"
+    assert assigned[1].scene_bgm_mood == "winter_quiet"
+    assert assigned[3].scene_bgm_mood == "court_intrigue"
+    assert assigned[3].scene_bgm_mood != "farewell"
+    assert all(line.scene_ambience is None for line in assigned)
+
+
+def test_unavailable_ambience_is_left_empty() -> None:
+    bgm, ambience = persisted_audio_drama_scene_tags(
+        soundscape_mode="audio_drama",
+        scene_bgm_mood="winter_quiet",
+        scene_ambience="street_traffic",
+        available_ambience={"rain_on_window", "ocean_shore"},
+    )
+    assert bgm == "winter_quiet"
+    assert ambience is None
+
+    rain_bgm, rain_amb = persisted_audio_drama_scene_tags(
+        soundscape_mode="audio_drama",
+        scene_bgm_mood="calm_reflection",
+        scene_ambience="rain_on_window",
+        available_ambience={"rain_on_window", "ocean_shore"},
+    )
+    assert rain_bgm == "calm_reflection"
+    assert rain_amb == "rain_on_window"
+
+
+def test_live_like_storage_lists_only_present_ambience(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from app.services.director.soundscape import available_ambience_tags
+
+    storage = LocalDiskStorageBackend(tmp_path / "r2")
+    storage.put_bytes("sound_vault/ambience/rain_on_window.wav", b"RAIN", content_type="audio/wav")
+    storage.put_bytes("sound_vault/ambience/ocean_shore.wav", b"OCEAN", content_type="audio/wav")
+    assert available_ambience_tags(storage) == frozenset({"rain_on_window", "ocean_shore"})

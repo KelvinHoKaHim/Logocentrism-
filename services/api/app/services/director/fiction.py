@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Literal
 
 from app.services.director.schemas import (
@@ -127,11 +127,14 @@ def _normalize_speaker_name(raw_name: str) -> str:
     return stripped
 
 
-def _build_fiction_prefix(character_bible: list[NewCharacterEntry]) -> str:
+def _build_fiction_prefix(
+    character_bible: list[NewCharacterEntry],
+    *,
+    available_ambience: Collection[str] | None = None,
+) -> str:
     bible_json = json.dumps([c.model_dump() for c in character_bible], ensure_ascii=False)
-    return (
-        f"{_FICTION_SYSTEM_PREFIX}\n\n{catalog_prompt_block()}\n\nCHARACTER BIBLE:\n{bible_json}"
-    )
+    catalog = catalog_prompt_block(available_ambience=available_ambience)
+    return f"{_FICTION_SYSTEM_PREFIX}\n\n{catalog}\n\nCHARACTER BIBLE:\n{bible_json}"
 
 
 def _build_fiction_user_prompt(
@@ -386,6 +389,7 @@ async def direct_fiction_book(
     llm_mode: Literal["mock", "qwen", "openrouter"] = "mock",
     chunk_size: int = 25,
     overlap_size: int = 12,
+    available_ambience: Collection[str] | None = None,
 ) -> FictionBookDirectResult:
     """Run whole-book Fiction directing pass with sliding windows and alias reconciliation."""
     chapter_outputs: dict[int, list[FictionDirectedLine]] = {}
@@ -417,7 +421,10 @@ async def direct_fiction_book(
                     cantonese_register=cantonese_register,
                 )
             else:
-                static_prefix = _build_fiction_prefix(list(known_characters.values()))
+                static_prefix = _build_fiction_prefix(
+                    list(known_characters.values()),
+                    available_ambience=available_ambience,
+                )
                 user_prompt = _build_fiction_user_prompt(
                     chunk,
                     chapter_index=chapter_index,
@@ -479,6 +486,7 @@ async def direct_fiction_book(
                 directed=chunk_directed,
                 scene_state=output.scene_state,
                 prior_state=scene_state,
+                available_ambience=available_ambience,
             )
             for idx, directive in zip(expected_indices, chunk_directed, strict=True):
                 directed_for_chapter.append(directive)

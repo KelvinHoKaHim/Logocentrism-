@@ -400,6 +400,16 @@ async def test_re_stitch_loads_repeated_scene_assets_once(tmp_path: Path) -> Non
                 )
             await session.commit()
 
+            storage.put_bytes(
+                "sound_vault/bgm/noir_tension.wav",
+                generate_placeholder_wav(duration_ms=32000, seed=1, asset_type="bgm"),
+                content_type="audio/wav",
+            )
+            storage.put_bytes(
+                "sound_vault/ambience/rain_on_window.wav",
+                generate_placeholder_wav(duration_ms=30000, seed=2, asset_type="ambience"),
+                content_type="audio/wav",
+            )
             storage.get_keys.clear()
             manifest = await re_stitch_chapter(session, chapter.id, storage)
             await session.commit()

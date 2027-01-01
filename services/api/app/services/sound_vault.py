@@ -112,6 +112,9 @@ async def resolve_vault_asset(
 
     if best is not None:
         if not storage.object_exists(best.r2_wav_key):
+            # Live ambience beds are incomplete; never invent a placeholder WAV.
+            if asset_type == "ambience":
+                return None
             storage.put_bytes(
                 best.r2_wav_key,
                 generate_placeholder_wav(
