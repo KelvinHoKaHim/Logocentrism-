@@ -256,6 +256,23 @@ async def test_fiction_colloquial_dialogue_yue_overrides_dialogue_only() -> None
     assert "我哋" in directed[1].spoken_text_override
     assert directed[2].speaker == "Narrator"
     assert directed[2].spoken_text_override is None
+    assert "广东话" in directed[1].style_prompt
+
+
+async def test_fiction_literary_yue_keeps_written_wording_and_locks_reading() -> None:
+    source = "怎么怎么怎么为什么为什么为什么BLABLABLABLA……"
+    lines = split_chapter_into_lines(source, primary_lang="yue")
+    result = await direct_fiction_book(
+        [(0, "第一章", lines)],
+        primary_lang="yue",
+        cantonese_register="literary_yue",
+        llm_mode="mock",
+    )
+    directed = result.chapter_lines[0]
+    assert directed[0].spoken_text_override is None
+    assert "广东话" in directed[0].style_prompt
+    assert "书面语朗读" in directed[0].style_prompt
+    assert directed[0].scene_bgm_mood in {"noir_tension", "calm_reflection"}
 
 
 async def test_fiction_sfx_budget_caps_cues_per_50_lines() -> None:

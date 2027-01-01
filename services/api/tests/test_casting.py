@@ -84,24 +84,40 @@ def test_auto_cast_gives_distinct_voices_to_narrator_and_co_occurring_leads() ->
         co_occurring_pairs=pairs,
     )
     by_name = {a.canonical_name: a for a in assignments}
+    by_id = {v.id: v for v in voices}
 
-    # Narrator, Julian, and Mei MUST receive 3 distinct voices
-    chosen = {
-        by_name["Narrator"].assigned_voice_id,
-        by_name["Julian Vance"].assigned_voice_id,
-        by_name["Mei"].assigned_voice_id,
-    }
-    assert len(chosen) == 3
+    # Only two starter voices speak Cantonese, so co-occurring leads cannot all clone.
+    cloned_ids = [
+        assignment.assigned_voice_id
+        for assignment in assignments
+        if assignment.assigned_voice_id is not None
+    ]
+    assert len(cloned_ids) == len(set(cloned_ids))
+    designed = [a for a in assignments if a.assigned_voice_id is None]
+    assert designed
+    for assignment in designed:
+        assert assignment.voice_design_prompt is not None
+        assert "广东话" in assignment.voice_design_prompt
+        assert "Voice Design" in assignment.match_reason
 
-    # Verify match reasons are non-empty and descriptive
     for assignment in assignments:
+        if assignment.assigned_voice_id is None:
+            continue
+        voice = by_id[assignment.assigned_voice_id]
+        assert "yue" in voice.profile_json["languages_detected"]
+        assert voice.name not in {"Mingxuan Zhou (周明軒)", "Arthur Pendelton"}
         assert assignment.match_reason.startswith("Matched ")
         assert len(assignment.match_reason) > 15
 
-    # Verify language-appropriate gender selection for Mei (young HK female)
-    mei_voice = next(v for v in voices if v.id == by_name["Mei"].assigned_voice_id)
-    assert mei_voice.profile_json["gender"] == "female"
-    assert "yue" in mei_voice.profile_json["languages_detected"]
+    # Mei is processed after the two Cantonese starters are taken by co-occurring leads.
+    mei_assignment = by_name["Mei"]
+    if mei_assignment.assigned_voice_id is None:
+        assert mei_assignment.voice_design_prompt is not None
+        assert "广东话" in mei_assignment.voice_design_prompt
+    else:
+        mei_voice = next(v for v in voices if v.id == mei_assignment.assigned_voice_id)
+        assert mei_voice.profile_json["gender"] == "female"
+        assert "yue" in mei_voice.profile_json["languages_detected"]
 
 
 def test_auto_cast_falls_back_to_voice_design_for_minors_when_tab1_exhausted() -> None:
@@ -129,3 +145,48 @@ def test_auto_cast_falls_back_to_voice_design_for_minors_when_tab1_exhausted() -
     assert designed
     assert all(a.voice_design_prompt for a in designed)
     assert any("Voice Design" in a.match_reason for a in designed)
+
+
+def test_auto_cast_yue_book_never_assigns_mandarin_or_english_clones() -> None:
+    voices = _starter_mock_voices()
+    narrator = _MockCharacter(
+        id=uuid.uuid4(),
+        canonical_name="Narrator",
+        is_narrator=True,
+        line_count=40,
+        vocal_traits_json={"gender": "male", "delivery_style": "editorial"},
+    )
+    jiang = _MockCharacter(
+        id=uuid.uuid4(),
+        canonical_name="蒋丞",
+        is_narrator=False,
+        line_count=30,
+        vocal_traits_json={"gender": "male", "age_group": "young"},
+    )
+    phone = _MockCharacter(
+        id=uuid.uuid4(),
+        canonical_name="电话男声",
+        is_narrator=False,
+        line_count=4,
+        vocal_traits_json={"gender": "male", "age_group": "mature"},
+    )
+    assignments = auto_cast_book(
+        [narrator, jiang, phone],
+        voices,
+        primary_lang="yue",
+        co_occurring_pairs=extract_co_occurring_pairs(
+            [[narrator.id, jiang.id, phone.id, jiang.id]]
+        ),
+    )
+    by_id = {v.id: v for v in voices}
+    for assignment in assignments:
+        if assignment.assigned_voice_id is None:
+            assert assignment.voice_design_prompt is not None
+            assert "广东话" in assignment.voice_design_prompt
+            continue
+        langs = by_id[assignment.assigned_voice_id].profile_json["languages_detected"]
+        assert "yue" in langs
+        assert by_id[assignment.assigned_voice_id].name not in {
+            "Mingxuan Zhou (周明軒)",
+            "Arthur Pendelton",
+        }

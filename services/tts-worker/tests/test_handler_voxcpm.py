@@ -175,9 +175,18 @@ def test_compose_target_text_wraps_style_and_voice_design() -> None:
         "你好，呢個係有聲書工作室嘅現場語音測試。",
         style_prompt="(平穩、清晰、自然)",
         mode="clone",
+        lang="yue",
     )
-    assert yue.startswith("(平穩、清晰、自然)")
+    assert yue.startswith("(广东话，平穩、清晰、自然)")
     assert yue.endswith("你好，呢個係有聲書工作室嘅現場語音測試。")
+    literary = worker_handler.compose_target_text(
+        "怎么怎么怎么为什么为什么为什么",
+        style_prompt="(广东话，书面语朗读, calm)",
+        mode="clone",
+        lang="yue",
+    )
+    assert literary.startswith("(广东话，书面语朗读, calm)")
+    assert "怎么怎么怎么为什么为什么为什么" in literary
     unstyled = worker_handler.compose_target_text(
         "The quick brown fox jumps over the lazy dog near the riverbank.",
         style_prompt="",
@@ -368,7 +377,10 @@ def test_nanovllm_engine_default_style_is_control_prefix_not_hifi(tmp_path: Path
         )
         call = server.generate_calls[0]
         inner = style[1:-1]
-        assert call["target_text"] == f"({inner}){text}"
+        if lang == "yue":
+            assert call["target_text"] == f"(广东话，{inner}){text}"
+        else:
+            assert call["target_text"] == f"({inner}){text}"
         assert call["prompt_latents"] is None
         assert call["prompt_text"] == ""
         assert call["ref_audio_latents"]

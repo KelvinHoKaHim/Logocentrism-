@@ -1,0 +1,124 @@
+"""Prepare spoken text, language, and VoxCPM style before synthesis."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+_CJK_RE = re.compile(r"[\u3400-\u9FFF]")
+_ALL_CAPS_LATIN_RE = re.compile(r"[A-Z]{2,}")
+_YUE_LOCK_MARKERS = ("广东话", "廣東話", "粤语", "粵語", "cantonese")
+_LITERARY_MARKERS = ("书面语", "書面語", "literary")
+
+
+def speak_latin_runs_as_words(text: str) -> str:
+    """Keep original letters but stop TTS from spelling ALL-CAPS Latin tokens.
+
+    Display text stays unchanged; this only affects the spoken string sent to TTS.
+    """
+
+    def _lower(match: re.Match[str]) -> str:
+        return match.group(0).lower()
+
+    return _ALL_CAPS_LATIN_RE.sub(_lower, text)
+
+
+def resolve_tts_lang(
+    *,
+    lang_hint: str,
+    primary_lang: str,
+    spoken_text: str,
+) -> str:
+    """Choose the synthesis language for a directed line."""
+    hint = (lang_hint or "").strip().lower()
+    primary = (primary_lang or "").strip().lower()
+    if hint == "en" and not _CJK_RE.search(spoken_text):
+        return "en"
+    if primary == "yue" and (_CJK_RE.search(spoken_text) or hint in {"yue", "zh", "mixed"}):
+        return "yue"
+    if hint in {"en", "zh", "yue"}:
+        return hint
+    if hint == "mixed":
+        return "yue" if primary == "yue" else "zh"
+    return primary if primary in {"en", "zh", "yue"} else "en"
+
+
+def lock_cantonese_style(
+    style_prompt: str,
+    *,
+    cantonese_register: str | None,
+    lang: str,
+) -> str:
+    """Ensure VoxCPM style asks for Cantonese without rewriting the book text."""
+    if lang != "yue":
+        return style_prompt
+    raw = (style_prompt or "").strip() or "(calm, measured, natural)"
+    inner = raw[1:-1].strip() if raw.startswith("(") and raw.endswith(")") else raw
+    lowered = inner.lower()
+    literary = (cantonese_register or "literary_yue") == "literary_yue"
+    has_yue = any(marker in inner or marker in lowered for marker in _YUE_LOCK_MARKERS)
+    has_literary = any(marker in inner or marker in lowered for marker in _LITERARY_MARKERS)
+    prefix_parts: list[str] = []
+    if not has_yue:
+        prefix_parts.append("广东话")
+    if literary and not has_literary:
+        prefix_parts.append("书面语朗读")
+    if not prefix_parts:
+        locked = inner
+    elif inner:
+        locked = "，".join(prefix_parts) + "，" + inner
+    else:
+        locked = "，".join(prefix_parts)
+    return f"({locked})"
+
+
+def voice_supports_yue(profile_json: dict[str, Any] | None) -> bool:
+    langs = (profile_json or {}).get("languages_detected") or []
+    return "yue" in {str(item).lower() for item in langs}
+
+
+def cantonese_voice_design_prompt(
+    *,
+    existing: str | None,
+    gender: str | None = None,
+    age_group: str | None = None,
+) -> str:
+    """Voice Design prompt that keeps a Cantonese delivery without a Mandarin clone."""
+    base = (existing or "").strip()
+    if base.startswith("(") and base.endswith(")"):
+        base = base[1:-1].strip()
+    bits = ["广东话"]
+    if age_group:
+        bits.append(str(age_group).replace("_", " "))
+    if gender and gender not in {"neutral", ""}:
+        bits.append(str(gender))
+    if base and "广东话" not in base and "廣東話" not in base:
+        bits.append(base)
+    elif base:
+        return f"({base})" if not base.startswith("(") else base
+    else:
+        bits.append("natural dramatic cadence")
+    return f"({', '.join(bits)})"
+
+
+def prepare_line_for_tts(
+    *,
+    spoken_text: str,
+    style_prompt: str,
+    lang_hint: str,
+    primary_lang: str,
+    cantonese_register: str | None,
+) -> tuple[str, str, str]:
+    """Return (tts_text, tts_lang, tts_style) for one directed line."""
+    text = speak_latin_runs_as_words(spoken_text.strip())
+    lang = resolve_tts_lang(
+        lang_hint=lang_hint,
+        primary_lang=primary_lang,
+        spoken_text=spoken_text,
+    )
+    style = lock_cantonese_style(
+        style_prompt,
+        cantonese_register=cantonese_register,
+        lang=lang,
+    )
+    return text, lang, style

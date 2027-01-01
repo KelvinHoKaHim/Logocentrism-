@@ -34,10 +34,11 @@ MASTER_SAMPLE_RATE = 32_000
 TARGET_LUFS = -19.0
 CEILING_DBTP = -1.5
 ROOM_TONE_DBFS = -65.0
-AAC_BITRATE = "80k"
+AAC_BITRATE = "96k"
 SFX_UNDER_DB = -14.0
 # Target BGM+ambience RMS relative to voice RMS while speech is present (spec: -22 to -26 dB).
-BGM_DUCK_DB = -24.0
+# Use the louder end of that range so the underscore stays audible on small speakers.
+BGM_DUCK_DB = -22.0
 # Pause swell on the already-matched bed (spec: +4 to +6 dB).
 BGM_PAUSE_SWELL_DB = 5.0
 # Keep ambience a touch quieter than music, matching the old 0.12/0.18 mix ratio.
@@ -339,6 +340,16 @@ def _build_continuous_bed(
     return stem
 
 
+def _underscore_presence(bed: np.ndarray, sample_rate: int) -> np.ndarray:
+    """Lift muffled low drones into a midrange band that small speakers can reproduce."""
+    if bed.size < 16:
+        return bed
+    kernel = min(128, max(16, sample_rate // 400))
+    low = np.convolve(bed.astype(np.float64), np.ones(kernel) / kernel, mode="same")
+    present = bed.astype(np.float64) + 0.55 * (bed.astype(np.float64) - low)
+    return present.astype(np.float32)
+
+
 def _match_bed_under_voice(
     bed: np.ndarray,
     voice: np.ndarray,
@@ -468,6 +479,7 @@ def mix_chapter_pcm(
     bgm_stem: np.ndarray | None = None
     if soundscape_mode == "audio_drama":
         bgm_stem = _build_continuous_bed(bgm_regions, mixed.size, sample_rate)
+        bgm_stem = _underscore_presence(bgm_stem, sample_rate)
         bgm_stem = _match_bed_under_voice(bgm_stem, voice_pcm, speaking)
         swell = 10.0 ** (BGM_PAUSE_SWELL_DB / 20.0)
         envelope = np.where(speaking > 0.5, 1.0, swell).astype(np.float32)
@@ -579,7 +591,10 @@ async def re_stitch_chapter(
     book = await session.get(Book, chapter.book_id)
     soundscape_mode = book.soundscape_mode if book is not None else "clean"
     if soundscape_mode == "audio_drama":
+        from app.db.seed import refresh_underscore_bgm_wavs
         from app.services.sound_vault import resolve_vault_asset
+
+        refresh_underscore_bgm_wavs(storage)
 
         wav_by_key: dict[str, bytes] = {}
         asset_by_query: dict[tuple[str, str | None], SoundVaultAsset | None] = {}

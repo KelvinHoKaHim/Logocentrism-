@@ -75,10 +75,13 @@ def _score_voice(
         score += 40.0
         reasons.append(f"native/fluent in {primary_lang}")
     elif primary_lang == "yue" and "zh" in langs:
-        score += 12.0
-        reasons.append("Chinese-compatible fallback")
+        # Mandarin clones pull VoxCPM toward Mandarin even with a Cantonese style lock.
+        score -= 35.0
+        reasons.append("Mandarin voice rejected for Cantonese book")
     else:
-        score -= 20.0
+        score -= 40.0
+        if primary_lang == "yue":
+            reasons.append("non-Cantonese voice rejected")
 
     desired_gender = str(traits.get("gender") or "").lower()
     voice_gender = str(profile.get("gender") or "").lower()
@@ -120,15 +123,25 @@ def _score_voice(
     return score, reasons
 
 
-def _design_prompt_for(character: CastableCharacter) -> str:
+def _voice_speaks_yue(voice: CastableVoice) -> bool:
+    langs = (voice.profile_json or {}).get("languages_detected") or []
+    return "yue" in {str(item).lower() for item in langs}
+
+
+def _design_prompt_for(character: CastableCharacter, *, primary_lang: str = "en") -> str:
     existing = getattr(character, "voice_design_prompt", None)
     if isinstance(existing, str) and existing.strip():
-        return existing.strip()
+        prompt = existing.strip()
+        if primary_lang == "yue" and "广东话" not in prompt and "廣東話" not in prompt:
+            inner = prompt[1:-1] if prompt.startswith("(") and prompt.endswith(")") else prompt
+            return f"(广东话, {inner})"
+        return prompt
     traits = character.vocal_traits_json or {}
     gender = str(traits.get("gender") or "neutral")
     age = str(traits.get("age_group") or "adult")
     tags = ", ".join(str(t) for t in (traits.get("timbre_tags") or [])[:3]) or "distinct"
-    return f"({age} {gender} voice, {tags} timbre, natural cadence)"
+    dialect = "广东话, " if primary_lang == "yue" else ""
+    return f"({dialect}{age} {gender} voice, {tags} timbre, natural cadence)"
 
 
 def auto_cast_book(
@@ -156,7 +169,7 @@ def auto_cast_book(
 
     for char in ordered_chars:
         if exhausted:
-            prompt = _design_prompt_for(char)
+            prompt = _design_prompt_for(char, primary_lang=primary_lang)
             assignments.append(
                 CastAssignment(
                     character_id=char.id,
@@ -175,23 +188,33 @@ def auto_cast_book(
 
         # When all remaining voices conflict with co-occurring leads, use Voice Design
         # for low-line-count minor characters.
+        pool = [v for v in voices if primary_lang != "yue" or _voice_speaks_yue(v)]
         unused_nonconflicting = [
-            v for v in voices if usage_counts[v.id] == 0 and v.id not in conflicting_voice_ids
+            v for v in pool if usage_counts[v.id] == 0 and v.id not in conflicting_voice_ids
         ]
-        if (
+        yue_pool_exhausted = (
+            primary_lang == "yue" and not unused_nonconflicting and bool(assigned_by_char)
+        )
+        minor_reserved = (
             not char.is_narrator
             and char.line_count <= MINOR_LINE_THRESHOLD
             and not unused_nonconflicting
             and assigned_by_char
-        ):
-            prompt = _design_prompt_for(char)
+        )
+        if yue_pool_exhausted or minor_reserved:
+            prompt = _design_prompt_for(char, primary_lang=primary_lang)
+            reason = (
+                "Auto Voice Design: no unused Cantonese Tab 1 voice left for this scene."
+                if yue_pool_exhausted
+                else "Auto Voice Design: minor character; Tab 1 voices reserved."
+            )
             assignments.append(
                 CastAssignment(
                     character_id=char.id,
                     canonical_name=char.canonical_name,
                     assigned_voice_id=None,
                     voice_design_prompt=prompt,
-                    match_reason="Auto Voice Design: minor character; Tab 1 voices reserved.",
+                    match_reason=reason,
                 )
             )
             continue
@@ -200,7 +223,13 @@ def auto_cast_book(
         best_score = float("-inf")
         best_reasons: list[str] = []
 
-        for voice in voices:
+        candidate_voices = list(voices)
+        if primary_lang == "yue":
+            yue_voices = [v for v in voices if _voice_speaks_yue(v)]
+            if yue_voices:
+                candidate_voices = yue_voices
+
+        for voice in candidate_voices:
             score, reasons = _score_voice(
                 char,
                 voice,
@@ -213,6 +242,26 @@ def auto_cast_book(
                 best_score = score
                 best_voice = voice
                 best_reasons = reasons
+
+        if best_voice is None or (
+            primary_lang == "yue"
+            and "yue"
+            not in {
+                str(x).lower()
+                for x in (best_voice.profile_json or {}).get("languages_detected") or []
+            }
+        ):
+            prompt = _design_prompt_for(char, primary_lang=primary_lang)
+            assignments.append(
+                CastAssignment(
+                    character_id=char.id,
+                    canonical_name=char.canonical_name,
+                    assigned_voice_id=None,
+                    voice_design_prompt=prompt,
+                    match_reason="Auto Voice Design: no Cantonese Tab 1 voice available.",
+                )
+            )
+            continue
 
         assert best_voice is not None
         assigned_by_char[char.id] = best_voice.id
@@ -234,7 +283,12 @@ def auto_cast_book(
             )
         )
 
-        if all(count > 0 for count in usage_counts.values()) and not char.is_narrator:
+        counted_ids = [v.id for v in voices if primary_lang != "yue" or _voice_speaks_yue(v)]
+        if (
+            counted_ids
+            and all(usage_counts[vid] > 0 for vid in counted_ids)
+            and not char.is_narrator
+        ):
             # Subsequent leftover minors fall back to Voice Design
             remaining = [
                 c for c in ordered_chars if c.id not in assigned_by_char and c.id != char.id

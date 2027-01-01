@@ -584,6 +584,27 @@ def test_format_line_payload_clones_when_lora_key_is_unset() -> None:
     assert payload["style_prompt"] == "(calm, measured, natural)"
 
 
+def test_format_line_payload_voice_design_omits_reference_clone() -> None:
+    voice = VoiceConfig(
+        voice_id=uuid.uuid4(),
+        name="蒋丞",
+        model_type="voice_design",
+        ref_wav_r2_key=None,
+        voice_design_prompt="(广东话, young male voice, natural dramatic cadence)",
+    )
+    payload = format_line_payload(
+        line_id="l-yue",
+        text="怎么怎么怎么为什么为什么为什么blablablabla……",
+        lang="yue",
+        voice_config=voice,
+        style_prompt="(广东话，书面语朗读, tense)",
+    )
+    assert payload["mode"] == "voice_design"
+    assert payload["ref_wav_r2_key"] is None
+    assert payload["lang"] == "yue"
+    assert "广东话" in str(payload["voice_design_prompt"])
+
+
 def test_format_line_payload_omits_hifi_transcript_when_style_present() -> None:
     voice = VoiceConfig(
         voice_id=uuid.uuid4(),

@@ -506,6 +506,43 @@ SOUND_VAULT_SEED: list[dict[str, Any]] = [
 ]
 
 
+def generate_underscore_pcm(
+    duration_ms: int,
+    seed: int,
+    *,
+    sample_rate: int = 32_000,
+) -> Any:
+    """Sustained drone/pad/texture bed: no beat, little or no melody."""
+    import numpy as np
+
+    n = max(sample_rate // 10, int(sample_rate * duration_ms / 1000.0))
+    rng = np.random.default_rng(seed)
+    t = np.linspace(0.0, n / sample_rate, n, endpoint=False, dtype=np.float64)
+    root = 98.0 + (seed % 36)
+    # Slow amplitude drift only; no pulse that could read as a beat.
+    drift = 0.82 + 0.18 * np.sin(2.0 * np.pi * (0.03 + (seed % 5) * 0.007) * t)
+    # Quiet detuned partials so the bed is a pad, not a melody or RPG cue.
+    pad = 0.035 * np.sin(2.0 * np.pi * root * t)
+    pad += 0.028 * np.sin(2.0 * np.pi * (root * 1.498) * t + 0.4)
+    pad += 0.022 * np.sin(2.0 * np.pi * (root * 2.01) * t + 1.1)
+    pad += 0.018 * np.sin(2.0 * np.pi * (root * 2.99) * t + 0.7)
+    noise = rng.normal(0.0, 1.0, n).astype(np.float64)
+    kernel = np.exp(-np.linspace(0.0, 6.0, 256, dtype=np.float64))
+    kernel /= kernel.sum()
+    tex = np.convolve(noise, kernel, mode="same")
+    # Midrange air so laptop/phone speakers can reproduce the underscore.
+    air_kernel = np.exp(-np.linspace(0.0, 3.0, 48, dtype=np.float64))
+    air_kernel /= air_kernel.sum()
+    air = np.convolve(rng.normal(0.0, 1.0, n).astype(np.float64), air_kernel, mode="same")
+    samples = (pad * drift + 0.16 * tex + 0.05 * air).astype(np.float32)
+    fade = min(n // 8, sample_rate)
+    if fade > 1:
+        samples[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
+        samples[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+    peak = float(np.max(np.abs(samples))) or 1.0
+    return (samples * (0.28 / peak)).astype(np.float32)
+
+
 def placeholder_sound_vault_wav(asset_type: str, duration_ms: int, seed: int) -> bytes:
     """Generate a local mock bed/foley WAV. Never overwrites live R2 objects."""
     import io
@@ -516,23 +553,27 @@ def placeholder_sound_vault_wav(asset_type: str, duration_ms: int, seed: int) ->
     sample_rate = 32_000
     n = max(sample_rate // 10, int(sample_rate * duration_ms / 1000.0))
     rng = np.random.default_rng(seed)
-    t = np.linspace(0.0, n / sample_rate, n, endpoint=False, dtype=np.float32)
     if asset_type == "bgm":
-        freq = 90.0 + (seed % 80)
-        samples = 0.07 * np.sin(2.0 * np.pi * freq * t)
-        samples += 0.03 * np.sin(2.0 * np.pi * (freq * 2.0) * t)
+        samples = generate_underscore_pcm(duration_ms, seed, sample_rate=sample_rate)
     elif asset_type == "ambience":
         samples = 0.035 * rng.normal(0.0, 1.0, n).astype(np.float32)
+        fade = min(n // 8, sample_rate)
+        if fade > 1:
+            samples[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
+            samples[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
     else:
         env = np.exp(-np.linspace(0.0, 6.0, n, dtype=np.float32))
         samples = 0.18 * rng.normal(0.0, 1.0, n).astype(np.float32) * env
-    fade = min(n // 8, sample_rate)
-    if fade > 1:
-        samples[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
-        samples[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+        fade = min(n // 8, sample_rate)
+        if fade > 1:
+            samples[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
+            samples[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
     buf = io.BytesIO()
     sf.write(buf, samples.astype(np.float32), sample_rate, format="WAV", subtype="PCM_16")
     return buf.getvalue()
+
+
+_UNDERSCORE_BGM_MARKER = "sound_vault/bgm/_underscore_v1"
 
 
 def write_missing_sound_vault_wavs(storage: Any) -> int:
@@ -549,6 +590,27 @@ def write_missing_sound_vault_wavs(storage: Any) -> int:
         )
         storage.put_bytes(key, wav, content_type="audio/wav")
         written += 1
+    written += refresh_underscore_bgm_wavs(storage)
+    return written
+
+
+def refresh_underscore_bgm_wavs(storage: Any) -> int:
+    """Replace catalog BGM beds with ambient underscore. Never touches voice WAVs."""
+    if storage.object_exists(_UNDERSCORE_BGM_MARKER):
+        return 0
+    written = 0
+    for idx, entry in enumerate(SOUND_VAULT_SEED):
+        if str(entry["asset_type"]) != "bgm":
+            continue
+        key = str(entry["r2_wav_key"])
+        wav = placeholder_sound_vault_wav(
+            "bgm",
+            int(entry["duration_ms"]),
+            seed=1000 + idx,
+        )
+        storage.put_bytes(key, wav, content_type="audio/wav")
+        written += 1
+    storage.put_bytes(_UNDERSCORE_BGM_MARKER, b"underscore-v1", content_type="text/plain")
     return written
 
 
@@ -607,6 +669,10 @@ async def seed_sound_vault(session: AsyncSession) -> list[SoundVaultAsset]:
             session.add(asset)
         else:
             asset = existing
+            # Point catalog rows at the underscore beds without touching starter voices.
+            asset.canonical_tag = str(entry["canonical_tag"])
+            asset.mood_or_category = str(entry["mood_or_category"])
+            asset.tags = list(entry["tags"])
         assets.append(asset)
     await session.flush()
     return assets
