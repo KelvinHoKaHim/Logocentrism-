@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
-from pydantic.json_schema import SkipJsonSchema
 
 SfxTiming = Literal["before", "after", "under"]
 SFX_MAX_PER_50_LINES = 4
@@ -67,9 +66,9 @@ class FictionDirectedLine(BaseModel):
     pause_after_ms: int = Field(default=450, ge=200, le=1500)
     sfx_cue: SfxCue | None = None
     spoken_text_override: str | None = None
-    # Copied from chunk scene_state after directing; omitted from the LLM JSON schema.
-    scene_bgm_mood: SkipJsonSchema[str | None] = None
-    scene_ambience: SkipJsonSchema[str | None] = None
+    # Per-line catalog tags so music can change inside a directing chunk.
+    scene_bgm_mood: str | None = None
+    scene_ambience: str | None = None
 
     @field_validator("style_prompt")
     @classmethod

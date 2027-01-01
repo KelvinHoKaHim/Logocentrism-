@@ -37,10 +37,14 @@ Rules:
 4. Emit natural-language style_prompt in parentheses for VoxCPM 2 (never emotion slots).
 5. Budget sfx_cue: at most 4 cues per 50 lines. Use null when no SFX is needed.
 6. Include scene_state.bgm_mood and scene_state.ambience for Audio Drama mixing.
+   Also emit scene_bgm_mood and scene_ambience on every directed line.
    Choose tags from the Sound Vault catalog that match the current scene.
    Prefer ambient underscore moods (drones, pads, textures). Avoid RPG battle cues.
    Use rain_on_window only when rain is present. Leave ambience null when no bed fits.
-   Update bgm_mood and ambience when the scene changes, including inside this chunk.
+   Keep the previous line's music while the scene continues, including across chunk
+   boundaries. Change per-line tags when the dramatic situation changes, even if that
+   change happens inside this chunk and even if the line has no stock confrontation
+   keywords such as 对峙.
 7. Set spoken_text_override to null unless cantonese_register == "adapted_yue".
    When adapted_yue, lightly adapt Mandarin function words into natural Cantonese
    (嘅/咗/喺/佢/冇/乜嘢) while preserving display_text off-screen.
@@ -160,7 +164,8 @@ def _build_fiction_user_prompt(
         f"{overlap_lines or '  (start of chapter)'}\n\n"
         f"LAYER 2 — ACTIVE SCENE STATE:\n{scene_state.model_dump_json()}\n\n"
         f"LAYER 3 — ROLLING PLOT SUMMARY:\n{rolling_summary or 'Opening scene.'}\n\n"
-        f"TARGET LINES (output one directive per line_index):\n{target_lines}"
+        f"TARGET LINES (output one directive per line_index, including "
+        f"scene_bgm_mood and scene_ambience):\n{target_lines}"
     )
 
 
@@ -183,6 +188,9 @@ def _mock_direct_fiction_chunk(
             break
 
     directed: list[FictionDirectedLine] = []
+    last_bgm = scene_state.bgm_mood
+    last_amb = scene_state.ambience
+    last_location = None if scene_state.location == "Unknown" else scene_state.location
     for line in chunk:
         text = line.display_text.strip()
         style_prompt = _guess_style_prompt(text)
@@ -265,6 +273,17 @@ def _mock_direct_fiction_chunk(
         elif "rain" in lowered_text or "雨" in text:
             sfx = SfxCue(sound="footsteps on wet pavement", timing="under")
 
+        inferred_line = infer_scene_soundscape(
+            text,
+            prior_bgm=last_bgm,
+            prior_ambience=last_amb,
+            prior_location=last_location,
+        )
+        last_bgm = inferred_line.bgm_mood
+        last_amb = inferred_line.ambience
+        if inferred_line.location:
+            last_location = inferred_line.location
+
         directed.append(
             FictionDirectedLine(
                 line_index=line.line_index,
@@ -273,26 +292,21 @@ def _mock_direct_fiction_chunk(
                 pause_after_ms=650 if "tense" in style_prompt else 450,
                 sfx_cue=sfx,
                 spoken_text_override=override,
+                scene_bgm_mood=inferred_line.bgm_mood,
+                scene_ambience=inferred_line.ambience,
             )
         )
 
     tension: Literal["low", "medium", "high"] = (
         "high" if any("tense" in d.style_prompt for d in directed) else "low"
     )
-    chunk_text = " ".join(line.display_text for line in chunk)
-    inferred = infer_scene_soundscape(
-        chunk_text,
-        prior_bgm=scene_state.bgm_mood,
-        prior_ambience=scene_state.ambience,
-        prior_location=None if scene_state.location == "Unknown" else scene_state.location,
-    )
     updated_state = SceneState(
-        location=inferred.location or scene_state.location or "Unknown",
+        location=last_location or scene_state.location or "Unknown",
         pov_character=present[0] if present else "Narrator",
         characters_present=present,
         scene_tension=tension,
-        bgm_mood=inferred.bgm_mood,
-        ambience=inferred.ambience,
+        bgm_mood=last_bgm or scene_state.bgm_mood,
+        ambience=last_amb,
     )
     return FictionChunkOutput(
         scene_state=updated_state,

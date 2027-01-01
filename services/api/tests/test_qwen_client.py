@@ -310,6 +310,8 @@ def test_adapt_schema_for_strict_provider_requires_properties() -> None:
         "pause_after_ms",
         "sfx_cue",
         "spoken_text_override",
+        "scene_bgm_mood",
+        "scene_ambience",
     }
     # Application model still accepts omitted defaulted fields.
     parsed = FictionChunkOutput.model_validate(

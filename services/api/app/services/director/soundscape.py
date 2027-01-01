@@ -172,16 +172,22 @@ def catalog_prompt_block(*, available_ambience: Collection[str] | None = None) -
     if not amb_lines:
         ambience_header += "- (none available; leave ambience null)\n"
     return (
-        "SOUND VAULT BGM CATALOG (scene_state.bgm_mood MUST be one of these tags):\n"
+        "SOUND VAULT BGM CATALOG (scene_state.bgm_mood and each line's scene_bgm_mood "
+        "MUST be one of these tags):\n"
         + "\n".join(bgm_lines)
         + "\n"
-        + ambience_header
+        + ambience_header.replace(
+            "scene_state.ambience",
+            "scene_state.ambience and each line's scene_ambience",
+        )
         + "\n".join(amb_lines)
-        + "\nMatch music and ambience to the current scene. Use rain_on_window only when "
-        "rain is present. Use noir_tension only for noir, crime, or horror dread. "
-        "Leave ambience null when no matching bed is available. "
-        "When the location, weather, or dramatic situation changes, update bgm_mood and "
-        "ambience even if that change happens inside the current chunk."
+        + "\nMatch music and ambience to the current scene. Emit scene_bgm_mood and "
+        "scene_ambience on every directed line. Keep the previous line's tags while the "
+        "scene continues, including across chunk boundaries. Change those tags when the "
+        "location, weather, or dramatic situation changes, even if that change happens "
+        "inside the current chunk and even if the line has no stock confrontation keywords. "
+        "Use rain_on_window only when rain is present. Use noir_tension only for noir, "
+        "crime, or horror dread. Leave ambience null when no matching bed is available."
     )
 
 
@@ -371,38 +377,31 @@ def infer_scene_soundscape(
     return SceneSoundscape(bgm_mood=bgm, ambience=ambience, location=location)
 
 
-def _bgm_fits_scene(tag: str, window: str, *, carried_bgm: str | None) -> bool:
-    if tag == NOIR_BGM and not scene_has_noir(window):
-        return False
-    if tag == FAREWELL_BGM and not scene_has_farewell(window):
-        return False
-    if tag == CONFRONT_BGM and not scene_has_confrontation(window) and carried_bgm != CONFRONT_BGM:
-        return False
-    return True
+def _fallback_bgm(rolling: str, carried_bgm: str | None) -> str:
+    if carried_bgm and carried_bgm != NOIR_BGM:
+        return carried_bgm
+    if _SNOW_RE.search(rolling or ""):
+        return "winter_quiet"
+    return DEFAULT_BGM_MOOD
 
 
-def _ambience_fits_scene(tag: str | None, window: str) -> bool:
-    if tag == RAIN_AMBIENCE and not scene_has_rain(window):
-        return False
-    windy = _WIND_RE.search(window) is not None
-    snowy = _SNOW_RE.search(window) is not None
-    if tag == "wind_in_trees" and not windy and not snowy:
-        return False
-    return True
+def _guard_bgm(tag: str | None, rolling: str, *, carried_bgm: str | None) -> str:
+    chosen = tag or carried_bgm or DEFAULT_BGM_MOOD
+    if chosen == NOIR_BGM and not scene_has_noir(rolling):
+        return _fallback_bgm(rolling, carried_bgm)
+    return chosen
 
 
-def _scene_changed(line_text: str, inferred: SceneSoundscape, carried_location: str | None) -> bool:
-    if inferred.location and carried_location and inferred.location != carried_location:
-        return True
-    if (
-        scene_has_confrontation(line_text)
-        or scene_has_rain(line_text)
-        or _SNOW_RE.search(line_text)
-    ):
-        return True
-    if scene_has_farewell(line_text):
-        return True
-    return False
+def _guard_ambience(
+    tag: str | None,
+    rolling: str,
+    *,
+    available_ambience: Collection[str] | None,
+) -> str | None:
+    ambience = tag
+    if ambience == RAIN_AMBIENCE and not scene_has_rain(rolling):
+        ambience = None
+    return _filter_available_ambience(ambience, available_ambience)
 
 
 def apply_line_soundscapes(
@@ -413,81 +412,66 @@ def apply_line_soundscapes(
     prior_state: SceneState | None = None,
     available_ambience: Collection[str] | None = None,
 ) -> tuple[list[FictionDirectedLine], SceneState]:
-    """Keep fitting director catalog tags; infer only as fallback or scene-change aid."""
+    """Keep director catalog tags; carry continuing-scene music across lines and chunks."""
     prior = prior_state or SceneState()
     assigned: list[FictionDirectedLine] = []
-    director_bgm = normalize_bgm_tag(scene_state.bgm_mood) or normalize_bgm_tag(prior.bgm_mood)
-    director_amb = normalize_ambience_tag(
-        scene_state.ambience if scene_state.ambience is not None else prior.ambience
+    chunk_bgm = normalize_bgm_tag(scene_state.bgm_mood)
+    chunk_amb = normalize_ambience_tag(scene_state.ambience)
+    last_bgm = normalize_bgm_tag(prior.bgm_mood)
+    last_amb = _filter_available_ambience(
+        normalize_ambience_tag(prior.ambience),
+        available_ambience,
     )
-    last_bgm = director_bgm
-    last_amb = _filter_available_ambience(director_amb, available_ambience)
     last_location = (
-        scene_state.location
-        if scene_state.location and scene_state.location != "Unknown"
-        else (prior.location if prior.location != "Unknown" else None)
+        prior.location
+        if prior.location and prior.location != "Unknown"
+        else (
+            scene_state.location
+            if scene_state.location and scene_state.location != "Unknown"
+            else None
+        )
     )
     history: list[str] = []
 
     for text, directive in zip(line_texts, directed, strict=True):
         history.append(text)
         rolling = " ".join(history[-4:])
-        inferred = infer_scene_soundscape(
-            rolling or text,
-            prior_bgm=last_bgm,
-            prior_ambience=last_amb,
-            prior_location=last_location,
-        )
-        line_bgm = normalize_bgm_tag(directive.scene_bgm_mood) or director_bgm
-        line_amb = normalize_ambience_tag(
-            directive.scene_ambience
-            if directive.scene_ambience is not None
-            else director_amb
-        )
-        changed = _scene_changed(text, inferred, last_location)
+        line_bgm = normalize_bgm_tag(directive.scene_bgm_mood)
+        line_amb_emitted = directive.scene_ambience is not None
+        line_amb = normalize_ambience_tag(directive.scene_ambience)
 
-        if (
-            line_bgm
-            and _bgm_fits_scene(line_bgm, rolling, carried_bgm=last_bgm)
-            and not changed
-        ):
+        if line_bgm:
             bgm = line_bgm
-        elif changed and inferred.bgm_mood:
-            bgm = inferred.bgm_mood
-        elif line_bgm and _bgm_fits_scene(line_bgm, rolling, carried_bgm=last_bgm):
-            bgm = line_bgm
+        elif last_bgm:
+            bgm = last_bgm
+        elif chunk_bgm:
+            bgm = chunk_bgm
         else:
-            bgm = inferred.bgm_mood or last_bgm or DEFAULT_BGM_MOOD
+            bgm = DEFAULT_BGM_MOOD
 
-        if bgm == NOIR_BGM and not scene_has_noir(rolling):
-            bgm = inferred.bgm_mood if inferred.bgm_mood != NOIR_BGM else DEFAULT_BGM_MOOD
-        if bgm == FAREWELL_BGM and not scene_has_farewell(rolling):
-            bgm = inferred.bgm_mood if inferred.bgm_mood != FAREWELL_BGM else DEFAULT_BGM_MOOD
+        # Weather onset fallback only when the director omitted a per-line tag.
+        if line_bgm is None and _SNOW_RE.search(text or ""):
+            bgm = "winter_quiet"
 
-        if (
-            line_amb
-            and _ambience_fits_scene(line_amb, rolling)
-            and not changed
-        ):
+        bgm = _guard_bgm(bgm, rolling, carried_bgm=last_bgm)
+
+        if line_amb_emitted:
             ambience = line_amb
-        elif changed:
-            ambience = inferred.ambience
-        elif line_amb and _ambience_fits_scene(line_amb, rolling):
-            ambience = line_amb
+        elif last_bgm is not None:
+            ambience = last_amb
         else:
-            ambience = inferred.ambience if inferred.ambience is not None else last_amb
-
-        if ambience == RAIN_AMBIENCE and not scene_has_rain(rolling):
-            ambience = None
-        ambience = _filter_available_ambience(ambience, available_ambience)
+            ambience = chunk_amb
+        ambience = _guard_ambience(
+            ambience,
+            rolling,
+            available_ambience=available_ambience,
+        )
 
         assigned.append(
             directive.model_copy(update={"scene_bgm_mood": bgm, "scene_ambience": ambience})
         )
         last_bgm = bgm
         last_amb = ambience
-        if inferred.location:
-            last_location = inferred.location
 
     updated_state = scene_state.model_copy(
         update={
