@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useId } from 'react';
 
 import { supabase } from '@/api/supabase';
 
@@ -16,13 +16,15 @@ export function useRealtimeUpdates(
   onEvent: (event: RealtimeTableEvent) => void,
   enabled: boolean = true,
 ): void {
+  const instanceId = useId();
+
   useEffect(() => {
     if (!enabled || !supabase) {
       return;
     }
 
     const channel = supabase
-      .channel('audiobook-studio-live')
+      .channel(`audiobook-studio-live-${instanceId}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'books' },
@@ -64,5 +66,5 @@ export function useRealtimeUpdates(
     return () => {
       void supabase?.removeChannel(channel);
     };
-  }, [enabled, onEvent]);
+  }, [enabled, instanceId, onEvent]);
 }

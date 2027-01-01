@@ -160,7 +160,7 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
       if (msg.includes('API 401')) {
         notify(
           'Sign in required',
-          'Tap the account icon at the top right of Library to sign in before saving custom voices.',
+          'Tap Sign in at the top of the screen to sign in before saving custom voices.',
         );
         return null;
       }

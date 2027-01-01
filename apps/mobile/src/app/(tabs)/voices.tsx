@@ -5,8 +5,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { apiClient } from '@/api/client';
 import type { VoiceResponse } from '@/api/generated';
+import { useAuth } from '@/auth/AuthProvider';
 import { playPreviewUrl, stopPreviewAudio, unlockPreviewAudio } from '@/audio/webPreviewPlayer';
 import { NewVoiceSheet } from '@/components/NewVoiceSheet';
+import { SignInButton } from '@/components/SignInButton';
 import { VoiceCard } from '@/components/VoiceCard';
 import { VoiceDetailSheet } from '@/components/VoiceDetailSheet';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
@@ -43,6 +45,7 @@ const FILTER_CHIPS: { key: VoiceFilterKey; label: string }[] = [
 
 export default function VoicesScreen() {
   const { colors } = useTheme();
+  const { session } = useAuth();
   const [voices, setVoices] = useState<VoiceResponse[]>([]);
   const [filter, setFilter] = useState<VoiceFilterKey>('all');
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
@@ -59,7 +62,7 @@ export default function VoicesScreen() {
     return () => {
       stopPreviewAudio();
     };
-  }, [loadVoices]);
+  }, [loadVoices, session?.access_token]);
 
   useRealtimeUpdates(
     useCallback(
@@ -152,15 +155,18 @@ export default function VoicesScreen() {
     <SafeAreaView style={[styles.root, { backgroundColor: colors.canvas }]} edges={['top']}>
       <View style={styles.header}>
         <Text style={[CHROME_TYPE.screenTitle, { color: colors.primaryInk }]}>Voices</Text>
-        <Pressable
-          onPress={() => setNewVoiceVisible(true)}
-          style={[styles.newBtn, { backgroundColor: colors.brandAccent }]}
-          accessibilityRole="button"
-          accessibilityLabel="Add new voice"
-        >
-          <Ionicons name="add" size={16} color="#FFFFFF" />
-          <Text style={styles.newBtnText}>New</Text>
-        </Pressable>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <SignInButton />
+          <Pressable
+            onPress={() => setNewVoiceVisible(true)}
+            style={[styles.newBtn, { backgroundColor: colors.brandAccent }]}
+            accessibilityRole="button"
+            accessibilityLabel="Add new voice"
+          >
+            <Ionicons name="add" size={16} color="#FFFFFF" />
+            <Text style={styles.newBtnText}>New</Text>
+          </Pressable>
+        </View>
       </View>
 
       <ScrollView
