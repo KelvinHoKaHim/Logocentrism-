@@ -21,7 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db.models import Book, Chapter, Character, ScriptLine
+from app.db.models import Book, Chapter, Character, ScriptLine, SoundVaultAsset
 from app.services.storage import (
     StorageBackend,
     book_m4b_key,
@@ -461,8 +461,10 @@ def mix_chapter_pcm(
         voice_pcm = generate_room_tone_samples(250, sample_rate=sample_rate, seed=0)
         speaking = np.zeros(int(voice_pcm.size), dtype=np.float32)
         cursor_samples = int(voice_pcm.size)
+    voice_segments.clear()
+    voice_mask.clear()
 
-    mixed = voice_pcm.copy()
+    mixed = voice_pcm
     bgm_stem: np.ndarray | None = None
     if soundscape_mode == "audio_drama":
         bgm_stem = _build_continuous_bed(bgm_regions, mixed.size, sample_rate)
@@ -470,7 +472,7 @@ def mix_chapter_pcm(
         swell = 10.0 ** (BGM_PAUSE_SWELL_DB / 20.0)
         envelope = np.where(speaking > 0.5, 1.0, swell).astype(np.float32)
         bgm_stem *= _smooth_gain_envelope(envelope, sample_rate)
-        mixed = mixed + bgm_stem
+        mixed += bgm_stem
         for at, sfx_pcm, gain in sfx_timeline:
             end = min(mixed.size, at + sfx_pcm.size)
             sl = sfx_pcm[: end - at] * gain
@@ -579,25 +581,37 @@ async def re_stitch_chapter(
     if soundscape_mode == "audio_drama":
         from app.services.sound_vault import resolve_vault_asset
 
+        wav_by_key: dict[str, bytes] = {}
+        asset_by_query: dict[tuple[str, str | None], SoundVaultAsset | None] = {}
+
+        async def _cached_asset(asset_type: str, query: str | None) -> SoundVaultAsset | None:
+            cache_key = (asset_type, query)
+            if cache_key not in asset_by_query:
+                asset_by_query[cache_key] = await resolve_vault_asset(
+                    session, asset_type=asset_type, query=query, storage=storage
+                )
+            return asset_by_query[cache_key]
+
+        def _cached_wav(r2_key: str) -> bytes:
+            cached = wav_by_key.get(r2_key)
+            if cached is None:
+                cached = storage.get_bytes(r2_key)
+                wav_by_key[r2_key] = cached
+            return cached
+
         for item in stitch_inputs:
-            bgm_asset = await resolve_vault_asset(
-                session, asset_type="bgm", query=item.scene_bgm_mood, storage=storage
-            )
-            amb_asset = await resolve_vault_asset(
-                session, asset_type="ambience", query=item.scene_ambience, storage=storage
-            )
+            bgm_asset = await _cached_asset("bgm", item.scene_bgm_mood)
+            amb_asset = await _cached_asset("ambience", item.scene_ambience)
             sfx_query = None
             if item.sfx_cue and item.sfx_cue.get("sound"):
                 sfx_query = str(item.sfx_cue.get("sound"))
-            sfx_asset = await resolve_vault_asset(
-                session, asset_type="sfx", query=sfx_query, storage=storage
-            )
+            sfx_asset = await _cached_asset("sfx", sfx_query)
             if bgm_asset is not None:
-                item.bgm_wav_bytes = storage.get_bytes(bgm_asset.r2_wav_key)
+                item.bgm_wav_bytes = _cached_wav(bgm_asset.r2_wav_key)
             if amb_asset is not None:
-                item.ambience_wav_bytes = storage.get_bytes(amb_asset.r2_wav_key)
+                item.ambience_wav_bytes = _cached_wav(amb_asset.r2_wav_key)
             if sfx_asset is not None:
-                item.sfx_wav_bytes = storage.get_bytes(sfx_asset.r2_wav_key)
+                item.sfx_wav_bytes = _cached_wav(sfx_asset.r2_wav_key)
 
     m4a_bytes, manifest, bgm_m4a = master_chapter_audio(
         chapter_id=chapter.id,
