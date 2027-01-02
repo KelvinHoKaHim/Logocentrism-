@@ -3891,6 +3891,17 @@
               }
             ],
             "title": "Profile Json"
+          },
+          "ref_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref Text"
           }
         },
         "type": "object",
@@ -4201,6 +4212,11 @@
             "type": "integer",
             "title": "Dataset Clip Count",
             "default": 0
+          },
+          "ref_text": {
+            "type": "string",
+            "title": "Ref Text",
+            "default": ""
           },
           "created_at": {
             "type": "string",

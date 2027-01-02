@@ -34,6 +34,7 @@ from app.services.storage import (
     StorageBackend,
     count_voice_dataset_clips,
     voice_dataset_clip_key,
+    voice_dataset_transcript_key,
     voice_emotion_key,
     voice_raw_clip_key,
 )
@@ -50,6 +51,26 @@ from app.tasks.pipeline import (
 )
 
 router = APIRouter(prefix="/v1/voices", tags=["voices"])
+
+
+def _voice_ref_text(voice: Voice) -> str:
+    clips = list(getattr(voice, "emotion_clips", None) or [])
+    for clip in clips:
+        if clip.slot == "neutral" and clip.ref_text:
+            return clip.ref_text
+    if clips and clips[0].ref_text:
+        return clips[0].ref_text
+    return ""
+
+
+async def _load_voice_with_clips(session: AsyncSession, voice_id: uuid.UUID) -> Voice | None:
+    return (
+        await session.execute(
+            select(Voice)
+            .where(Voice.id == voice_id)
+            .options(selectinload(Voice.emotion_clips))
+        )
+    ).scalar_one_or_none()
 
 
 def _serialize_voice(voice: Voice, storage: StorageBackend) -> VoiceResponse:
@@ -70,6 +91,7 @@ def _serialize_voice(voice: Voice, storage: StorageBackend) -> VoiceResponse:
         profile_json=voice.profile_json,
         sample_url=sample_url,
         dataset_clip_count=count_voice_dataset_clips(storage, voice.id),
+        ref_text=_voice_ref_text(voice),
         created_at=voice.created_at,
     )
 
@@ -122,6 +144,7 @@ async def list_voices(
     stmt = (
         select(Voice)
         .where(owner_filter)
+        .options(selectinload(Voice.emotion_clips))
         .order_by(Voice.is_starter.desc(), Voice.created_at.desc())
     )
     if model_type:
@@ -239,11 +262,12 @@ async def create_voice(
         record_user_usage(user_id, tokens=1500)
         await session.commit()
 
-    refreshed = (
-        await session.execute(
-            select(Voice).where(Voice.id == voice_id)
+    refreshed = await _load_voice_with_clips(session, voice_id)
+    if refreshed is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Voice was created but could not be reloaded.",
         )
-    ).scalar_one()
     return _serialize_voice(refreshed, storage)
 
 
@@ -255,11 +279,7 @@ async def update_voice(
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
 ) -> VoiceResponse:
-    voice = (
-        await session.execute(
-            select(Voice).where(Voice.id == voice_id)
-        )
-    ).scalar_one_or_none()
+    voice = await _load_voice_with_clips(session, voice_id)
     if voice is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
     if not voice.is_starter and voice.user_id != user_id:
@@ -272,9 +292,35 @@ async def update_voice(
             voice.profile_json = body.profile_json.model_dump()  # type: ignore[union-attr]
         else:
             voice.profile_json = dict(body.profile_json)
+    if body.ref_text is not None:
+        if voice.is_starter:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Starter voice transcripts cannot be edited.",
+            )
+        edited_ref_text = body.ref_text.strip()
+        neutral_clip = next((clip for clip in voice.emotion_clips if clip.slot == "neutral"), None)
+        if neutral_clip is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Voice has no neutral reference clip to update.",
+            )
+        neutral_clip.ref_text = edited_ref_text
+        transcript_key = voice_dataset_transcript_key(voice.id, 0)
+        if edited_ref_text and (
+            storage.object_exists(transcript_key)
+            or storage.object_exists(voice_dataset_clip_key(voice.id, 0))
+        ):
+            storage.put_bytes(
+                transcript_key,
+                edited_ref_text.encode("utf-8"),
+                content_type="text/plain",
+            )
     await session.commit()
-    await session.refresh(voice)
-    return _serialize_voice(voice, storage)
+    refreshed = await _load_voice_with_clips(session, voice_id)
+    if refreshed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
+    return _serialize_voice(refreshed, storage)
 
 
 @router.put("/{voice_id}/emotions/{slot}", response_model=EmotionClipResponse)
@@ -387,11 +433,7 @@ async def train_voice(
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> VoiceResponse:
-    voice = (
-        await session.execute(
-            select(Voice).where(Voice.id == voice_id)
-        )
-    ).scalar_one_or_none()
+    voice = await _load_voice_with_clips(session, voice_id)
     if voice is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
     if not voice.is_starter and voice.user_id != user_id:
@@ -428,8 +470,10 @@ async def train_voice(
         )
         record_user_usage(user_id, gpu_seconds=600.0)
         await session.commit()
-    await session.refresh(voice)
-    return _serialize_voice(voice, storage)
+    refreshed = await _load_voice_with_clips(session, voice_id)
+    if refreshed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
+    return _serialize_voice(refreshed, storage)
 
 
 @router.post("/{voice_id}/preview", response_model=PreviewVoiceResponse)

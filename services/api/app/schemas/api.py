@@ -91,6 +91,7 @@ class VoiceResponse(BaseModel):
     profile_json: dict[str, Any] = Field(default_factory=dict)
     sample_url: str | None = None
     dataset_clip_count: int = 0
+    ref_text: str = ""
     created_at: datetime
 
 
@@ -106,6 +107,7 @@ class CreateVoiceRequest(BaseModel):
 class UpdateVoiceRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     profile_json: VoiceProfile | dict[str, Any] | None = None
+    ref_text: str | None = None
 
 
 class UpsertEmotionClipRequest(BaseModel):

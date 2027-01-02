@@ -120,7 +120,7 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
     setAccentDialect(typeof profile.accent_dialect === 'string' ? profile.accent_dialect : '');
     const tags = Array.isArray(profile.timbre_tags) ? profile.timbre_tags.map(String) : ['warm'];
     setTimbreText(tags.join(', '));
-    const clipText = '';
+    const clipText = typeof voice.ref_text === 'string' ? voice.ref_text.trim() : '';
     setEditedRefText(clipText);
     setInitialRefText(clipText);
     setStep('review');
@@ -300,9 +300,11 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
     };
 
     try {
+      const nextRefText = editedRefText.trim();
       let saved = await apiClient.updateVoice(draftVoice.id, {
         name: voiceName.trim() || draftVoice.name,
         profile_json: updatedProfile,
+        ...(nextRefText !== initialRefText ? { ref_text: nextRefText } : {}),
       });
       if (shouldTrain) {
         saved = await apiClient.trainVoice(draftVoice.id);

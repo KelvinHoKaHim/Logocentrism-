@@ -145,6 +145,11 @@ export interface DailyUsageResponse {
   gpu_seconds_limit: number;
 }
 
+export interface DeleteBookResponse {
+  id: string;
+  deleted?: boolean;
+}
+
 export interface EmotionClipResponse {
   id: string;
   voice_id: string;
@@ -290,6 +295,7 @@ export interface UpdateCharacterVoiceRequest {
 export interface UpdateVoiceRequest {
   name?: string | null;
   profile_json?: VoiceProfile | Record<string, unknown> | null;
+  ref_text?: string | null;
 }
 
 export interface UpsertEmotionClipRequest {
@@ -340,5 +346,6 @@ export interface VoiceResponse {
   profile_json?: Record<string, unknown>;
   sample_url?: string | null;
   dataset_clip_count?: number;
+  ref_text?: string;
   created_at: string;
 }

@@ -265,8 +265,27 @@ def test_create_voice_empty_ref_text_auto_slices_and_transcribes(
             created = create_resp.json()
             assert created["ref_wav_r2_key"] == f"voices/{pdata['resource_id']}/ref.wav"
             assert created["model_type"] == "zero_shot"
+            expected_transcript = "今日維港天氣幾好，let us record a quick memo."
+            assert created["ref_text"] == expected_transcript
             vid = pdata["resource_id"]
             assert storage.object_exists(f"voices/{vid}/emotions/neutral.wav")
+
+            listed = client.get("/v1/voices", headers={"X-User-Id": user_id})
+            assert listed.status_code == 200
+            listed_voice = next(item for item in listed.json() if item["id"] == vid)
+            assert listed_voice["ref_text"] == expected_transcript
+
+            edited = "Edited verbatim transcript for the extracted clip."
+            patch_resp = client.patch(
+                f"/v1/voices/{vid}",
+                json={"ref_text": edited},
+                headers={"X-User-Id": user_id},
+            )
+            assert patch_resp.status_code == 200, patch_resp.text
+            assert patch_resp.json()["ref_text"] == edited
+            transcript_key = f"voices/{vid}/dataset/000.txt"
+            assert storage.object_exists(transcript_key)
+            assert storage.get_bytes(transcript_key).decode("utf-8") == edited
 
             async def _clip_row() -> str | None:
                 async with factory() as session:
@@ -280,7 +299,7 @@ def test_create_voice_empty_ref_text_auto_slices_and_transcribes(
                     return None if clip is None else clip.ref_text
 
             clip_text = asyncio.run(_clip_row())
-            assert clip_text == "今日維港天氣幾好，let us record a quick memo."
+            assert clip_text == edited
     finally:
         asyncio.run(fake_http.aclose())
         asyncio.run(engine.dispose())

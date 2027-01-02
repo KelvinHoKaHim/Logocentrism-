@@ -153,6 +153,7 @@ def test_production_guest_catalog_and_private_isolation(tmp_path: Path) -> None:
             voices = voices_resp.json()
             assert len(voices) == 6
             assert all(v["is_starter"] for v in voices)
+            assert all(isinstance(v.get("ref_text"), str) for v in voices)
             assert client.get("/v1/voices?mine_only=true").json() == []
 
             # Anonymous can preview starter voice, cannot preview private voice
