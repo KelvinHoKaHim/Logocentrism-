@@ -22,7 +22,7 @@ import {
 } from 'react-native';
 
 import { apiClient } from '@/api/client';
-import type { VoiceResponse } from '@/api/generated';
+import type { VoiceResponse, VoiceSampleResponse } from '@/api/generated';
 import { playPreviewUrl, stopPreviewAudio, unlockPreviewAudio } from '@/audio/webPreviewPlayer';
 import { useTheme } from '@/theme/ThemeProvider';
 
@@ -66,8 +66,9 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
   const [customTranscript, setCustomTranscript] = useState<string>('');
   const [busy, setBusy] = useState<boolean>(false);
   const [draftVoice, setDraftVoice] = useState<VoiceResponse | null>(null);
-  const [playingSample, setPlayingSample] = useState<boolean>(false);
+  const [playingKey, setPlayingKey] = useState<string | null>(null);
   const [datasetClipCount, setDatasetClipCount] = useState<number>(0);
+  const [datasetSamples, setDatasetSamples] = useState<VoiceSampleResponse[]>([]);
 
   // Editable auto-tag & auto-transcript fields
   const [voiceName, setVoiceName] = useState<string>('');
@@ -82,7 +83,7 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
   useEffect(() => {
     if (!visible) {
       stopPreviewAudio();
-      setPlayingSample(false);
+      setPlayingKey(null);
     }
   }, [visible]);
 
@@ -96,15 +97,35 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
 
   const resetAndClose = () => {
     stopPreviewAudio();
-    setPlayingSample(false);
+    setPlayingKey(null);
     setStep('capture');
     setBusy(false);
     setDraftVoice(null);
     setDatasetClipCount(0);
+    setDatasetSamples([]);
     setCustomTranscript('');
     setEditedRefText('');
     setInitialRefText('');
     onClose();
+  };
+
+  const applyDatasetSamples = (voice: VoiceResponse, samples: VoiceSampleResponse[]) => {
+    setDraftVoice(voice);
+    setDatasetSamples(samples);
+    setDatasetClipCount(voice.dataset_clip_count ?? samples.length);
+  };
+
+  const loadDatasetSamples = async (voice: VoiceResponse) => {
+    try {
+      const payload = await apiClient.listVoiceSamples(voice.id);
+      applyDatasetSamples(payload.voice, payload.samples ?? []);
+    } catch (err) {
+      setDatasetSamples([]);
+      notify(
+        'Could not load training samples',
+        err instanceof Error ? err.message : String(err),
+      );
+    }
   };
 
   const populateReview = (voice: VoiceResponse) => {
@@ -154,6 +175,7 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
       });
       populateReview(created);
       setDatasetClipCount(created.dataset_clip_count ?? 1);
+      await loadDatasetSamples(created);
       return created;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -234,6 +256,7 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
         }
         const ingested = await apiClient.addVoiceSample(created.id, { raw_r2_key: presign.r2_key });
         latestCount = ingested.voice.dataset_clip_count ?? ingested.samples?.length ?? latestCount;
+        applyDatasetSamples(ingested.voice, ingested.samples ?? []);
       }
       setDatasetClipCount(latestCount);
     } catch (err) {
@@ -253,19 +276,19 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
     );
   };
 
-  const handleToggleSamplePlay = async () => {
-    if (!draftVoice?.sample_url) return;
-    if (playingSample) {
+  const handleTogglePreview = async (key: string, url: string | null | undefined) => {
+    if (!url) return;
+    if (playingKey === key) {
       stopPreviewAudio();
-      setPlayingSample(false);
+      setPlayingKey(null);
       return;
     }
     unlockPreviewAudio();
-    setPlayingSample(true);
+    setPlayingKey(key);
     try {
-      await playPreviewUrl(draftVoice.sample_url, () => setPlayingSample(false));
+      await playPreviewUrl(url, () => setPlayingKey(null));
     } catch (err) {
-      setPlayingSample(false);
+      setPlayingKey(null);
       notify('Playback failed', err instanceof Error ? err.message : String(err));
     }
   };
@@ -518,12 +541,18 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
                 ]}
               >
                 <Pressable
-                  onPress={() => void handleToggleSamplePlay()}
+                  onPress={() => void handleTogglePreview('reference', draftVoice?.sample_url)}
                   disabled={!draftVoice?.sample_url}
                   style={[styles.clipPlayBtn, { backgroundColor: colors.brandAccent }]}
-                  accessibilityLabel={playingSample ? 'Stop extracted clip' : 'Play extracted clip'}
+                  accessibilityLabel={
+                    playingKey === 'reference' ? 'Stop extracted clip' : 'Play extracted clip'
+                  }
                 >
-                  <Ionicons name={playingSample ? 'stop' : 'play'} size={15} color="#FFFFFF" />
+                  <Ionicons
+                    name={playingKey === 'reference' ? 'stop' : 'play'}
+                    size={15}
+                    color="#FFFFFF"
+                  />
                 </Pressable>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.clipMetaTitle, { color: colors.primaryInk }]}>
@@ -554,6 +583,46 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
                   },
                 ]}
               />
+
+              <Text style={[styles.label, { color: colors.mutedInk }]}>TRAINING SAMPLES</Text>
+              <Text style={[styles.helperCaption, { color: colors.mutedInk }]}>
+                Preview every clip kept from this upload or recording. Training uses all of these
+                samples.
+              </Text>
+              {datasetSamples.map((sample) => {
+                const sampleKey = `sample-${sample.clip_idx}`;
+                const playing = playingKey === sampleKey;
+                return (
+                  <View
+                    key={sample.clip_idx}
+                    style={[
+                      styles.clipPreviewCard,
+                      { backgroundColor: colors.canvas, borderColor: colors.border },
+                    ]}
+                  >
+                    <Pressable
+                      onPress={() => void handleTogglePreview(sampleKey, sample.audio_url)}
+                      disabled={!sample.audio_url}
+                      style={[styles.clipPlayBtn, { backgroundColor: colors.brandAccent }]}
+                      accessibilityLabel={
+                        playing
+                          ? `Stop training sample ${sample.clip_idx + 1}`
+                          : `Play training sample ${sample.clip_idx + 1}`
+                      }
+                    >
+                      <Ionicons name={playing ? 'stop' : 'play'} size={15} color="#FFFFFF" />
+                    </Pressable>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.clipMetaTitle, { color: colors.primaryInk }]}>
+                        Sample {sample.clip_idx + 1} · {(sample.duration_ms / 1000).toFixed(1)}s
+                      </Text>
+                      <Text style={[styles.clipMetaSub, { color: colors.mutedInk }]} numberOfLines={2}>
+                        {sample.ref_text || 'No transcript yet'}
+                      </Text>
+                    </View>
+                  </View>
+                );
+              })}
 
               <Text style={[styles.label, { color: colors.mutedInk }]}>VOICE NAME</Text>
               <TextInput
@@ -644,7 +713,8 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
 
               <Text style={[styles.helperCaption, { color: colors.mutedInk }]}>
                 {datasetClipCount} dataset clip{datasetClipCount === 1 ? '' : 's'} ready.
-                Longer recordings are split into several samples. LoRA training unlocks at 5 clips.
+                Longer recordings are split into several samples. Training uses every listed
+                sample. LoRA training unlocks at 5 clips.
               </Text>
               <View style={styles.actionStack}>
                 <Pressable

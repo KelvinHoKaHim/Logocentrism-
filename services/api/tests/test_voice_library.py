@@ -115,7 +115,9 @@ def test_owner_can_edit_add_remove_samples_and_retrain(tmp_path: Path) -> None:
 
             listed = client.get(f"/v1/voices/{voice_id}/samples", headers=headers)
             assert listed.status_code == 200, listed.text
-            assert len(listed.json()["samples"]) == 1
+            listed_samples = listed.json()["samples"]
+            assert len(listed_samples) == 1
+            assert listed_samples[0]["audio_url"]
 
             presign = client.post(
                 "/v1/voices/presign-upload",

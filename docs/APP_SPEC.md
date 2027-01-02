@@ -296,10 +296,10 @@ books/{book_id}/export/book.m4b
 - Voice cards: avatar waveform ring, name, 1-tap sample play button, status pill (`LoRA Ready`, `Zero-Shot`, `Training 64%...`), and auto-tag pills. User-created voices also show **Edit** and **Delete**. Starter voices do not.
 - **`+ New Voice` Sheet (Streamlined — No Emotion Slicing Required):**
   1. Record 1 clean 10–30s clip (with multilingual teleprompter + noise meter) or upload 1–50 audio files. A long recording keeps one clean ~6s zero-shot reference and is split into several transcribed training samples when the audio allows it.
-  2. Instant editable `Qwen3.8-Omni-Flash` profile chips.
-  3. CTA: `Save as Zero-Shot (Ready Now)` or `Train VoxCPM 2 LoRA (~10 min · ~$0.20)` when ≥5 clips are provided.
+  2. Instant editable `Qwen3.8-Omni-Flash` profile chips. Review Auto-Tags keeps the extracted reference clip playable for zero-shot preview and lists every dataset sample with its own play control, duration, and transcript.
+  3. CTA: `Save as Zero-Shot (Ready Now)` or `Train VoxCPM 2 LoRA (~10 min · ~$0.20)` when ≥5 clips are provided. Training uses every dataset sample, not only the extracted reference clip.
 - **Voice Detail Sheet:** Editable tags, `"Test Sentence + Style Prompt"` box (e.g., type `whispering nervously` to test Controllable Cloning live), and LoRA training status. Starter voices stay read-only.
-- **Edit Voice Sheet:** For a user-created voice, rename it, add samples, remove samples, and retrain after the sample set changes.
+- **Edit Voice Sheet:** For a user-created voice, rename it, preview every training sample, add samples, remove samples, and retrain after the sample set changes.
 
 ### 9.4 Tab 2 — `Studio` (Import, Directing & Casting)
 - Top dashed dropzone (`Import PDF or EPUB`), pinned `Needs Casting` cards, and live `In-Progress Queue` (`Parsing → Directing (14/22) → Bios & Soundscape → Auto-Casting`). While a book is `rendering`, the queue shows the current chapter number, chapter title, and line within that chapter (`Rendering · Chapter 2 of 4 · Kowloon Pier · Line 14 of 48`) instead of the directing pipeline text.
