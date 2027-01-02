@@ -172,6 +172,31 @@ export interface HTTPValidationError {
   detail?: Array<ValidationError>;
 }
 
+export interface ListeningProgressItem {
+  book_id: string;
+  chapter_id: string;
+  chapter_index: number;
+  position_ms: number;
+  furthest_ms: number;
+  duration_ms: number;
+  completed: boolean;
+  updated_at: string;
+}
+
+export interface ListeningProgressResponse {
+  last?: ListeningProgressItem | null;
+  chapters?: Array<ListeningProgressItem>;
+}
+
+export interface ListeningProgressUpdateRequest {
+  book_id: string;
+  chapter_id: string;
+  chapter_index: number;
+  position_ms: number;
+  duration_ms?: number;
+  completed?: boolean;
+}
+
 export interface PlaybackResponse {
   book_id: string;
   chapter_id: string;
@@ -279,7 +304,7 @@ export interface SyncManifestLine {
   speaker_name: string;
   is_narrator: boolean;
   accent_color_idx: number;
-  style_prompt: string;
+  style_prompt?: string;
   display_text: string;
   start_ms: number;
   end_ms: number;

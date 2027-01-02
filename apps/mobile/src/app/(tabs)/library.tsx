@@ -18,6 +18,8 @@ import { isRetiredHarborLightsBook } from '@/api/demoData';
 import type { BookResponse } from '@/api/generated';
 import { useAuth } from '@/auth/AuthProvider';
 import { useAudioPlayer } from '@/audio/AudioPlayerContext';
+import { useListeningProgress } from '@/audio/ListeningProgressProvider';
+import { getTrackPlayer } from '@/audio/trackPlayerService';
 import { downloadM4bOffline, isBookAvailableOffline } from '@/audio/offlineManager';
 import { JobProgressMeter } from '@/components/JobProgressMeter';
 import { SignInButton } from '@/components/SignInButton';
@@ -39,7 +41,10 @@ const FILTERS: { key: ShelfFilter; label: string }[] = [
 export default function LibraryScreen() {
   const { colors, isDark, toggleTheme } = useTheme();
   const { session } = useAuth();
-  const { activeBook, positionMs, durationMs, isPlaying, togglePlayPause } = useAudioPlayer();
+  const { activeBook, positionMs, durationMs, isPlaying, togglePlayPause, loadChapter } =
+    useAudioPlayer();
+  const { snapshot, ready: progressReady, refreshProgress } = useListeningProgress();
+  const [resuming, setResuming] = useState(false);
 
   const [books, setBooks] = useState<BookResponse[]>([]);
   const [filter, setFilter] = useState<ShelfFilter>('all');
@@ -111,8 +116,41 @@ export default function LibraryScreen() {
     }
   };
 
-  const heroBook = activeBook ?? books[0] ?? null;
-  const heroProgress = durationMs > 0 ? Math.min(1, positionMs / durationMs) : 0;
+  const lastBook = snapshot.last
+    ? (books.find((book) => book.id === snapshot.last?.book_id) ?? null)
+    : null;
+  const heroBook = activeBook ?? lastBook ?? books[0] ?? null;
+  const heroPositionMs =
+    activeBook && durationMs > 0 ? positionMs : (snapshot.last?.position_ms ?? 0);
+  const heroDurationMs =
+    activeBook && durationMs > 0 ? durationMs : (snapshot.last?.duration_ms ?? 0);
+  const heroProgress = heroDurationMs > 0 ? Math.min(1, heroPositionMs / heroDurationMs) : 0;
+
+  const handleResumeListening = async () => {
+    (getTrackPlayer() as { unlock?: () => void } | null)?.unlock?.();
+    if (activeBook) {
+      await togglePlayPause();
+      return;
+    }
+    const last = snapshot.last;
+    if (!last) {
+      if (heroBook) handleOpenBook(heroBook);
+      return;
+    }
+    setResuming(true);
+    try {
+      if (!progressReady) {
+        await refreshProgress();
+      }
+      const book = books.find((item) => item.id === last.book_id) ?? (await apiClient.getBook(last.book_id));
+      await loadChapter(book, last.chapter_index, { resume: true, autoplay: true });
+      router.push('/player');
+    } catch {
+      if (heroBook) handleOpenBook(heroBook);
+    } finally {
+      setResuming(false);
+    }
+  };
 
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: colors.canvas }]} edges={['top']}>
@@ -212,21 +250,19 @@ export default function LibraryScreen() {
               </View>
               <View style={styles.heroMetaRow}>
                 <Text style={[styles.metaText, { color: colors.mutedInk }]}>
-                  {formatTimeMs(positionMs)} / {formatTimeMs(durationMs)}
+                  {formatTimeMs(heroPositionMs)} / {formatTimeMs(heroDurationMs)}
                 </Text>
                 <Pressable
                   onPress={(e) => {
                     e.stopPropagation();
-                    if (!activeBook) {
-                      handleOpenBook(heroBook);
-                      return;
-                    }
-                    void togglePlayPause();
+                    void handleResumeListening();
                   }}
                   style={[styles.heroPlayBtn, { backgroundColor: colors.brandAccent }]}
                 >
                   <Ionicons name={isPlaying ? 'pause' : 'play'} size={14} color="#FFFFFF" />
-                  <Text style={styles.heroPlayLabel}>{isPlaying ? 'Pause' : 'Resume'}</Text>
+                  <Text style={styles.heroPlayLabel}>
+                    {resuming ? 'Loading' : isPlaying ? 'Pause' : 'Resume'}
+                  </Text>
                 </Pressable>
               </View>
             </View>

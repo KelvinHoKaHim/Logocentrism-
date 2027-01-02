@@ -158,6 +158,10 @@ class Book(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    listening_progress: Mapped[list["ListeningProgress"]] = relationship(
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
     characters: Mapped[list["Character"]] = relationship(
         back_populates="book",
         cascade="all, delete-orphan",
@@ -207,6 +211,45 @@ class Chapter(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    listening_progress: Mapped[list["ListeningProgress"]] = relationship(
+        back_populates="chapter",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class ListeningProgress(Base):
+    """Per-user last listening position and furthest read point for one chapter."""
+
+    __tablename__ = "listening_progress"
+    __table_args__ = (
+        UniqueConstraint("user_id", "chapter_id", name="uq_listening_progress_user_chapter"),
+        CheckConstraint("chapter_index >= 0", name="ck_listening_progress_chapter_index"),
+        CheckConstraint("position_ms >= 0", name="ck_listening_progress_position_ms"),
+        CheckConstraint("furthest_ms >= 0", name="ck_listening_progress_furthest_ms"),
+        CheckConstraint("duration_ms >= 0", name="ck_listening_progress_duration_ms"),
+        Index("idx_listening_progress_user_updated", "user_id", "updated_at"),
+        Index("idx_listening_progress_user_book", "user_id", "book_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    book_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("books.id", ondelete="CASCADE"), nullable=False
+    )
+    chapter_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("chapters.id", ondelete="CASCADE"), nullable=False
+    )
+    chapter_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    position_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    furthest_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    chapter: Mapped["Chapter"] = relationship(back_populates="listening_progress")
 
 
 class Character(Base):

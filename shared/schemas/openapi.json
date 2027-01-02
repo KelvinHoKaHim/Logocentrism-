@@ -1709,6 +1709,219 @@
         }
       }
     },
+    "/v1/listening/progress": {
+      "get": {
+        "tags": [
+          "listening"
+        ],
+        "summary": "Get Listening Progress",
+        "operationId": "get_listening_progress_v1_listening_progress_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-user-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-User-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListeningProgressResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "listening"
+        ],
+        "summary": "Put Listening Progress",
+        "operationId": "put_listening_progress_v1_listening_progress_put",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-user-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-User-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListeningProgressUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListeningProgressResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/books/{book_id}/listening": {
+      "get": {
+        "tags": [
+          "listening"
+        ],
+        "summary": "Get Book Listening Progress",
+        "operationId": "get_book_listening_progress_v1_books__book_id__listening_get",
+        "parameters": [
+          {
+            "name": "book_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Book Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-user-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-User-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListeningProgressResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/books/{book_id}/chapters/{chapter_id}/playback": {
       "get": {
         "tags": [
@@ -3021,6 +3234,25 @@
         ],
         "title": "DailyUsageResponse"
       },
+      "DeleteBookResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "deleted": {
+            "type": "boolean",
+            "title": "Deleted",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "DeleteBookResponse"
+      },
       "EmotionClipResponse": {
         "properties": {
           "id": {
@@ -3130,6 +3362,123 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "ListeningProgressItem": {
+        "properties": {
+          "book_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Book Id"
+          },
+          "chapter_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Chapter Id"
+          },
+          "chapter_index": {
+            "type": "integer",
+            "title": "Chapter Index"
+          },
+          "position_ms": {
+            "type": "integer",
+            "title": "Position Ms"
+          },
+          "furthest_ms": {
+            "type": "integer",
+            "title": "Furthest Ms"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "title": "Duration Ms"
+          },
+          "completed": {
+            "type": "boolean",
+            "title": "Completed"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "book_id",
+          "chapter_id",
+          "chapter_index",
+          "position_ms",
+          "furthest_ms",
+          "duration_ms",
+          "completed",
+          "updated_at"
+        ],
+        "title": "ListeningProgressItem"
+      },
+      "ListeningProgressResponse": {
+        "properties": {
+          "last": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ListeningProgressItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/ListeningProgressItem"
+            },
+            "type": "array",
+            "title": "Chapters"
+          }
+        },
+        "type": "object",
+        "title": "ListeningProgressResponse"
+      },
+      "ListeningProgressUpdateRequest": {
+        "properties": {
+          "book_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Book Id"
+          },
+          "chapter_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Chapter Id"
+          },
+          "chapter_index": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Chapter Index"
+          },
+          "position_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Position Ms"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Duration Ms",
+            "default": 0
+          },
+          "completed": {
+            "type": "boolean",
+            "title": "Completed",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "book_id",
+          "chapter_id",
+          "chapter_index",
+          "position_ms"
+        ],
+        "title": "ListeningProgressUpdateRequest"
       },
       "PlaybackResponse": {
         "properties": {
@@ -3779,7 +4128,8 @@
           },
           "style_prompt": {
             "type": "string",
-            "title": "Style Prompt"
+            "title": "Style Prompt",
+            "default": ""
           },
           "display_text": {
             "type": "string",
@@ -3814,7 +4164,6 @@
           "speaker_name",
           "is_narrator",
           "accent_color_idx",
-          "style_prompt",
           "display_text",
           "start_ms",
           "end_ms"
@@ -4234,25 +4583,6 @@
           "created_at"
         ],
         "title": "VoiceResponse"
-      },
-      "DeleteBookResponse": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Id"
-          },
-          "deleted": {
-            "type": "boolean",
-            "title": "Deleted",
-            "default": true
-          }
-        },
-        "type": "object",
-        "required": [
-          "id"
-        ],
-        "title": "DeleteBookResponse"
       }
     }
   }

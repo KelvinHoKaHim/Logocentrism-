@@ -353,6 +353,31 @@ class ExportM4bResponse(BaseModel):
     status: str
 
 
+class ListeningProgressItem(BaseModel):
+    book_id: uuid.UUID
+    chapter_id: uuid.UUID
+    chapter_index: int
+    position_ms: int
+    furthest_ms: int
+    duration_ms: int
+    completed: bool
+    updated_at: datetime
+
+
+class ListeningProgressResponse(BaseModel):
+    last: ListeningProgressItem | None = None
+    chapters: list[ListeningProgressItem] = Field(default_factory=list)
+
+
+class ListeningProgressUpdateRequest(BaseModel):
+    book_id: uuid.UUID
+    chapter_id: uuid.UUID
+    chapter_index: int = Field(ge=0)
+    position_ms: int = Field(ge=0)
+    duration_ms: int = Field(default=0, ge=0)
+    completed: bool = False
+
+
 class RunPodWebhookResponse(BaseModel):
     accepted: bool
     job_id: str | None = None

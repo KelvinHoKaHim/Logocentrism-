@@ -408,7 +408,7 @@ export default function PlayerScreen() {
         chapters={chapters}
         activeChapterIndex={activeChapterIndex}
         onSelectChapter={(idx) => {
-          if (activeBook) void loadChapter(activeBook, idx);
+          if (activeBook) void loadChapter(activeBook, idx, { resume: true });
         }}
         onClose={() => setTocVisible(false)}
       />

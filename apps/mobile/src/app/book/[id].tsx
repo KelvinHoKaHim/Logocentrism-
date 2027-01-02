@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -9,6 +9,7 @@ import {
   StyleSheet,
   Text,
   View,
+  type ScrollViewInstance,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -16,6 +17,8 @@ import { apiClient } from '@/api/client';
 import type { BookResponse, ChapterSummaryResponse } from '@/api/generated';
 import { useAuth } from '@/auth/AuthProvider';
 import { useAudioPlayer } from '@/audio/AudioPlayerContext';
+import { useListeningProgress } from '@/audio/ListeningProgressProvider';
+import { getTrackPlayer } from '@/audio/trackPlayerService';
 import { deleteOfflineBook } from '@/audio/offlineManager';
 import { DeleteBookSheet } from '@/components/DeleteBookSheet';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
@@ -27,6 +30,12 @@ import {
   type DeleteConfirmStep,
 } from '@/utils/bookDelete';
 import { isChapterRendered } from '@/utils/chapterSelect';
+import {
+  chapterReadPercent,
+  formatChapterReadLabel,
+  isChapterFullyRead,
+  lastChapterIndexForBook,
+} from '@/utils/listeningProgress';
 import { formatTimeMs } from '@/utils/syncSearch';
 
 export default function BookDetailScreen() {
@@ -34,7 +43,13 @@ export default function BookDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { canSaveUserData } = useAuth();
   const { loadChapter, unloadBook } = useAudioPlayer();
+  const { snapshot, ready: progressReady, getChapterProgress, refreshProgress } =
+    useListeningProgress();
   const [book, setBook] = useState<BookResponse | null>(null);
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const chaptersBlockY = useRef(0);
+  const chapterOffsets = useRef<Record<number, number>>({});
+  const positionedBookId = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openingChapter, setOpeningChapter] = useState<number | null>(null);
   const [deleteStep, setDeleteStep] = useState<DeleteConfirmStep>('idle');
@@ -78,11 +93,37 @@ export default function BookDetailScreen() {
     return () => clearInterval(timer);
   }, [hasUnrenderedChapters, refreshBook]);
 
+  const positionChapterList = useCallback(() => {
+    if (!book || !progressReady) return;
+    if (positionedBookId.current === book.id) return;
+    const targetIndex = lastChapterIndexForBook(book.id, book.chapters ?? [], snapshot);
+    const rowY = chapterOffsets.current[targetIndex];
+    if (rowY === undefined) return;
+    scrollRef.current?.scrollTo({
+      y: Math.max(0, chaptersBlockY.current + rowY - 12),
+      animated: false,
+    });
+    positionedBookId.current = book.id;
+  }, [book, progressReady, snapshot]);
+
+  useEffect(() => {
+    positionedBookId.current = null;
+    chapterOffsets.current = {};
+  }, [id]);
+
+  useEffect(() => {
+    positionChapterList();
+  }, [positionChapterList, book?.chapters?.length]);
+
   const handleSelectChapter = async (chapter: ChapterSummaryResponse) => {
     if (!book || !isChapterRendered(chapter)) return;
+    (getTrackPlayer() as { unlock?: () => void } | null)?.unlock?.();
     setOpeningChapter(chapter.chapter_index);
     try {
-      await loadChapter(book, chapter.chapter_index);
+      if (!progressReady) {
+        await refreshProgress();
+      }
+      await loadChapter(book, chapter.chapter_index, { resume: true, autoplay: true });
       router.push('/player');
     } finally {
       setOpeningChapter(null);
@@ -153,7 +194,11 @@ export default function BookDetailScreen() {
           </Text>
         </View>
       ) : book ? (
-        <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <ScrollView
+          ref={scrollRef}
+          contentContainerStyle={styles.content}
+          showsVerticalScrollIndicator={false}
+        >
           <View style={styles.hero}>
             <View style={[styles.cover, { backgroundColor: colors.brandAccent }]}>
               {book.cover_url ? (
@@ -214,19 +259,32 @@ export default function BookDetailScreen() {
               </Text>
             </View>
           ) : (
-            (book.chapters ?? []).map((chapter) => {
+            <View
+              onLayout={(event) => {
+                chaptersBlockY.current = event.nativeEvent.layout.y;
+                positionChapterList();
+              }}
+            >
+            {(book.chapters ?? []).map((chapter) => {
               const rendered = isChapterRendered(chapter);
               const opening = openingChapter === chapter.chapter_index;
+              const progress = getChapterProgress(book.id, chapter.id);
+              const percent = chapterReadPercent(progress, chapter.duration_ms);
+              const fullyRead = isChapterFullyRead(progress, chapter.duration_ms);
               return (
                 <Pressable
                   key={chapter.id}
                   disabled={!rendered || openingChapter !== null}
                   onPress={() => void handleSelectChapter(chapter)}
+                  onLayout={(event) => {
+                    chapterOffsets.current[chapter.chapter_index] = event.nativeEvent.layout.y;
+                    positionChapterList();
+                  }}
                   accessibilityRole="button"
                   accessibilityState={{ disabled: !rendered }}
                   accessibilityLabel={
                     rendered
-                      ? `Play ${chapter.title}`
+                      ? `Play ${chapter.title}, ${formatChapterReadLabel(percent)}`
                       : `${chapter.title} is not rendered yet`
                   }
                   style={[
@@ -249,12 +307,20 @@ export default function BookDetailScreen() {
                     </Text>
                     <Text style={[styles.chapterMeta, { color: colors.mutedInk }]}>
                       {rendered
-                        ? chapter.duration_ms
-                          ? formatTimeMs(chapter.duration_ms)
-                          : 'Ready'
+                        ? `${formatChapterReadLabel(percent)}${
+                            chapter.duration_ms ? ` · ${formatTimeMs(chapter.duration_ms)}` : ''
+                          }`
                         : 'Not rendered yet'}
                     </Text>
                   </View>
+                  {fullyRead ? (
+                    <View
+                      style={[styles.readCheck, { borderColor: colors.success }]}
+                      accessibilityLabel={`${chapter.title} fully read`}
+                    >
+                      <Ionicons name="checkmark" size={14} color={colors.success} />
+                    </View>
+                  ) : null}
                   {opening ? (
                     <ActivityIndicator size="small" color={colors.brandAccent} />
                   ) : (
@@ -266,7 +332,8 @@ export default function BookDetailScreen() {
                   )}
                 </Pressable>
               );
-            })
+            })}
+            </View>
           )}
 
           {showDelete ? (
@@ -341,6 +408,14 @@ const styles = StyleSheet.create({
   },
   chapterTitle: { fontSize: 15, fontWeight: '600' },
   chapterMeta: { fontSize: 12, marginTop: 3 },
+  readCheck: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   deleteBtn: {
     marginTop: 28,
     borderWidth: 1,

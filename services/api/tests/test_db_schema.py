@@ -34,6 +34,7 @@ EXPECTED_TABLES = {
     "sound_vault_assets",
     "pronunciation_rules",
     "jobs",
+    "listening_progress",
 }
 
 REQUIRED_INDEXES = {
@@ -41,6 +42,8 @@ REQUIRED_INDEXES = {
     "idx_chapters_book_chapter_index",
     "idx_script_lines_clip_hash",
     "idx_sound_vault_assets_type_tag",
+    "idx_listening_progress_user_updated",
+    "idx_listening_progress_user_book",
 }
 
 REQUIRED_PROFILE_KEYS = {
@@ -280,6 +283,7 @@ async def test_postgres_raw_sql_migrations_and_orm_compatibility() -> None:
         "003_voxcpm2_audio_drama.sql",
         "004_expand_sound_vault.sql",
         "005_book_description.sql",
+        "006_listening_progress.sql",
     ]
 
     human_transcript = "HUMAN STARTER TRANSCRIPT KEEP"
@@ -320,7 +324,7 @@ async def test_postgres_raw_sql_migrations_and_orm_compatibility() -> None:
                 )
             )
             fk_names = [row[0] for row in fk_rows]
-            assert len(fk_names) == 7
+            assert len(fk_names) == 9
 
             idx_rows = await conn.execute(
                 text("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'")
