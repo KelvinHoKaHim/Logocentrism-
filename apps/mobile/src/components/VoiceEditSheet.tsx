@@ -16,6 +16,7 @@ import {
 
 import { apiClient } from '@/api/client';
 import type { VoiceResponse, VoiceSampleResponse } from '@/api/generated';
+import { playPreviewUrl, stopPreviewAudio, unlockPreviewAudio } from '@/audio/webPreviewPlayer';
 import { useTheme } from '@/theme/ThemeProvider';
 
 export interface VoiceEditSheetProps {
@@ -36,6 +37,7 @@ export function VoiceEditSheet({
   const [samples, setSamples] = useState<VoiceSampleResponse[]>([]);
   const [busy, setBusy] = useState(false);
   const [clipCount, setClipCount] = useState(0);
+  const [playingClipIdx, setPlayingClipIdx] = useState<number | null>(null);
 
   const notify = (title: string, message: string) => {
     if (Platform.OS === 'web') {
@@ -53,7 +55,12 @@ export function VoiceEditSheet({
   };
 
   useEffect(() => {
-    if (!visible || !voice || voice.is_starter) {
+    if (!visible) {
+      stopPreviewAudio();
+      setPlayingClipIdx(null);
+      return;
+    }
+    if (!voice || voice.is_starter) {
       return;
     }
     setName(voice.name);
@@ -134,7 +141,28 @@ export function VoiceEditSheet({
     }
   };
 
+  const handleToggleSamplePlay = async (sample: VoiceSampleResponse) => {
+    if (!sample.audio_url) return;
+    if (playingClipIdx === sample.clip_idx) {
+      stopPreviewAudio();
+      setPlayingClipIdx(null);
+      return;
+    }
+    unlockPreviewAudio();
+    setPlayingClipIdx(sample.clip_idx);
+    try {
+      await playPreviewUrl(sample.audio_url, () => setPlayingClipIdx(null));
+    } catch (err) {
+      setPlayingClipIdx(null);
+      notify('Playback failed', err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleRemoveSample = async (clipIdx: number) => {
+    if (playingClipIdx === clipIdx) {
+      stopPreviewAudio();
+      setPlayingClipIdx(null);
+    }
     setBusy(true);
     try {
       const payload = await apiClient.deleteVoiceSample(voice.id, clipIdx);
@@ -196,35 +224,52 @@ export function VoiceEditSheet({
 
             <Text style={[styles.label, { color: colors.mutedInk }]}>TRAINING SAMPLES</Text>
             <Text style={[styles.helper, { color: colors.mutedInk }]}>
-              {clipCount} sample{clipCount === 1 ? '' : 's'} ready. Long uploads are split into
-              several samples. LoRA retraining unlocks at 5 samples.
+              {clipCount} sample{clipCount === 1 ? '' : 's'} ready. Tap play to preview every
+              training clip. Long uploads are split into several samples. LoRA retraining unlocks
+              at 5 samples.
             </Text>
 
-            {samples.map((sample) => (
-              <View
-                key={sample.clip_idx}
-                style={[styles.sampleCard, { backgroundColor: colors.canvas, borderColor: colors.border }]}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.sampleTitle, { color: colors.primaryInk }]}>
-                    Sample {sample.clip_idx + 1} · {(sample.duration_ms / 1000).toFixed(1)}s
-                  </Text>
-                  <Text style={[styles.sampleText, { color: colors.mutedInk }]} numberOfLines={2}>
-                    {sample.ref_text || 'No transcript yet'}
-                  </Text>
-                </View>
-                <Pressable
-                  onPress={() => void handleRemoveSample(sample.clip_idx)}
-                  disabled={busy}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Remove sample ${sample.clip_idx + 1}`}
-                  style={[styles.removeBtn, { borderColor: colors.border }]}
+            {samples.map((sample) => {
+              const playing = playingClipIdx === sample.clip_idx;
+              return (
+                <View
+                  key={sample.clip_idx}
+                  style={[styles.sampleCard, { backgroundColor: colors.canvas, borderColor: colors.border }]}
                 >
-                  <Ionicons name="trash-outline" size={14} color={colors.danger} />
-                  <Text style={[styles.removeText, { color: colors.danger }]}>Remove</Text>
-                </Pressable>
-              </View>
-            ))}
+                  <Pressable
+                    onPress={() => void handleToggleSamplePlay(sample)}
+                    disabled={!sample.audio_url}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      playing
+                        ? `Stop sample ${sample.clip_idx + 1}`
+                        : `Play sample ${sample.clip_idx + 1}`
+                    }
+                    style={[styles.playBtn, { backgroundColor: colors.brandAccent }]}
+                  >
+                    <Ionicons name={playing ? 'stop' : 'play'} size={14} color="#FFFFFF" />
+                  </Pressable>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.sampleTitle, { color: colors.primaryInk }]}>
+                      Sample {sample.clip_idx + 1} · {(sample.duration_ms / 1000).toFixed(1)}s
+                    </Text>
+                    <Text style={[styles.sampleText, { color: colors.mutedInk }]} numberOfLines={2}>
+                      {sample.ref_text || 'No transcript yet'}
+                    </Text>
+                  </View>
+                  <Pressable
+                    onPress={() => void handleRemoveSample(sample.clip_idx)}
+                    disabled={busy}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove sample ${sample.clip_idx + 1}`}
+                    style={[styles.removeBtn, { borderColor: colors.border }]}
+                  >
+                    <Ionicons name="trash-outline" size={14} color={colors.danger} />
+                    <Text style={[styles.removeText, { color: colors.danger }]}>Remove</Text>
+                  </Pressable>
+                </View>
+              );
+            })}
 
             {busy ? (
               <View style={styles.busyBox}>
@@ -311,6 +356,13 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     padding: 12,
     marginBottom: 8,
+  },
+  playBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   sampleTitle: { fontSize: 13, fontWeight: '700' },
   sampleText: { fontSize: 12, marginTop: 4, lineHeight: 16 },

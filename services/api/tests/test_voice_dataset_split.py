@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -158,10 +159,24 @@ def test_create_voice_from_thirty_seconds_writes_five_transcribed_clips(tmp_path
             assert 28.5 <= total_s <= 31.5
             assert storage.get_bytes(f"voices/{voice_id}/dataset/000.wav") == ref_wav
 
+            listed = client.get(f"/v1/voices/{voice_id}/samples", headers=headers)
+            assert listed.status_code == 200, listed.text
+            samples = listed.json()["samples"]
+            assert len(samples) == 5
+            for sample in samples:
+                assert sample["audio_url"], sample
+                audio = client.get(urlparse(sample["audio_url"]).path)
+                assert audio.status_code == 200, audio.text
+                assert audio.content[:4] == b"RIFF"
+                assert 1.0 <= _wav_seconds(audio.content) <= 8.5
+
             trained = client.post(f"/v1/voices/{voice_id}/train-lora", headers=headers)
             assert trained.status_code == 200, trained.text
             assert trained.json()["dataset_clip_count"] == 5
             assert trained.json()["model_type"] == "lora_voxcpm2"
+            transcripts = storage.get_bytes(f"voices/{voice_id}/dataset/transcripts.json")
+            mapping = json.loads(transcripts.decode("utf-8"))
+            assert sorted(mapping) == [f"{idx:03d}.wav" for idx in range(5)]
     finally:
         asyncio.run(engine.dispose())
 
