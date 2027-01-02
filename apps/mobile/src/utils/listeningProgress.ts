@@ -68,6 +68,17 @@ export function indexProgressByChapter(
   return map;
 }
 
+export function chapterListScrollKey(
+  bookId: string,
+  snapshot: ListeningProgressSnapshot,
+): string {
+  const lastForBook =
+    snapshot.last?.book_id === bookId
+      ? snapshot.last.chapter_id
+      : (snapshot.chapters.find((item) => item.book_id === bookId)?.chapter_id ?? 'none');
+  return `${bookId}:${lastForBook}`;
+}
+
 export function lastChapterIndexForBook(
   bookId: string,
   chapters: { id: string; chapter_index: number }[],

@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 
 import {
   applyLocalProgressUpdate,
+  chapterListScrollKey,
   chapterReadPercent,
   chapterResumeStartMs,
   formatChapterReadLabel,
@@ -82,6 +83,17 @@ describe('chapter list positioning', () => {
         chapters: [progress({ chapter_id: 'ch-2', chapter_index: 2 })],
       }),
       2,
+    );
+  });
+
+  it('changes the scroll key when account progress replaces an empty snapshot', () => {
+    assert.equal(chapterListScrollKey('book-1', { last: null, chapters: [] }), 'book-1:none');
+    assert.equal(
+      chapterListScrollKey('book-1', {
+        last: progress({ chapter_id: 'ch-2', chapter_index: 2 }),
+        chapters: [progress({ chapter_id: 'ch-2', chapter_index: 2 })],
+      }),
+      'book-1:ch-2',
     );
   });
 });

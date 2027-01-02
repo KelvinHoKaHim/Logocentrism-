@@ -43,7 +43,7 @@ export default function LibraryScreen() {
   const { session } = useAuth();
   const { activeBook, positionMs, durationMs, isPlaying, togglePlayPause, loadChapter } =
     useAudioPlayer();
-  const { snapshot, ready: progressReady, refreshProgress } = useListeningProgress();
+  const { snapshot, ensureReady } = useListeningProgress();
   const [resuming, setResuming] = useState(false);
 
   const [books, setBooks] = useState<BookResponse[]>([]);
@@ -132,15 +132,13 @@ export default function LibraryScreen() {
       await togglePlayPause();
       return;
     }
-    const last = snapshot.last;
-    if (!last) {
-      if (heroBook) handleOpenBook(heroBook);
-      return;
-    }
     setResuming(true);
     try {
-      if (!progressReady) {
-        await refreshProgress();
+      const readySnapshot = await ensureReady();
+      const last = readySnapshot.last;
+      if (!last) {
+        if (heroBook) handleOpenBook(heroBook);
+        return;
       }
       const book = books.find((item) => item.id === last.book_id) ?? (await apiClient.getBook(last.book_id));
       await loadChapter(book, last.chapter_index, { resume: true, autoplay: true });

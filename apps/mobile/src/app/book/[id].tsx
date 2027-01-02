@@ -32,6 +32,7 @@ import {
 } from '@/utils/bookDelete';
 import { isChapterRendered } from '@/utils/chapterSelect';
 import {
+  chapterListScrollKey,
   chapterReadPercent,
   formatChapterReadLabel,
   isChapterFullyRead,
@@ -44,13 +45,13 @@ export default function BookDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { canSaveUserData } = useAuth();
   const { loadChapter, unloadBook } = useAudioPlayer();
-  const { snapshot, ready: progressReady, getChapterProgress, refreshProgress } =
+  const { snapshot, ready: progressReady, getChapterProgress, ensureReady } =
     useListeningProgress();
   const [book, setBook] = useState<BookResponse | null>(null);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const chaptersBlockY = useRef(0);
   const chapterOffsets = useRef<Record<number, number>>({});
-  const positionedBookId = useRef<string | null>(null);
+  const positionedScrollKey = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openingChapter, setOpeningChapter] = useState<number | null>(null);
   const [deleteStep, setDeleteStep] = useState<DeleteConfirmStep>('idle');
@@ -97,7 +98,8 @@ export default function BookDetailScreen() {
 
   const positionChapterList = useCallback(() => {
     if (!book || !progressReady) return;
-    if (positionedBookId.current === book.id) return;
+    const scrollKey = chapterListScrollKey(book.id, snapshot);
+    if (positionedScrollKey.current === scrollKey) return;
     const targetIndex = lastChapterIndexForBook(book.id, book.chapters ?? [], snapshot);
     const rowY = chapterOffsets.current[targetIndex];
     if (rowY === undefined) return;
@@ -105,11 +107,11 @@ export default function BookDetailScreen() {
       y: Math.max(0, chaptersBlockY.current + rowY - 12),
       animated: false,
     });
-    positionedBookId.current = book.id;
+    positionedScrollKey.current = scrollKey;
   }, [book, progressReady, snapshot]);
 
   useEffect(() => {
-    positionedBookId.current = null;
+    positionedScrollKey.current = null;
     chapterOffsets.current = {};
   }, [id]);
 
@@ -122,9 +124,7 @@ export default function BookDetailScreen() {
     (getTrackPlayer() as { unlock?: () => void } | null)?.unlock?.();
     setOpeningChapter(chapter.chapter_index);
     try {
-      if (!progressReady) {
-        await refreshProgress();
-      }
+      await ensureReady();
       await loadChapter(book, chapter.chapter_index, { resume: true, autoplay: true });
       router.push('/player');
     } finally {
