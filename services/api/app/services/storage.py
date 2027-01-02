@@ -440,6 +440,7 @@ class R2StorageBackend(StorageBackend):
 
 
 _DATASET_CLIP_NAME = re.compile(r"/dataset/\d{3}\.wav$")
+_STORAGE_BACKENDS: dict[tuple[str, ...], StorageBackend] = {}
 
 
 def count_voice_dataset_clips(storage: StorageBackend, voice_id: uuid.UUID | str) -> int:
@@ -448,19 +449,44 @@ def count_voice_dataset_clips(storage: StorageBackend, voice_id: uuid.UUID | str
     return sum(1 for key in storage.list_keys_with_prefix(prefix) if _DATASET_CLIP_NAME.search(key))
 
 
+def reset_storage_backend_cache() -> None:
+    """Drop cached storage clients. Used by tests that swap storage settings."""
+    _STORAGE_BACKENDS.clear()
+
+
+def _storage_cache_key(cfg: Settings) -> tuple[str, ...]:
+    if cfg.storage_mode == "local":
+        base_url = cfg.public_webhook_base_url or f"http://127.0.0.1:{cfg.api_port}"
+        return ("local", str(Path(cfg.local_storage_path).resolve()), base_url)
+    return (
+        "r2",
+        cfg.r2_bucket_name,
+        cfg.r2_endpoint_url,
+        cfg.r2_access_key_id,
+        cfg.r2_public_cdn_url,
+    )
+
+
 def get_storage_backend(settings: Settings | None = None) -> StorageBackend:
     """Return configured storage backend (local disk mock or Cloudflare R2)."""
     cfg = settings or get_settings()
+    cache_key = _storage_cache_key(cfg)
+    cached = _STORAGE_BACKENDS.get(cache_key)
+    if cached is not None:
+        return cached
     if cfg.storage_mode == "local":
         base_url = cfg.public_webhook_base_url or f"http://127.0.0.1:{cfg.api_port}"
-        return LocalDiskStorageBackend(
+        backend: StorageBackend = LocalDiskStorageBackend(
             base_dir=Path(cfg.local_storage_path),
             public_base_url=base_url,
         )
-    return R2StorageBackend(
-        bucket_name=cfg.r2_bucket_name,
-        endpoint_url=cfg.r2_endpoint_url,
-        access_key_id=cfg.r2_access_key_id,
-        secret_access_key=cfg.r2_secret_access_key,
-        public_cdn_url=cfg.r2_public_cdn_url,
-    )
+    else:
+        backend = R2StorageBackend(
+            bucket_name=cfg.r2_bucket_name,
+            endpoint_url=cfg.r2_endpoint_url,
+            access_key_id=cfg.r2_access_key_id,
+            secret_access_key=cfg.r2_secret_access_key,
+            public_cdn_url=cfg.r2_public_cdn_url,
+        )
+    _STORAGE_BACKENDS[cache_key] = backend
+    return backend

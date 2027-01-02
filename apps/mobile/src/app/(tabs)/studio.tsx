@@ -6,6 +6,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { apiClient } from '@/api/client';
+import { getCachedBooks } from '@/api/catalogCache';
 import type { BookResponse } from '@/api/generated';
 import { useAuth } from '@/auth/AuthProvider';
 import { CastAndScriptSheet } from '@/components/CastAndScriptSheet';
@@ -22,8 +23,8 @@ import { formatBookProgress } from '@/utils/bookProgress';
 
 export default function StudioScreen() {
   const { colors } = useTheme();
-  const { canSaveUserData, session } = useAuth();
-  const [books, setBooks] = useState<BookResponse[]>([]);
+  const { canSaveUserData, session, loading: authLoading } = useAuth();
+  const [books, setBooks] = useState<BookResponse[]>(() => getCachedBooks() ?? []);
   const [pickedFile, setPickedFile] = useState<SelectedSourceFile | null>(null);
   const [selectedBookForCast, setSelectedBookForCast] = useState<BookResponse | null>(null);
 
@@ -33,8 +34,9 @@ export default function StudioScreen() {
   }, []);
 
   useEffect(() => {
+    if (authLoading) return;
     void loadBooks();
-  }, [loadBooks, session?.access_token]);
+  }, [authLoading, loadBooks, session?.access_token]);
 
   useRealtimeUpdates(
     useCallback(

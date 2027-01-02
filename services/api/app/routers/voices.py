@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -11,7 +12,7 @@ from sqlalchemy.orm import selectinload
 
 from app.auth import get_current_user_id, get_optional_user_id
 from app.config import Settings, get_settings
-from app.db.demo_seed import seed_starter_voice_assets
+from app.db.demo_seed import ensure_demo_catalog_seeded
 from app.db.models import Job, Voice, VoiceEmotionClip
 from app.db.session import get_db_session
 from app.schemas.api import (
@@ -34,6 +35,7 @@ from app.services.guardrails import (
     enforce_daily_token_limit,
     record_user_usage,
 )
+from app.services.offload import run_blocking
 from app.services.storage import (
     StorageBackend,
     count_voice_dataset_clips,
@@ -85,10 +87,11 @@ async def _load_voice_with_clips(session: AsyncSession, voice_id: uuid.UUID) -> 
     ).scalar_one_or_none()
 
 
-def _serialize_voice(voice: Voice, storage: StorageBackend) -> VoiceResponse:
+async def _serialize_voice(voice: Voice, storage: StorageBackend) -> VoiceResponse:
     sample_url = None
-    if voice.ref_wav_r2_key and storage.object_exists(voice.ref_wav_r2_key):
+    if voice.ref_wav_r2_key and await run_blocking(storage.object_exists, voice.ref_wav_r2_key):
         sample_url = storage.generate_presigned_get_url(voice.ref_wav_r2_key)
+    dataset_clip_count = await run_blocking(count_voice_dataset_clips, storage, voice.id)
     return VoiceResponse(
         id=voice.id,
         user_id=voice.user_id,
@@ -102,7 +105,7 @@ def _serialize_voice(voice: Voice, storage: StorageBackend) -> VoiceResponse:
         voice_design_prompt=voice.voice_design_prompt,
         profile_json=voice.profile_json,
         sample_url=sample_url,
-        dataset_clip_count=count_voice_dataset_clips(storage, voice.id),
+        dataset_clip_count=dataset_clip_count,
         ref_text=_voice_ref_text(voice),
         created_at=voice.created_at,
     )
@@ -123,26 +126,13 @@ async def list_voices(
     settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> list[VoiceResponse]:
     if settings.auto_seed_demo:
-        starter_rows = list(
-            (
-                await session.execute(
-                    select(Voice)
-                    .where(Voice.is_starter.is_(True))
-                )
-            ).scalars()
+        await ensure_demo_catalog_seeded(
+            session,
+            storage=storage,
+            tts_provider=tts_provider,
+            settings=settings,
         )
-        needs_seed = len(starter_rows) < 6 or any(
-            not v.ref_wav_r2_key or not storage.object_exists(v.ref_wav_r2_key)
-            for v in starter_rows
-        )
-        if needs_seed:
-            await seed_starter_voice_assets(
-                session,
-                storage=storage,
-                tts_provider=tts_provider,
-                settings=settings,
-            )
-            await session.commit()
+        await session.commit()
 
     if user_id is None:
         if mine_only:
@@ -165,7 +155,7 @@ async def list_voices(
         stmt = stmt.where(Voice.model_type == "lora_voxcpm2")
 
     voices = list((await session.execute(stmt)).scalars())
-    filtered: list[VoiceResponse] = []
+    filtered: list[Voice] = []
     for voice in voices:
         profile = voice.profile_json or {}
         if lang and lang not in (profile.get("languages_detected") or []):
@@ -174,8 +164,9 @@ async def list_voices(
             continue
         if age_group and str(profile.get("age_group") or "").lower() != age_group.lower():
             continue
-        filtered.append(_serialize_voice(voice, storage))
-    return filtered
+        filtered.append(voice)
+    await session.commit()
+    return list(await asyncio.gather(*[_serialize_voice(voice, storage) for voice in filtered]))
 
 
 @router.post("/presign-upload", response_model=PresignUploadResponse)
@@ -286,7 +277,7 @@ async def create_voice(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Voice was created but could not be reloaded.",
         )
-    return _serialize_voice(refreshed, storage)
+    return await _serialize_voice(refreshed, storage)
 
 
 @router.patch("/{voice_id}", response_model=VoiceResponse)
@@ -338,7 +329,7 @@ async def update_voice(
     refreshed = await _load_voice_with_clips(session, voice_id)
     if refreshed is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
-    return _serialize_voice(refreshed, storage)
+    return await _serialize_voice(refreshed, storage)
 
 
 def _voice_lang_hint(voice: Voice) -> str:
@@ -349,27 +340,26 @@ def _voice_lang_hint(voice: Voice) -> str:
     return "en"
 
 
-def _serialize_samples(
+async def _serialize_samples(
     voice: Voice,
     storage: StorageBackend,
 ) -> VoiceSamplesResponse:
+    described = await run_blocking(describe_voice_samples, storage, voice.id)
+    clip_keys = [voice_dataset_clip_key(voice.id, int(item["clip_idx"])) for item in described]
+    exists_flags = await asyncio.gather(
+        *[run_blocking(storage.object_exists, wav_key) for wav_key in clip_keys]
+    )
     samples: list[VoiceSampleResponse] = []
-    for item in describe_voice_samples(storage, voice.id):
-        clip_idx = int(item["clip_idx"])
-        wav_key = voice_dataset_clip_key(voice.id, clip_idx)
+    for item, wav_key, exists in zip(described, clip_keys, exists_flags, strict=True):
         samples.append(
             VoiceSampleResponse(
-                clip_idx=clip_idx,
+                clip_idx=int(item["clip_idx"]),
                 duration_ms=int(item["duration_ms"]),
                 ref_text=str(item["ref_text"] or ""),
-                audio_url=(
-                    storage.generate_presigned_get_url(wav_key)
-                    if storage.object_exists(wav_key)
-                    else None
-                ),
+                audio_url=(storage.generate_presigned_get_url(wav_key) if exists else None),
             )
         )
-    return VoiceSamplesResponse(voice=_serialize_voice(voice, storage), samples=samples)
+    return VoiceSamplesResponse(voice=await _serialize_voice(voice, storage), samples=samples)
 
 
 async def _require_owned_custom_voice(
@@ -420,7 +410,8 @@ async def list_voice_samples(
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
 ) -> VoiceSamplesResponse:
     voice = await _require_owned_custom_voice(session, voice_id, user_id)
-    return _serialize_samples(voice, storage)
+    await session.commit()
+    return await _serialize_samples(voice, storage)
 
 
 @router.post("/{voice_id}/samples", response_model=VoiceSamplesResponse)
@@ -468,7 +459,7 @@ async def add_voice_sample(
     refreshed = await _load_voice_with_clips(session, voice_id)
     if refreshed is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
-    return _serialize_samples(refreshed, storage)
+    return await _serialize_samples(refreshed, storage)
 
 
 @router.delete("/{voice_id}/samples/{clip_idx}", response_model=VoiceSamplesResponse)
@@ -515,7 +506,7 @@ async def delete_voice_sample(
     refreshed = await _load_voice_with_clips(session, voice_id)
     if refreshed is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
-    return _serialize_samples(refreshed, storage)
+    return await _serialize_samples(refreshed, storage)
 
 
 @router.put("/{voice_id}/emotions/{slot}", response_model=EmotionClipResponse)
@@ -682,7 +673,7 @@ async def train_voice(
     refreshed = await _load_voice_with_clips(session, voice_id)
     if refreshed is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
-    return _serialize_voice(refreshed, storage)
+    return await _serialize_voice(refreshed, storage)
 
 
 @router.post("/{voice_id}/preview", response_model=PreviewVoiceResponse)

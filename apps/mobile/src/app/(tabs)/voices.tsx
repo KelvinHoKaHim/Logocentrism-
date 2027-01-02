@@ -13,6 +13,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { apiClient } from '@/api/client';
+import { getCachedVoices } from '@/api/catalogCache';
 import type { VoiceResponse } from '@/api/generated';
 import { useAuth } from '@/auth/AuthProvider';
 import { NewVoiceSheet } from '@/components/NewVoiceSheet';
@@ -55,9 +56,9 @@ const FILTER_CHIPS: { key: VoiceFilterKey; label: string }[] = [
 
 export default function VoicesScreen() {
   const { colors } = useTheme();
-  const { session } = useAuth();
-  const [voices, setVoices] = useState<VoiceResponse[]>([]);
-  const [voicesLoaded, setVoicesLoaded] = useState<boolean>(false);
+  const { session, loading: authLoading } = useAuth();
+  const [voices, setVoices] = useState<VoiceResponse[]>(() => getCachedVoices() ?? []);
+  const [voicesLoaded, setVoicesLoaded] = useState<boolean>(() => getCachedVoices() !== null);
   const [filter, setFilter] = useState<VoiceFilterKey>('all');
   const [newVoiceVisible, setNewVoiceVisible] = useState<boolean>(false);
   const { playingVoiceId, togglePreview, stopPreview } = useVoicePreview();
@@ -74,11 +75,12 @@ export default function VoicesScreen() {
   }, []);
 
   useEffect(() => {
+    if (authLoading) return;
     void loadVoices();
     return () => {
       stopPreview();
     };
-  }, [loadVoices, session?.access_token, stopPreview]);
+  }, [authLoading, loadVoices, session?.access_token, stopPreview]);
 
   useRealtimeUpdates(
     useCallback(

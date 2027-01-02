@@ -14,6 +14,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { apiClient } from '@/api/client';
+import { getCachedBooks } from '@/api/catalogCache';
 import { isRetiredHarborLightsBook } from '@/api/demoData';
 import type { BookResponse } from '@/api/generated';
 import { useAuth } from '@/auth/AuthProvider';
@@ -40,13 +41,14 @@ const FILTERS: { key: ShelfFilter; label: string }[] = [
 
 export default function LibraryScreen() {
   const { colors, isDark, toggleTheme } = useTheme();
-  const { session } = useAuth();
+  const { session, loading: authLoading } = useAuth();
   const { activeBook, positionMs, durationMs, isPlaying, togglePlayPause, loadChapter } =
     useAudioPlayer();
   const { snapshot, ensureReady } = useListeningProgress();
   const [resuming, setResuming] = useState(false);
 
-  const [books, setBooks] = useState<BookResponse[]>([]);
+  const [books, setBooks] = useState<BookResponse[]>(() => getCachedBooks() ?? []);
+  const [booksLoaded, setBooksLoaded] = useState<boolean>(() => getCachedBooks() !== null);
   const [filter, setFilter] = useState<ShelfFilter>('all');
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [offlineIds, setOfflineIds] = useState<Record<string, boolean>>({});
@@ -59,11 +61,13 @@ export default function LibraryScreen() {
       map[book.id] = isBookAvailableOffline(book.id);
     }
     setOfflineIds(map);
+    setBooksLoaded(true);
   }, []);
 
   useEffect(() => {
+    if (authLoading) return;
     void refreshBooks();
-  }, [refreshBooks, session?.access_token]);
+  }, [authLoading, refreshBooks, session?.access_token]);
 
   useRealtimeUpdates(
     useCallback(
@@ -271,6 +275,12 @@ export default function LibraryScreen() {
           Your Shelf
         </Text>
 
+        {!booksLoaded ? (
+          <View style={styles.loadingShelf}>
+            <ActivityIndicator size="large" color={colors.brandAccent} />
+          </View>
+        ) : null}
+
         <View style={styles.grid}>
           {visibleBooks.map((book, idx) => {
             const offline = Boolean(offlineIds[book.id]);
@@ -474,6 +484,10 @@ const styles = StyleSheet.create({
   },
   shelfHeading: {
     marginBottom: 12,
+  },
+  loadingShelf: {
+    alignItems: 'center',
+    paddingVertical: 28,
   },
   grid: {
     flexDirection: 'row',
