@@ -153,8 +153,8 @@ async def create_book(
             detail=f"Source document not found at key: {body.source_r2_key}",
         )
 
-    source_bytes = await run_blocking(storage.get_bytes, body.source_r2_key)
-    approx_tokens = max(200, len(source_bytes) // 4)
+    source_size = await run_blocking(storage.get_object_size, body.source_r2_key)
+    approx_tokens = max(200, source_size // 4)
     await enforce_daily_token_limit(
         session,
         user_id,

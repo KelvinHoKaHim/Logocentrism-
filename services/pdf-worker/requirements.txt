@@ -1,0 +1,5 @@
+runpod>=1.7.0
+boto3>=1.35.0
+pydantic>=2.9.0
+pymupdf4llm>=2.3
+onnxruntime>=1.19.0

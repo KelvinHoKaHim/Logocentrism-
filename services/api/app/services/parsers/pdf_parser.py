@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -225,8 +226,12 @@ def parse_pdf(
     footnote_mode: Literal["skip", "inline"] = "skip",
     fallback_parser: ComplexPDFFallbackParser | None = None,
     min_chars_per_page: int = 35,
+    page_batch_size: int | None = None,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> ParsedBook:
     """Parse a PDF file or raw bytes via PyMuPDF4LLM with optional complex/scanned fallback."""
+    if page_batch_size is not None and page_batch_size <= 0:
+        raise ValueError("page_batch_size must be a positive integer.")
     pdf_bytes = Path(source).read_bytes() if isinstance(source, Path) else source
     doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     try:
@@ -253,7 +258,27 @@ def parse_pdf(
         cover_bytes, cover_mime_type = _extract_pdf_cover(doc)
 
         repeating_edges = _detect_repeating_headers_footers(doc)
-        chunks = pymupdf4llm.to_markdown(doc, page_chunks=True)
+        total_pages = len(doc)
+        if page_batch_size is None:
+            chunks = pymupdf4llm.to_markdown(doc, page_chunks=True)
+            if progress_callback is not None:
+                progress_callback(total_pages, total_pages)
+        else:
+            chunks = []
+            for start in range(0, total_pages, page_batch_size):
+                end = min(total_pages, start + page_batch_size)
+                batch_pages = list(range(start, end))
+                batch_chunks = pymupdf4llm.to_markdown(
+                    doc,
+                    pages=batch_pages,
+                    page_chunks=True,
+                )
+                if isinstance(batch_chunks, list):
+                    chunks.extend(batch_chunks)
+                else:
+                    chunks.append(batch_chunks)
+                if progress_callback is not None:
+                    progress_callback(end, total_pages)
 
         cleaned_pages: list[list[str]] = []
         if isinstance(chunks, list):

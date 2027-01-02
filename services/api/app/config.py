@@ -76,6 +76,11 @@ class Settings(BaseSettings):
     runpod_training_gpu_type: str = "NVIDIA L4"
     runpod_webhook_secret: str = ""
     public_webhook_base_url: str = ""
+    # PDF parsing offload (local keeps PyMuPDF4LLM in-process; runpod uses Serverless CPU)
+    pdf_parser_mode: Literal["local", "runpod"] = "local"
+    runpod_pdf_parser_endpoint_id: str = ""
+    runpod_pdf_parser_image: str = "ghcr.io/kelvinhokahim/logocentrism-api:pdf-worker"
+    runpod_pdf_parser_timeout_seconds: float = 900.0
 
     # Optional Doubao Seed-TTS 3.0 plug-in
     doubao_api_key: str = ""

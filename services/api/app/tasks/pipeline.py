@@ -779,14 +779,46 @@ async def run_book_direct_job(
         book.progress_json = {"stage": "parsing", "chapters_done": 0, "chapters_total": 0}
         await _persist_progress(session)
 
-        source_bytes = await run_blocking(storage.get_bytes, book.source_r2_key)
         footnote_mode: Literal["skip", "inline"] = (
             "inline" if book.settings_json.get("footnote_mode") == "inline" else "skip"
         )
-        if book.source_format == "epub":
-            parsed = await run_blocking(parse_epub, source_bytes, footnote_mode=footnote_mode)
+        if book.source_format == "pdf" and settings.pdf_parser_mode == "runpod":
+            if not settings.runpod_pdf_parser_endpoint_id.strip():
+                raise RuntimeError(
+                    "PDF_PARSER_MODE=runpod requires RUNPOD_PDF_PARSER_ENDPOINT_ID."
+                )
+            from app.services.parsers.runpod_pdf_client import RunPodPDFParserClient
+
+            pdf_client = RunPodPDFParserClient(
+                api_key=settings.runpod_api_key,
+                endpoint_id=settings.runpod_pdf_parser_endpoint_id,
+                storage=storage,
+                timeout_seconds=settings.runpod_pdf_parser_timeout_seconds,
+            )
+
+            async def _on_parse_progress(pages_done: int, pages_total: int) -> None:
+                book.progress_json = {
+                    **_progress_meta(book),
+                    "stage": "parsing",
+                    "chapters_done": 0,
+                    "chapters_total": 0,
+                    "pages_done": pages_done,
+                    "pages_total": pages_total,
+                }
+                await _persist_progress(session)
+
+            parsed = await pdf_client.parse_pdf_from_storage(
+                book_id=book.id,
+                source_r2_key=book.source_r2_key,
+                footnote_mode=footnote_mode,
+                on_progress=_on_parse_progress,
+            )
         else:
-            parsed = await run_blocking(parse_pdf, source_bytes, footnote_mode=footnote_mode)
+            source_bytes = await run_blocking(storage.get_bytes, book.source_r2_key)
+            if book.source_format == "epub":
+                parsed = await run_blocking(parse_epub, source_bytes, footnote_mode=footnote_mode)
+            else:
+                parsed = await run_blocking(parse_pdf, source_bytes, footnote_mode=footnote_mode)
 
         await enrich_book_metadata(
             book,
