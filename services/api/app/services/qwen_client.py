@@ -77,9 +77,10 @@ def _extract_json_value(text: str) -> str | None:
         return stripped
 
     if stripped[0] in "{[":
-        value = _json_value_at(stripped, 0)
-        if value is not None:
-            return value
+        # Keep a complete leading value, including JSON followed by trailing prose.
+        # Truncated objects/arrays must not be replaced by a nested complete value
+        # such as scene_state, which would validate as an empty directing chunk.
+        return _json_value_at(stripped, 0)
 
     for idx, char in enumerate(stripped):
         if char not in "{[":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Sequence
@@ -25,9 +26,12 @@ from app.services.director.soundscape import (
     infer_scene_soundscape,
     smooth_chapter_soundscapes,
 )
-from app.services.qwen_client import QwenClient
+from app.services.qwen_client import QwenClient, QwenStructuredOutputError
 from app.services.splitter import PreSplitLine
 from app.services.tts.speech_prep import lock_style_for_lang
+
+logger = logging.getLogger(__name__)
+_MISSING_LINE_RETRIES = 2
 
 _FICTION_SYSTEM_PREFIX = """You are an expert audiobook director for multi-voice fiction.
 Direct each numbered sentence using ONLY its line_index.
@@ -58,7 +62,9 @@ Rules:
    When PRIMARY LANGUAGE is zh, every Mandarin style_prompt must include 普通话
    so shared Chinese/Japanese characters are read in Mandarin.
 9. Output one directive per target line_index and record newly introduced characters/aliases
-   with voice_design_prompt for minor characters."""
+   with voice_design_prompt for minor characters.
+   Use the exact TARGET line_index values. Do not renumber from zero.
+   Do not emit directives for the read-only trailing overlap."""
 
 _RECONCILE_SYSTEM_PREFIX = """You are reconciling a full-book Character Bible across chapters.
 Identify any temporary descriptors/aliases (e.g. "the stranger") that refer to a canonical named
@@ -157,12 +163,13 @@ def _build_fiction_user_prompt(
     rolling_summary: str,
     cantonese_register: Literal["literary_yue", "adapted_yue"],
     primary_lang: Literal["en", "zh", "yue"] = "en",
+    omitted_indices: Sequence[int] | None = None,
 ) -> str:
     overlap_lines = "\n".join(
         f"  [{idx}] [{speaker} | {style}] {text}" for idx, speaker, style, text in overlap
     )
     target_lines = "\n".join(f"[{ln.line_index}] {ln.display_text}" for ln in chunk)
-    return (
+    prompt = (
         f"CHAPTER {chapter_index}: {chapter_title}\n"
         f"PRIMARY LANGUAGE: {primary_lang}\n"
         f"CANTONESE REGISTER: {cantonese_register}\n"
@@ -171,8 +178,50 @@ def _build_fiction_user_prompt(
         f"LAYER 2 — ACTIVE SCENE STATE:\n{scene_state.model_dump_json()}\n\n"
         f"LAYER 3 — ROLLING PLOT SUMMARY:\n{rolling_summary or 'Opening scene.'}\n\n"
         f"TARGET LINES (output one directive per line_index, including "
-        f"scene_bgm_mood and scene_ambience):\n{target_lines}"
+        f"scene_bgm_mood and scene_ambience; keep the original numbering):\n{target_lines}"
     )
+    if omitted_indices:
+        omitted = ", ".join(str(idx) for idx in omitted_indices)
+        prompt = (
+            f"{prompt}\n\n"
+            "PREVIOUS RESPONSE OMITTED THESE TARGET line_index VALUES: "
+            f"{omitted}. Direct every omitted line_index exactly once."
+        )
+    return prompt
+
+
+def _merge_known_characters(
+    known_characters: dict[str, NewCharacterEntry],
+    new_characters: Sequence[NewCharacterEntry],
+) -> None:
+    for char_entry in new_characters:
+        if char_entry.canonical_name not in known_characters:
+            known_characters[char_entry.canonical_name] = char_entry
+            continue
+        existing = known_characters[char_entry.canonical_name]
+        merged = sorted(set(existing.aliases) | set(char_entry.aliases))
+        known_characters[char_entry.canonical_name] = existing.model_copy(
+            update={"aliases": merged}
+        )
+
+
+def _directed_by_expected_index(
+    output_lines: Sequence[FictionDirectedLine],
+    expected_indices: Sequence[int],
+) -> dict[int, FictionDirectedLine]:
+    expected = set(expected_indices)
+    by_index: dict[int, FictionDirectedLine] = {}
+    for directive in output_lines:
+        if directive.line_index in expected:
+            by_index[directive.line_index] = directive
+    return by_index
+
+
+def _missing_indices(
+    expected_indices: Sequence[int],
+    by_index: dict[int, FictionDirectedLine],
+) -> list[int]:
+    return [idx for idx in expected_indices if idx not in by_index]
 
 
 def _mock_direct_fiction_chunk(
@@ -396,6 +445,154 @@ def _mock_reconcile(
     )
 
 
+async def _complete_fiction_chunk(
+    qwen_client: QwenClient,
+    *,
+    chunk: Sequence[PreSplitLine],
+    chapter_index: int,
+    chapter_title: str,
+    overlap: Sequence[tuple[int, str, str, str]],
+    scene_state: SceneState,
+    rolling_summary: str,
+    cantonese_register: Literal["literary_yue", "adapted_yue"],
+    primary_lang: Literal["en", "zh", "yue"],
+    known_characters: dict[str, NewCharacterEntry],
+    available_ambience: Collection[str] | None,
+    omitted_indices: Sequence[int] | None = None,
+) -> FictionChunkOutput:
+    static_prefix = _build_fiction_prefix(
+        list(known_characters.values()),
+        available_ambience=available_ambience,
+    )
+    user_prompt = _build_fiction_user_prompt(
+        chunk,
+        chapter_index=chapter_index,
+        chapter_title=chapter_title,
+        overlap=overlap,
+        scene_state=scene_state,
+        rolling_summary=rolling_summary,
+        cantonese_register=cantonese_register,
+        primary_lang=primary_lang,
+        omitted_indices=omitted_indices,
+    )
+    return await qwen_client.complete_json(
+        FictionChunkOutput,
+        static_system_prefix=static_prefix,
+        dynamic_user_prompt=user_prompt,
+        enable_thinking=False,
+    )
+
+
+async def _direct_qwen_chunk_with_coverage(
+    qwen_client: QwenClient,
+    *,
+    chunk: Sequence[PreSplitLine],
+    expected_indices: Sequence[int],
+    chapter_index: int,
+    chapter_title: str,
+    overlap: Sequence[tuple[int, str, str, str]],
+    scene_state: SceneState,
+    rolling_summary: str,
+    cantonese_register: Literal["literary_yue", "adapted_yue"],
+    primary_lang: Literal["en", "zh", "yue"],
+    known_characters: dict[str, NewCharacterEntry],
+    available_ambience: Collection[str] | None,
+) -> tuple[FictionChunkOutput, dict[int, FictionDirectedLine]]:
+    """Direct a chunk and recover any omitted source lines without dropping them."""
+    try:
+        output = await _complete_fiction_chunk(
+            qwen_client,
+            chunk=chunk,
+            chapter_index=chapter_index,
+            chapter_title=chapter_title,
+            overlap=overlap,
+            scene_state=scene_state,
+            rolling_summary=rolling_summary,
+            cantonese_register=cantonese_register,
+            primary_lang=primary_lang,
+            known_characters=known_characters,
+            available_ambience=available_ambience,
+        )
+    except QwenStructuredOutputError:
+        logger.warning(
+            "Fiction director returned invalid JSON for chapter %s lines %s; retrying coverage",
+            chapter_index,
+            list(expected_indices),
+        )
+        output = FictionChunkOutput(scene_state=scene_state)
+
+    _merge_known_characters(known_characters, output.new_characters)
+    by_index = _directed_by_expected_index(output.lines, expected_indices)
+    missing = _missing_indices(expected_indices, by_index)
+    line_by_idx = {ln.line_index: ln for ln in chunk}
+
+    for _attempt in range(_MISSING_LINE_RETRIES):
+        if not missing:
+            break
+        retry_chunk = [line_by_idx[idx] for idx in missing]
+        logger.warning(
+            "Fiction director omitted line indices in chapter %s: %s; retrying those lines",
+            chapter_index,
+            missing,
+        )
+        try:
+            retry_output = await _complete_fiction_chunk(
+                qwen_client,
+                chunk=retry_chunk,
+                chapter_index=chapter_index,
+                chapter_title=chapter_title,
+                overlap=overlap,
+                scene_state=output.scene_state or scene_state,
+                rolling_summary=rolling_summary,
+                cantonese_register=cantonese_register,
+                primary_lang=primary_lang,
+                known_characters=known_characters,
+                available_ambience=available_ambience,
+                omitted_indices=missing,
+            )
+        except QwenStructuredOutputError:
+            continue
+        _merge_known_characters(known_characters, retry_output.new_characters)
+        by_index.update(_directed_by_expected_index(retry_output.lines, missing))
+        if retry_output.lines:
+            output = output.model_copy(
+                update={
+                    "scene_state": retry_output.scene_state,
+                    "new_characters": [
+                        *output.new_characters,
+                        *retry_output.new_characters,
+                    ],
+                    "lines": list(by_index.values()),
+                }
+            )
+        missing = _missing_indices(expected_indices, by_index)
+
+    if missing:
+        logger.warning(
+            "Fiction director still omitted line indices in chapter %s after retries: %s; "
+            "directing remaining source lines locally",
+            chapter_index,
+            missing,
+        )
+        fallback = _mock_direct_fiction_chunk(
+            [line_by_idx[idx] for idx in missing],
+            overlap=overlap,
+            scene_state=output.scene_state or scene_state,
+            known_characters=known_characters,
+            cantonese_register=cantonese_register,
+        )
+        by_index.update(_directed_by_expected_index(fallback.lines, missing))
+        missing = _missing_indices(expected_indices, by_index)
+
+    if missing:
+        raise ValueError(
+            f"Fiction director omitted line indices in chapter {chapter_index}: {missing}"
+        )
+
+    output = output.model_copy(update={"lines": [by_index[idx] for idx in expected_indices]})
+    return output, by_index
+
+
 async def direct_fiction_book(
     chapters_lines: Sequence[tuple[int, str, Sequence[PreSplitLine]]],
     *,
@@ -489,13 +686,18 @@ async def direct_fiction_book(
                     known_characters=known_characters,
                     cantonese_register=cantonese_register,
                 )
+                by_index = _directed_by_expected_index(output.lines, expected_indices)
+                missing = _missing_indices(expected_indices, by_index)
+                if missing:
+                    raise ValueError(
+                        "Fiction director omitted line indices in chapter "
+                        f"{chapter_index}: {missing}"
+                    )
             else:
-                static_prefix = _build_fiction_prefix(
-                    list(known_characters.values()),
-                    available_ambience=available_ambience,
-                )
-                user_prompt = _build_fiction_user_prompt(
-                    chunk,
+                output, by_index = await _direct_qwen_chunk_with_coverage(
+                    qwen_client,
+                    chunk=chunk,
+                    expected_indices=expected_indices,
                     chapter_index=chapter_index,
                     chapter_title=chapter_title,
                     overlap=overlap,
@@ -503,28 +705,8 @@ async def direct_fiction_book(
                     rolling_summary=rolling_summary,
                     cantonese_register=cantonese_register,
                     primary_lang=chapter_lang,
-                )
-                output = await qwen_client.complete_json(
-                    FictionChunkOutput,
-                    static_system_prefix=static_prefix,
-                    dynamic_user_prompt=user_prompt,
-                    enable_thinking=False,
-                )
-                for char_entry in output.new_characters:
-                    if char_entry.canonical_name not in known_characters:
-                        known_characters[char_entry.canonical_name] = char_entry
-                    else:
-                        existing = known_characters[char_entry.canonical_name]
-                        merged = sorted(set(existing.aliases) | set(char_entry.aliases))
-                        known_characters[char_entry.canonical_name] = existing.model_copy(
-                            update={"aliases": merged}
-                        )
-
-            by_index = {d.line_index: d for d in output.lines}
-            missing = [idx for idx in expected_indices if idx not in by_index]
-            if missing:
-                raise ValueError(
-                    f"Fiction director omitted line indices in chapter {chapter_index}: {missing}"
+                    known_characters=known_characters,
+                    available_ambience=available_ambience,
                 )
 
             line_text_by_idx = {ln.line_index: ln.display_text for ln in chunk}
