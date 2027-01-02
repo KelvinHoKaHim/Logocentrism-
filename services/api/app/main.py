@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from app.config import get_settings
-from app.routers import books, local_storage, playback, voices, webhooks
+from app.routers import books, listening, local_storage, playback, voices, webhooks
 
 
 def create_app() -> FastAPI:
@@ -42,6 +42,7 @@ def create_app() -> FastAPI:
 
     application.include_router(voices.router)
     application.include_router(books.router)
+    application.include_router(listening.router)
     application.include_router(playback.router)
     application.include_router(webhooks.router)
     application.include_router(local_storage.router)

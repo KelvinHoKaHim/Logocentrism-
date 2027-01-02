@@ -5,6 +5,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { AudioPlayerProvider } from '@/audio/AudioPlayerContext';
+import { ListeningProgressProvider } from '@/audio/ListeningProgressProvider';
 import { registerPlaybackService } from '@/audio/trackPlayerService';
 import { AuthProvider } from '@/auth/AuthProvider';
 import { ThemeProvider, useTheme } from '@/theme/ThemeProvider';
@@ -56,9 +57,11 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <ThemeProvider>
         <AuthProvider>
-          <AudioPlayerProvider>
-            <RootNavigator />
-          </AudioPlayerProvider>
+          <ListeningProgressProvider>
+            <AudioPlayerProvider>
+              <RootNavigator />
+            </AudioPlayerProvider>
+          </ListeningProgressProvider>
         </AuthProvider>
       </ThemeProvider>
     </GestureHandlerRootView>

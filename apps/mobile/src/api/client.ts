@@ -10,6 +10,8 @@ import type {
   CreateVoiceRequest,
   DeleteVoiceResponse,
   ExportM4bResponse,
+  ListeningProgressResponse,
+  ListeningProgressUpdateRequest,
   PlaybackResponse,
   PresignUploadResponse,
   PreviewVoiceRequest,
@@ -343,6 +345,31 @@ export const apiClient = {
       audio_url: normalizeMediaUrl(res.audio_url) ?? res.audio_url,
       sync_json_url: normalizeMediaUrl(res.sync_json_url) ?? res.sync_json_url,
     };
+  },
+
+  async getListeningProgress(): Promise<ListeningProgressResponse> {
+    try {
+      return await requestJson<ListeningProgressResponse>('/v1/listening/progress');
+    } catch {
+      return { last: null, chapters: [] };
+    }
+  },
+
+  async getBookListeningProgress(bookId: string): Promise<ListeningProgressResponse> {
+    try {
+      return await requestJson<ListeningProgressResponse>(`/v1/books/${bookId}/listening`);
+    } catch {
+      return { last: null, chapters: [] };
+    }
+  },
+
+  async putListeningProgress(
+    body: ListeningProgressUpdateRequest,
+  ): Promise<ListeningProgressResponse> {
+    return requestJson<ListeningProgressResponse>('/v1/listening/progress', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
   },
 
   async exportM4b(bookId: string): Promise<ExportM4bResponse> {

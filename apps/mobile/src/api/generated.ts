@@ -181,6 +181,31 @@ export interface HTTPValidationError {
   detail?: Array<ValidationError>;
 }
 
+export interface ListeningProgressItem {
+  book_id: string;
+  chapter_id: string;
+  chapter_index: number;
+  position_ms: number;
+  furthest_ms: number;
+  duration_ms: number;
+  completed: boolean;
+  updated_at: string;
+}
+
+export interface ListeningProgressResponse {
+  last?: ListeningProgressItem | null;
+  chapters?: Array<ListeningProgressItem>;
+}
+
+export interface ListeningProgressUpdateRequest {
+  book_id: string;
+  chapter_id: string;
+  chapter_index: number;
+  position_ms: number;
+  duration_ms?: number;
+  completed?: boolean;
+}
+
 export interface PlaybackResponse {
   book_id: string;
   chapter_id: string;

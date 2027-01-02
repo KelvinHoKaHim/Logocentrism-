@@ -18,6 +18,7 @@ from app.config import get_settings
 
 DEFAULT_MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
 _METADATA_COLUMNS_READY = False
+_LISTENING_PROGRESS_READY = False
 
 
 def _enable_sqlite_foreign_keys(dbapi_connection: Any, _connection_record: Any) -> None:
@@ -70,6 +71,83 @@ async def ensure_book_metadata_columns(session: AsyncSession) -> None:
         text("ALTER TABLE books ADD COLUMN IF NOT EXISTS description_source TEXT NULL")
     )
     _METADATA_COLUMNS_READY = True
+
+
+async def ensure_listening_progress_table(session: AsyncSession) -> None:
+    """Create listening_progress on existing databases that predate migration 006."""
+    global _LISTENING_PROGRESS_READY
+    if _LISTENING_PROGRESS_READY:
+        return
+    bind = session.get_bind()
+    dialect = bind.dialect.name if bind is not None else ""
+    if dialect == "sqlite":
+        await session.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS listening_progress (
+                    id CHAR(32) NOT NULL PRIMARY KEY,
+                    user_id CHAR(32) NOT NULL,
+                    book_id CHAR(32) NOT NULL,
+                    chapter_id CHAR(32) NOT NULL,
+                    chapter_index INTEGER NOT NULL,
+                    position_ms INTEGER NOT NULL DEFAULT 0,
+                    furthest_ms INTEGER NOT NULL DEFAULT 0,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    completed BOOLEAN NOT NULL DEFAULT 0,
+                    updated_at DATETIME NOT NULL,
+                    FOREIGN KEY(book_id) REFERENCES books (id) ON DELETE CASCADE,
+                    FOREIGN KEY(chapter_id) REFERENCES chapters (id) ON DELETE CASCADE,
+                    UNIQUE (user_id, chapter_id)
+                )
+                """
+            )
+        )
+        await session.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS idx_listening_progress_user_updated "
+                "ON listening_progress (user_id, updated_at)"
+            )
+        )
+        await session.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS idx_listening_progress_user_book "
+                "ON listening_progress (user_id, book_id)"
+            )
+        )
+        _LISTENING_PROGRESS_READY = True
+        return
+    await session.execute(
+        text(
+            """
+            CREATE TABLE IF NOT EXISTS listening_progress (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                user_id UUID NOT NULL,
+                book_id UUID NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                chapter_id UUID NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+                chapter_index INTEGER NOT NULL CHECK (chapter_index >= 0),
+                position_ms INTEGER NOT NULL DEFAULT 0 CHECK (position_ms >= 0),
+                furthest_ms INTEGER NOT NULL DEFAULT 0 CHECK (furthest_ms >= 0),
+                duration_ms INTEGER NOT NULL DEFAULT 0 CHECK (duration_ms >= 0),
+                completed BOOLEAN NOT NULL DEFAULT FALSE,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                CONSTRAINT uq_listening_progress_user_chapter UNIQUE (user_id, chapter_id)
+            )
+            """
+        )
+    )
+    await session.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS idx_listening_progress_user_updated "
+            "ON listening_progress (user_id, updated_at DESC)"
+        )
+    )
+    await session.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS idx_listening_progress_user_book "
+            "ON listening_progress (user_id, book_id)"
+        )
+    )
+    _LISTENING_PROGRESS_READY = True
 
 
 async def get_db_session() -> AsyncIterator[AsyncSession]:
