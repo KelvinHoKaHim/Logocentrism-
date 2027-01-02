@@ -45,6 +45,7 @@ services/api/.venv/bin/python -m scripts.seed_demo_assets
 - **R2 Lifecycle:** `infra/r2-lifecycle.json` expires `uploads/` after 7 days and aborts incomplete multipart uploads after 1 day while preserving `books/`, `voices/`, and `clips/`.
 - **Automated Supabase + Cloudflare R2 Provisioning:** Export `SUPABASE_ACCESS_TOKEN`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY`, then run `.venv/bin/python -m scripts.provision_supabase_and_r2 --write-env ../../.env` from `services/api` to create the Singapore Supabase project, apply SQL migrations, create the R2 bucket with lifecycle rules, pre-seed the demo chapter, and write `.env` (`0600`).
 - **RunPod Serverless (`T6.3`):** Build/push with `./services/tts-worker/build_and_push.sh`, deploy with `python -m scripts.deploy_runpod_endpoint`, and benchmark EN/ZH/YUE with `python -m scripts.benchmark_tts_endpoint --provider runpod` (run from `services/api`).
+- **VoxCPM LoRA training:** Create a second Serverless endpoint from the `:voxcpm` image with `VOXCPM_WORKER_ROLE=train`, then set `RUNPOD_VOXCPM_TRAINING_ENDPOINT_ID`. Retrain queues that endpoint. See `services/tts-worker/README.md`.
 - **Mobile Dev Client (`T7.2`):** Run `npx eas-cli build --profile development --platform ios|android` from `apps/mobile` and complete `docs/DEVICE_QA_CHECKLIST.md`.
 
 ## Local Mock Modes

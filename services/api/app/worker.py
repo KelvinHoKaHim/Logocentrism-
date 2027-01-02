@@ -81,14 +81,20 @@ async def voice_train_task(
     voice_id: str,
     job_id: str | None = None,
 ) -> str:
+    from app.services.tts.runpod_voxcpm import LoraTrainingDispatchError
+
     async with ctx["session_factory"]() as session:
-        await run_voice_train_job(
-            session,
-            voice_id=uuid.UUID(voice_id),
-            settings=ctx["settings"],
-            job_id=uuid.UUID(job_id) if job_id else None,
-            storage=ctx.get("storage"),
-        )
+        try:
+            await run_voice_train_job(
+                session,
+                voice_id=uuid.UUID(voice_id),
+                settings=ctx["settings"],
+                job_id=uuid.UUID(job_id) if job_id else None,
+                storage=ctx.get("storage"),
+            )
+        except LoraTrainingDispatchError:
+            await session.commit()
+            raise
         await session.commit()
     return voice_id
 

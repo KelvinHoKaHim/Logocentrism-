@@ -661,13 +661,22 @@ async def train_voice(
         await session.commit()
         await enqueue_arq_job(settings, "voice_train_task", str(voice_id), str(job.id))
     else:
-        await run_voice_train_job(
-            session,
-            voice_id=voice_id,
-            settings=settings,
-            job_id=job.id,
-            storage=storage,
-        )
+        from app.services.tts.runpod_voxcpm import LoraTrainingDispatchError
+
+        try:
+            await run_voice_train_job(
+                session,
+                voice_id=voice_id,
+                settings=settings,
+                job_id=job.id,
+                storage=storage,
+            )
+        except LoraTrainingDispatchError as exc:
+            await session.commit()
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
+            ) from exc
         record_user_usage(user_id, gpu_seconds=600.0)
         await session.commit()
     refreshed = await _load_voice_with_clips(session, voice_id)

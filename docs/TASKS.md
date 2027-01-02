@@ -150,6 +150,7 @@
   - **Scope:** Implement `services/api/app/services/tts/runpod_voxcpm.py` conforming to `TTSProvider`, dispatching chapter line batches to RunPod Serverless and handling completion webhooks. Add On-Demand 24 GB Pod launcher for VoxCPM 2 LoRA fine-tuning (`r=32`) that uploads `adapter.safetensors` to R2 and auto-terminates the Pod.
   - **Verification:** Integration test verifies payload formatting, retry on transient worker error, and fallback to `MockTTSProvider` when `TTS_PROVIDER=mock`.
   - **Code in repo (not live pod):** `train_voxcpm_lora.py` runs OpenBMB `train_voxcpm_finetune.py` and uploads real adapter bytes. Training pods default to `:voxcpm`, not GPT-SoVITS `:latest`. Publishing that image remains T6.4.
+  - **Serverless training path:** Retrain submits to `RUNPOD_VOXCPM_TRAINING_ENDPOINT_ID` when `RUNPOD_LORA_TRAINING_BACKEND=serverless` (default). The training endpoint uses the same `:voxcpm` image with `VOXCPM_WORKER_ROLE=train`. Missing training endpoint configuration fails clearly. `RUNPOD_LORA_TRAINING_BACKEND=ondemand` remains an explicit GPU-pod fallback. Human T6.4 still creates the live endpoints.
 
 - [x] **T6.3 — Optional `DoubaoTTSProvider` Plug-in (Seed-TTS 3.0)**
   - **Scope:** Implement `services/api/app/services/tts/doubao_seed.py` conforming to `TTSProvider` via Volcengine/OpenRouter API, gated by `DOUBAO_API_KEY` env var and selectable when `book.tts_engine == "doubao_pro"`.
