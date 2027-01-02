@@ -18,6 +18,8 @@ export interface VoiceCardProps {
   isPlayingSample: boolean;
   onPressCard: (voice: VoiceResponse) => void;
   onTogglePlaySample: (voice: VoiceResponse) => void;
+  onEditVoice?: (voice: VoiceResponse) => void;
+  onDeleteVoice?: (voice: VoiceResponse) => void;
 }
 
 export function VoiceCard({
@@ -26,6 +28,8 @@ export function VoiceCard({
   isPlayingSample,
   onPressCard,
   onTogglePlaySample,
+  onEditVoice,
+  onDeleteVoice,
 }: VoiceCardProps) {
   const { colors } = useTheme();
   const profile = (voice.profile_json ?? {}) as Record<string, unknown>;
@@ -130,6 +134,36 @@ export function VoiceCard({
               ? `LoRA v${voice.lora_version ?? 1} ready`
               : 'Zero-shot cloning'}
         </Text>
+        {!voice.is_starter ? (
+          <View style={styles.ownerActions}>
+            <Pressable
+              onPress={(e) => {
+                e.stopPropagation();
+                onEditVoice?.(voice);
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`Edit ${voice.name}`}
+              style={[styles.ownerBtn, { borderColor: colors.border, backgroundColor: colors.chipBg }]}
+            >
+              <Ionicons name="create-outline" size={14} color={colors.primaryInk} />
+              <Text style={[styles.ownerBtnText, { color: colors.primaryInk }]}>Edit</Text>
+            </Pressable>
+            <Pressable
+              onPress={(e) => {
+                e.stopPropagation();
+                onDeleteVoice?.(voice);
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`Delete ${voice.name}`}
+              style={[styles.ownerBtn, { borderColor: colors.border, backgroundColor: colors.chipBg }]}
+            >
+              <Ionicons name="trash-outline" size={14} color={colors.danger} />
+              <Text style={[styles.ownerBtnText, { color: colors.danger }]}>Delete</Text>
+            </Pressable>
+          </View>
+        ) : null}
       </View>
     </Pressable>
   );
@@ -229,6 +263,24 @@ const styles = StyleSheet.create({
   coverageLabel: {
     fontSize: 11,
     fontWeight: '500',
+    flex: 1,
+  },
+  ownerActions: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  ownerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  ownerBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
   },
   dotsRow: {
     flexDirection: 'row',

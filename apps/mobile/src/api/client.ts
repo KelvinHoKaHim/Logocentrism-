@@ -6,7 +6,9 @@ import type {
   ChapterScriptResponse,
   CharacterCastItemResponse,
   CreateBookRequest,
+  AddVoiceSampleRequest,
   CreateVoiceRequest,
+  DeleteVoiceResponse,
   ExportM4bResponse,
   PlaybackResponse,
   PresignUploadResponse,
@@ -18,6 +20,7 @@ import type {
   UpdateVoiceRequest,
   VoicePresignRequest,
   VoiceResponse,
+  VoiceSamplesResponse,
 } from './generated';
 import { supabase } from './supabase';
 
@@ -180,6 +183,51 @@ export const apiClient = {
       method: 'POST',
     });
     return normalizeVoice(res);
+  },
+
+  async deleteVoice(voiceId: string): Promise<DeleteVoiceResponse> {
+    return requestJson<DeleteVoiceResponse>(`/v1/voices/${voiceId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async listVoiceSamples(voiceId: string): Promise<VoiceSamplesResponse> {
+    const res = await requestJson<VoiceSamplesResponse>(`/v1/voices/${voiceId}/samples`);
+    return {
+      voice: normalizeVoice(res.voice),
+      samples: (res.samples ?? []).map((sample) => ({
+        ...sample,
+        audio_url: normalizeMediaUrl(sample.audio_url) ?? sample.audio_url,
+      })),
+    };
+  },
+
+  async addVoiceSample(voiceId: string, body: AddVoiceSampleRequest): Promise<VoiceSamplesResponse> {
+    const res = await requestJson<VoiceSamplesResponse>(`/v1/voices/${voiceId}/samples`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    return {
+      voice: normalizeVoice(res.voice),
+      samples: (res.samples ?? []).map((sample) => ({
+        ...sample,
+        audio_url: normalizeMediaUrl(sample.audio_url) ?? sample.audio_url,
+      })),
+    };
+  },
+
+  async deleteVoiceSample(voiceId: string, clipIdx: number): Promise<VoiceSamplesResponse> {
+    const res = await requestJson<VoiceSamplesResponse>(
+      `/v1/voices/${voiceId}/samples/${clipIdx}`,
+      { method: 'DELETE' },
+    );
+    return {
+      voice: normalizeVoice(res.voice),
+      samples: (res.samples ?? []).map((sample) => ({
+        ...sample,
+        audio_url: normalizeMediaUrl(sample.audio_url) ?? sample.audio_url,
+      })),
+    };
   },
 
   async previewVoice(voiceId: string, body: PreviewVoiceRequest): Promise<PreviewVoiceResponse> {

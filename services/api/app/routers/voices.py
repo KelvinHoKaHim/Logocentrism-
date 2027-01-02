@@ -15,7 +15,9 @@ from app.db.demo_seed import seed_starter_voice_assets
 from app.db.models import Job, Voice, VoiceEmotionClip
 from app.db.session import get_db_session
 from app.schemas.api import (
+    AddVoiceSampleRequest,
     CreateVoiceRequest,
+    DeleteVoiceResponse,
     EmotionClipResponse,
     PresignUploadResponse,
     PreviewVoiceRequest,
@@ -24,6 +26,8 @@ from app.schemas.api import (
     UpsertEmotionClipRequest,
     VoicePresignRequest,
     VoiceResponse,
+    VoiceSampleResponse,
+    VoiceSamplesResponse,
 )
 from app.services.guardrails import (
     enforce_daily_gpu_limit,
@@ -40,6 +44,14 @@ from app.services.storage import (
 )
 from app.services.tts import TTSProvider
 from app.services.tts.speech_prep import lock_mandarin_style, prepare_preview_text
+from app.services.voice_library import (
+    append_voice_samples,
+    can_manage_custom_voice,
+    delete_owned_voice,
+    describe_voice_samples,
+    remove_voice_sample,
+)
+from app.services.voice_tagger import transcribe_reference_clip, wav_duration_seconds
 from app.tasks.arq_client import enqueue_arq_job
 from app.tasks.pipeline import (
     build_voice_config,
@@ -170,10 +182,16 @@ async def list_voices(
 async def presign_voice_upload(
     body: VoicePresignRequest,
     user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
 ) -> PresignUploadResponse:
-    del user_id
     voice_id = body.voice_id or uuid.uuid4()
+    if body.voice_id is not None:
+        voice = await session.get(Voice, body.voice_id)
+        if voice is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
+        if not can_manage_custom_voice(voice, user_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
     if body.clip_idx is not None:
         key = voice_dataset_clip_key(voice_id, body.clip_idx)
     else:
@@ -282,7 +300,12 @@ async def update_voice(
     voice = await _load_voice_with_clips(session, voice_id)
     if voice is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
-    if not voice.is_starter and voice.user_id != user_id:
+    if voice.is_starter:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Starter voices cannot be edited.",
+        )
+    if voice.user_id != user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
     if body.name is not None:
@@ -293,11 +316,6 @@ async def update_voice(
         else:
             voice.profile_json = dict(body.profile_json)
     if body.ref_text is not None:
-        if voice.is_starter:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Starter voice transcripts cannot be edited.",
-            )
         edited_ref_text = body.ref_text.strip()
         neutral_clip = next((clip for clip in voice.emotion_clips if clip.slot == "neutral"), None)
         if neutral_clip is None:
@@ -323,6 +341,183 @@ async def update_voice(
     return _serialize_voice(refreshed, storage)
 
 
+def _voice_lang_hint(voice: Voice) -> str:
+    profile = voice.profile_json or {}
+    langs = profile.get("languages_detected") or []
+    if langs and langs[0] in {"en", "zh", "yue"}:
+        return str(langs[0])
+    return "en"
+
+
+def _serialize_samples(
+    voice: Voice,
+    storage: StorageBackend,
+) -> VoiceSamplesResponse:
+    samples: list[VoiceSampleResponse] = []
+    for item in describe_voice_samples(storage, voice.id):
+        clip_idx = int(item["clip_idx"])
+        wav_key = voice_dataset_clip_key(voice.id, clip_idx)
+        samples.append(
+            VoiceSampleResponse(
+                clip_idx=clip_idx,
+                duration_ms=int(item["duration_ms"]),
+                ref_text=str(item["ref_text"] or ""),
+                audio_url=(
+                    storage.generate_presigned_get_url(wav_key)
+                    if storage.object_exists(wav_key)
+                    else None
+                ),
+            )
+        )
+    return VoiceSamplesResponse(voice=_serialize_voice(voice, storage), samples=samples)
+
+
+async def _require_owned_custom_voice(
+    session: AsyncSession,
+    voice_id: uuid.UUID,
+    user_id: uuid.UUID,
+) -> Voice:
+    voice = await _load_voice_with_clips(session, voice_id)
+    if voice is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
+    if voice.is_starter:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Starter voices cannot be edited.",
+        )
+    if voice.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+    return voice
+
+
+@router.delete("/{voice_id}", response_model=DeleteVoiceResponse)
+async def delete_voice(
+    voice_id: uuid.UUID,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+) -> DeleteVoiceResponse:
+    try:
+        deleted = await delete_owned_voice(
+            session,
+            voice_id=voice_id,
+            user_id=user_id,
+            storage=storage,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    if deleted is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
+    await session.commit()
+    return DeleteVoiceResponse(id=voice_id, deleted=True)
+
+
+@router.get("/{voice_id}/samples", response_model=VoiceSamplesResponse)
+async def list_voice_samples(
+    voice_id: uuid.UUID,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+) -> VoiceSamplesResponse:
+    voice = await _require_owned_custom_voice(session, voice_id, user_id)
+    return _serialize_samples(voice, storage)
+
+
+@router.post("/{voice_id}/samples", response_model=VoiceSamplesResponse)
+async def add_voice_sample(
+    voice_id: uuid.UUID,
+    body: AddVoiceSampleRequest,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> VoiceSamplesResponse:
+    voice = await _require_owned_custom_voice(session, voice_id, user_id)
+    if not storage.object_exists(body.raw_r2_key):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Uploaded raw audio not found at key: {body.raw_r2_key}",
+        )
+    lang_hint = _voice_lang_hint(voice)
+    qwen_client = get_qwen_client_dep(settings)
+
+    async def _transcribe(wav_bytes: bytes):
+        return await transcribe_reference_clip(
+            wav_bytes,
+            lang_hint=lang_hint,  # type: ignore[arg-type]
+            qwen_client=qwen_client,
+            llm_mode=settings.llm_mode,
+        )
+
+    try:
+        await append_voice_samples(
+            storage,
+            voice.id,
+            storage.get_bytes(body.raw_r2_key),
+            transcribe=_transcribe,
+            lang_hint=lang_hint,  # type: ignore[arg-type]
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    if voice.ref_wav_r2_key is None or not storage.object_exists(voice.ref_wav_r2_key):
+        first_key = voice_dataset_clip_key(voice.id, 0)
+        if storage.object_exists(first_key):
+            voice.ref_wav_r2_key = first_key
+    await session.commit()
+    refreshed = await _load_voice_with_clips(session, voice_id)
+    if refreshed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
+    return _serialize_samples(refreshed, storage)
+
+
+@router.delete("/{voice_id}/samples/{clip_idx}", response_model=VoiceSamplesResponse)
+async def delete_voice_sample(
+    voice_id: uuid.UUID,
+    clip_idx: int,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+) -> VoiceSamplesResponse:
+    voice = await _require_owned_custom_voice(session, voice_id, user_id)
+    try:
+        remaining = await remove_voice_sample(storage, voice.id, clip_idx)
+    except IndexError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    if remaining > 0:
+        first_key = voice_dataset_clip_key(voice.id, 0)
+        if storage.object_exists(first_key):
+            first_wav = storage.get_bytes(first_key)
+            ref_key = voice.ref_wav_r2_key
+            if clip_idx == 0 or not ref_key or not storage.object_exists(ref_key):
+                from app.services.storage import voice_ref_wav_key
+
+                new_ref = voice_ref_wav_key(voice.id)
+                storage.put_bytes(new_ref, first_wav, content_type="audio/wav")
+                voice.ref_wav_r2_key = new_ref
+                neutral = next(
+                    (clip for clip in voice.emotion_clips if clip.slot == "neutral"),
+                    None,
+                )
+                if neutral is not None:
+                    neutral.r2_wav_key = new_ref
+                    txt_key = voice_dataset_transcript_key(voice.id, 0)
+                    if storage.object_exists(txt_key):
+                        neutral.ref_text = storage.get_bytes(txt_key).decode("utf-8").strip()
+                    try:
+                        neutral.duration_ms = max(
+                            1, round(wav_duration_seconds(first_wav) * 1000.0)
+                        )
+                    except Exception:
+                        pass
+    await session.commit()
+    refreshed = await _load_voice_with_clips(session, voice_id)
+    if refreshed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
+    return _serialize_samples(refreshed, storage)
+
+
 @router.put("/{voice_id}/emotions/{slot}", response_model=EmotionClipResponse)
 async def upsert_emotion_clip(
     voice_id: uuid.UUID,
@@ -341,7 +536,12 @@ async def upsert_emotion_clip(
     voice = await session.get(Voice, voice_id)
     if voice is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
-    if not voice.is_starter and voice.user_id != user_id:
+    if voice.is_starter:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Starter voices cannot be edited.",
+        )
+    if voice.user_id != user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
     from app.services.voice_tagger import (
@@ -436,13 +636,17 @@ async def train_voice(
     voice = await _load_voice_with_clips(session, voice_id)
     if voice is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice not found.")
-    if not voice.is_starter and voice.user_id != user_id:
+    if voice.is_starter:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Starter voices cannot be retrained.",
+        )
+    if voice.user_id != user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
-    if not voice.is_starter:
-        from app.services.lora_dataset import expand_long_dataset_clips
+    from app.services.lora_dataset import expand_long_dataset_clips
 
-        expand_long_dataset_clips(storage, voice_id)
+    expand_long_dataset_clips(storage, voice_id)
 
     clip_count = count_voice_dataset_clips(storage, voice_id)
     if clip_count < 5 or clip_count > 50:

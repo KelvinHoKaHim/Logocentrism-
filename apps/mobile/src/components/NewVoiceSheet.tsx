@@ -171,31 +171,6 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
     }
   };
 
-  const uploadDatasetClip = async (
-    voiceId: string,
-    clipIdx: number,
-    uri: string,
-    filename: string,
-    contentType: string,
-  ) => {
-    const presign = await apiClient.presignVoiceUpload({
-      voice_id: voiceId,
-      filename,
-      content_type: contentType,
-      clip_idx: clipIdx,
-    });
-    const fileResp = await fetch(uri);
-    const blob = await fileResp.blob();
-    const putResp = await fetch(presign.upload_url, {
-      method: 'PUT',
-      headers: { 'Content-Type': contentType },
-      body: blob,
-    });
-    if (!putResp.ok) {
-      throw new Error(`Dataset clip ${clipIdx} upload failed (HTTP ${putResp.status}).`);
-    }
-  };
-
   const handleToggleRecord = async () => {
     if (recorderState.isRecording) {
       try {
@@ -239,20 +214,28 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
     if (!created || rest.length === 0) return;
     setBusy(true);
     try {
-      const startIdx = created.dataset_clip_count ?? 1;
-      const extraSlots = Math.max(0, 50 - startIdx);
-      const extras = rest.slice(0, extraSlots);
-      for (let i = 0; i < extras.length; i += 1) {
-        const asset = extras[i];
-        await uploadDatasetClip(
-          created.id,
-          startIdx + i,
-          asset.uri,
-          asset.name,
-          asset.mimeType ?? 'audio/wav',
-        );
+      let latestCount = created.dataset_clip_count ?? 1;
+      for (const asset of rest) {
+        if (latestCount >= 50) break;
+        const presign = await apiClient.presignVoiceUpload({
+          voice_id: created.id,
+          filename: asset.name,
+          content_type: asset.mimeType ?? 'audio/wav',
+        });
+        const fileResp = await fetch(asset.uri);
+        const blob = await fileResp.blob();
+        const putResp = await fetch(presign.upload_url, {
+          method: 'PUT',
+          headers: { 'Content-Type': asset.mimeType ?? 'audio/wav' },
+          body: blob,
+        });
+        if (!putResp.ok) {
+          throw new Error(`Dataset clip upload failed (HTTP ${putResp.status}).`);
+        }
+        const ingested = await apiClient.addVoiceSample(created.id, { raw_r2_key: presign.r2_key });
+        latestCount = ingested.voice.dataset_clip_count ?? ingested.samples?.length ?? latestCount;
       }
-      setDatasetClipCount(startIdx + extras.length);
+      setDatasetClipCount(latestCount);
     } catch (err) {
       notify('Extra clips failed', err instanceof Error ? err.message : String(err));
     } finally {

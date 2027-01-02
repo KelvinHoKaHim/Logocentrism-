@@ -111,6 +111,32 @@ def replace_voice_dataset_clips(
     return len(kept)
 
 
+def list_numbered_dataset_wav_keys(
+    storage: StorageBackend,
+    voice_id: uuid.UUID | str,
+) -> list[str]:
+    prefix = f"voices/{voice_id}/dataset/"
+    return sorted(
+        key for key in storage.list_keys_with_prefix(prefix) if _DATASET_WAV.search(key)
+    )
+
+
+def load_voice_dataset_clips(
+    storage: StorageBackend,
+    voice_id: uuid.UUID | str,
+) -> list[tuple[bytes, str]]:
+    clips: list[tuple[bytes, str]] = []
+    for wav_key in list_numbered_dataset_wav_keys(storage, voice_id):
+        txt_key = wav_key[:-4] + ".txt"
+        transcript = (
+            storage.get_bytes(txt_key).decode("utf-8").strip()
+            if storage.object_exists(txt_key)
+            else ""
+        )
+        clips.append((storage.get_bytes(wav_key), transcript))
+    return clips
+
+
 def expand_long_dataset_clips(
     storage: StorageBackend,
     voice_id: uuid.UUID | str,

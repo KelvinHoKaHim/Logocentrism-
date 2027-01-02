@@ -115,7 +115,7 @@ export function VoiceDetailSheet({
   };
 
   const handleSaveName = async () => {
-    if (!name.trim()) return;
+    if (voice.is_starter || !name.trim()) return;
     setSavingName(true);
     try {
       const updated = await apiClient.updateVoice(voice.id, {
@@ -173,18 +173,21 @@ export function VoiceDetailSheet({
               <TextInput
                 value={name}
                 onChangeText={setName}
+                editable={!voice.is_starter}
                 style={[
                   styles.nameInput,
                   { color: colors.primaryInk, backgroundColor: colors.canvas, borderColor: colors.border },
                 ]}
               />
-              <Pressable
-                onPress={() => void handleSaveName()}
-                disabled={savingName}
-                style={[styles.saveSmallBtn, { backgroundColor: colors.primaryInk }]}
-              >
-                <Text style={[styles.saveSmallText, { color: colors.canvas }]}>Save</Text>
-              </Pressable>
+              {voice.is_starter ? null : (
+                <Pressable
+                  onPress={() => void handleSaveName()}
+                  disabled={savingName}
+                  style={[styles.saveSmallBtn, { backgroundColor: colors.primaryInk }]}
+                >
+                  <Text style={[styles.saveSmallText, { color: colors.canvas }]}>Save</Text>
+                </Pressable>
+              )}
             </View>
 
             <Text style={[styles.label, { color: colors.mutedInk }]}>TAGS</Text>
@@ -192,7 +195,9 @@ export function VoiceDetailSheet({
               {(['male', 'female', 'neutral'] as const).map((g) => (
                 <Pressable
                   key={g}
-                  onPress={() => setGender(g)}
+                  onPress={() => {
+                    if (!voice.is_starter) setGender(g);
+                  }}
                   style={[styles.miniChip, { backgroundColor: gender === g ? colors.primaryInk : colors.chipBg }]}
                 >
                   <Text style={[styles.miniChipText, { color: gender === g ? colors.canvas : colors.primaryInk }]}>
@@ -203,7 +208,9 @@ export function VoiceDetailSheet({
               {(['young', 'middle_aged', 'mature'] as const).map((a) => (
                 <Pressable
                   key={a}
-                  onPress={() => setAgeGroup(a)}
+                  onPress={() => {
+                    if (!voice.is_starter) setAgeGroup(a);
+                  }}
                   style={[styles.miniChip, { backgroundColor: ageGroup === a ? colors.primaryInk : colors.chipBg }]}
                 >
                   <Text style={[styles.miniChipText, { color: ageGroup === a ? colors.canvas : colors.primaryInk }]}>

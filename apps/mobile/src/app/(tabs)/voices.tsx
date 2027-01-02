@@ -1,6 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { apiClient } from '@/api/client';
@@ -11,6 +20,7 @@ import { NewVoiceSheet } from '@/components/NewVoiceSheet';
 import { SignInButton } from '@/components/SignInButton';
 import { VoiceCard } from '@/components/VoiceCard';
 import { VoiceDetailSheet } from '@/components/VoiceDetailSheet';
+import { VoiceEditSheet } from '@/components/VoiceEditSheet';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
 import { useTheme } from '@/theme/ThemeProvider';
 import { CHROME_TYPE } from '@/theme/typography';
@@ -52,6 +62,7 @@ export default function VoicesScreen() {
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
   const [newVoiceVisible, setNewVoiceVisible] = useState<boolean>(false);
   const [selectedVoice, setSelectedVoice] = useState<VoiceResponse | null>(null);
+  const [editingVoice, setEditingVoice] = useState<VoiceResponse | null>(null);
 
   const loadVoices = useCallback(async () => {
     try {
@@ -156,6 +167,36 @@ export default function VoicesScreen() {
     [playingVoiceId, stopPreview],
   );
 
+  const handleDeleteVoice = useCallback((voice: VoiceResponse) => {
+    if (voice.is_starter) return;
+    const runDelete = async () => {
+      try {
+        await apiClient.deleteVoice(voice.id);
+        setVoices((prev) => prev.filter((item) => item.id !== voice.id));
+        setSelectedVoice((current) => (current?.id === voice.id ? null : current));
+        setEditingVoice((current) => (current?.id === voice.id ? null : current));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (Platform.OS === 'web') {
+          window.alert(`Delete failed: ${msg}`);
+        } else {
+          Alert.alert('Delete failed', msg);
+        }
+      }
+    };
+    const prompt = `Delete "${voice.name}"? This removes the voice and its samples. Books stay unchanged.`;
+    if (Platform.OS === 'web') {
+      if (window.confirm(prompt)) {
+        void runDelete();
+      }
+      return;
+    }
+    Alert.alert('Delete voice', prompt, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => void runDelete() },
+    ]);
+  }, []);
+
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: colors.canvas }]} edges={['top']}>
       <View style={styles.header}>
@@ -233,6 +274,10 @@ export default function VoicesScreen() {
               isPlayingSample={playingVoiceId === voice.id}
               onPressCard={(v) => setSelectedVoice(v)}
               onTogglePlaySample={(v) => void handleTogglePlaySample(v)}
+              onEditVoice={(v) => {
+                if (!v.is_starter) setEditingVoice(v);
+              }}
+              onDeleteVoice={handleDeleteVoice}
             />
           ))
         )}
@@ -252,6 +297,17 @@ export default function VoicesScreen() {
         onClose={() => setSelectedVoice(null)}
         onVoiceUpdated={(updated) => {
           setSelectedVoice(updated);
+          setVoices((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
+        }}
+      />
+
+      <VoiceEditSheet
+        visible={editingVoice !== null}
+        voice={editingVoice}
+        onClose={() => setEditingVoice(null)}
+        onVoiceUpdated={(updated) => {
+          setEditingVoice(updated);
+          setSelectedVoice((current) => (current?.id === updated.id ? updated : current));
           setVoices((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
         }}
       />
