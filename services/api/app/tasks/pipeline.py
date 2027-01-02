@@ -59,6 +59,7 @@ from app.services.tts import (
 from app.services.tts.runpod_gptsovits import resolve_slot_and_speed
 from app.services.tts.speech_prep import (
     cantonese_voice_design_prompt,
+    delivery_for_book_mode,
     prepare_line_for_tts,
     speak_latin_runs_as_words,
     voice_supports_yue,
@@ -518,7 +519,11 @@ async def run_book_direct_job(
                     if footnote_mode == "skip" and d.skip_footnote:
                         continue
                     src = line_by_idx[d.line_index]
-                    nf_slot, nf_speed = resolve_slot_and_speed(d.style_prompt)
+                    nf_style, nf_slot, nf_speed = delivery_for_book_mode(
+                        book_mode="nonfiction",
+                        style_prompt=d.style_prompt,
+                        source_text=src.display_text,
+                    )
                     session.add(
                         ScriptLine(
                             chapter_id=ch.id,
@@ -527,8 +532,8 @@ async def run_book_direct_job(
                             spoken_text=src.spoken_text,
                             lang_hint=src.lang_hint,
                             character_id=narrator.id,
-                            style_prompt=d.style_prompt,
-                            emotion_slot=nf_slot,
+                            style_prompt=nf_style,
+                            emotion_slot=nf_slot or "neutral",
                             speed_factor=nf_speed,
                             pause_after_ms=d.pause_after_ms,
                         )
@@ -727,12 +732,21 @@ async def run_chapter_render_job(
         raw_spoken = (sl.pronunciation_override or sl.spoken_text).strip()
         primary_lang = book.primary_lang if book is not None else "en"
         cantonese_register = book.cantonese_register if book is not None else None
+        book_mode = book.mode if book is not None else None
+        directed_style, emotion_slot, speed_factor = delivery_for_book_mode(
+            book_mode=book_mode,
+            style_prompt=sl.style_prompt,
+            emotion_slot=sl.emotion_slot,
+            speed_factor=sl.speed_factor,
+            source_text=raw_spoken,
+        )
         text_to_speak, lang_for_tts, style_for_tts = prepare_line_for_tts(
             spoken_text=raw_spoken,
-            style_prompt=sl.style_prompt,
+            style_prompt=directed_style,
             lang_hint=sl.lang_hint,
             primary_lang=primary_lang,
             cantonese_register=cantonese_register,
+            book_mode=book_mode,
         )
         assigned = sl.character.assigned_voice if sl.character is not None else None
         needs_yue_design = (
@@ -800,8 +814,8 @@ async def run_chapter_render_job(
             voice_config=voice_cfg,
             style_prompt=style_for_tts,
             storage=storage,
-            emotion_slot=sl.emotion_slot,
-            speed_factor=sl.speed_factor,
+            emotion_slot=emotion_slot,
+            speed_factor=speed_factor,
         )
         sl.clip_hash = result.clip_hash
         sl.clip_r2_key = result.r2_key
@@ -949,12 +963,21 @@ async def run_line_regen_job(
             tts_provider,
         )
     raw_spoken = (sl.pronunciation_override or sl.spoken_text).strip()
+    book_mode = book.mode if book is not None else None
+    directed_style, emotion_slot, speed_factor = delivery_for_book_mode(
+        book_mode=book_mode,
+        style_prompt=sl.style_prompt,
+        emotion_slot=sl.emotion_slot,
+        speed_factor=sl.speed_factor,
+        source_text=raw_spoken,
+    )
     text_to_speak, lang_for_tts, style_for_tts = prepare_line_for_tts(
         spoken_text=raw_spoken,
-        style_prompt=sl.style_prompt,
+        style_prompt=directed_style,
         lang_hint=sl.lang_hint,
         primary_lang=book.primary_lang if book is not None else "en",
         cantonese_register=book.cantonese_register if book is not None else None,
+        book_mode=book_mode,
     )
     assigned = sl.character.assigned_voice if sl.character is not None else None
     if (
@@ -988,8 +1011,8 @@ async def run_line_regen_job(
         voice_config=voice_cfg,
         style_prompt=style_for_tts,
         storage=storage,
-        emotion_slot=sl.emotion_slot,
-        speed_factor=sl.speed_factor,
+        emotion_slot=emotion_slot,
+        speed_factor=speed_factor,
     )
     sl.clip_hash = result.clip_hash
     sl.clip_r2_key = result.r2_key

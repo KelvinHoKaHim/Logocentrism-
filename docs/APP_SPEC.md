@@ -91,7 +91,7 @@ audiobook-studio/
   2. **Active Scene State (~150 tokens):** `{ location, pov_character, characters_present, scene_tension, active_bgm_mood, active_ambience }`.
   3. **Rolling Plot Summary + Character Bible (~300–600 tokens):** Chapter-level compressed summary + canonical character registry with aliases.
 - **Whole-Book Pass Before Audio:** Direct all chapters → reconcile forward aliases (e.g., `"the stranger"` == `"Julian Vance"`) → generate final Character Bios + vocal design prompts → run single Auto-Casting call against Tab 1 Voice Profiles (falling back to **VoxCPM 2 Voice Design** for minor characters) → pause at `awaiting_cast_review`.
-- **Non-Fiction Mode — 2-Layer Anchor:** Heading Breadcrumb + Section Thesis + trailing paragraph. Controls deliberate pacing (`style_prompt` such as `(calm, measured, slight emphasis on key concept)`) and longer pauses after core takeaways.
+- **Non-Fiction Mode — 2-Layer Anchor:** Heading Breadcrumb + Section Thesis + trailing paragraph. Narration delivery stays steady across lines so VoxCPM does not change tone, pitch, or apparent speaker identity from sentence to sentence. Most lines stay unstressed and use `(calm, measured, natural)`. The director reserves mild stress for sentences or words that truly matter a lot: `(calm, measured, slight emphasis)` or `(calm, measured, slight stress on TERM)`. Emphasis is sparse, never theatrical, and never applied to every other sentence or in a regular alternating pattern. Deliberate pacing uses longer `pause_after_ms` after headings, definitions, and core takeaways. Fiction may still vary `style_prompt` for character-appropriate delivery.
 
 ### 5.4 Unified TTS Engine: VoxCPM 2 (with Optional Doubao Plug-in)
 - **Three Synthesis Modes on One Model:**

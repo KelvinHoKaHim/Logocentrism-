@@ -13,6 +13,29 @@ _CANTONESE_MARKER_RE = re.compile(r"[喺嘅唔佢咗咩嚟哋咁冇係畀諗睇�
 _YUE_LOCK_MARKERS = ("广东话", "廣東話", "粤语", "粵語", "cantonese")
 _LITERARY_MARKERS = ("书面语", "書面語", "literary")
 
+# Steady narrator delivery for ordinary non-fiction lines. Per-line theatrical
+# VoxCPM prefixes otherwise drift pitch and apparent speaker identity.
+NONFICTION_NARRATOR_STYLE = "(calm, measured, natural)"
+NONFICTION_EMPHASIS_STYLE = "(calm, measured, slight emphasis)"
+NONFICTION_EMPHASIS_MAX_PER_50 = 3
+NONFICTION_EMPHASIS_MIN_LINE_GAP = 3
+_NONFICTION_STRESS_PREFIX = "(calm, measured, slight stress on "
+_NONFICTION_THEATRICAL_RE = re.compile(
+    r"\b(?:excited|whisper(?:ed|ing)?|tense|sad|bright|theatrical|shout(?:ed|ing)?|"
+    r"pitch|faster|quicker|intimate|rising|angry|happy|dramatic|urgent|low)\b|"
+    r"激動|激动|興奮|兴奋|緊張|紧张|耳語|耳语|大聲|大声",
+    re.IGNORECASE,
+)
+_NONFICTION_EMPHASIS_RE = re.compile(
+    r"slight(?:ly)?\s+(?:emphasis|stress)|key concept|emphas[ie]s|stress on|"
+    r"強調|强调|著重|着重|略加重",
+    re.IGNORECASE,
+)
+_NONFICTION_STRESS_TERM_RE = re.compile(
+    r"(?:slight(?:ly)?\s+)?(?:stress|emphasis)\s+on\s+[\"“']?([^\"”')]+)[\"”']?",
+    re.IGNORECASE,
+)
+
 
 def to_hongkong_traditional(text: str) -> str:
     """Convert Cantonese synthesis text to Hong Kong traditional characters.
@@ -131,6 +154,86 @@ def cantonese_voice_design_prompt(
     return f"({', '.join(bits)})"
 
 
+def _nonfiction_stress_term(style_prompt: str, source_text: str) -> str | None:
+    """Return a short source term the director asked to stress, if it is safe."""
+    match = _NONFICTION_STRESS_TERM_RE.search(style_prompt or "")
+    if match is None:
+        return None
+    term = re.sub(r"\s+", " ", match.group(1)).strip(" .,;:!?")
+    if not term or term.lower() in {"key concept", "the key concept", "important sentence"}:
+        return None
+    words = term.split()
+    if len(words) > 4 or len(term) > 40:
+        return None
+    source = source_text or ""
+    found = re.search(re.escape(term), source, flags=re.IGNORECASE)
+    if found is None:
+        return None
+    return found.group(0)
+
+
+def is_nonfiction_emphasis_style(style_prompt: str) -> bool:
+    """True when a clamped non-fiction style asks for restrained stress."""
+    lowered = (style_prompt or "").strip().lower()
+    emphasized = lowered == NONFICTION_EMPHASIS_STYLE
+    return emphasized or lowered.startswith(_NONFICTION_STRESS_PREFIX)
+
+
+def stabilize_nonfiction_style(style_prompt: str = "", *, source_text: str = "") -> str:
+    """Keep one narrator identity, allowing only restrained stress on important lines."""
+    raw = (style_prompt or "").strip()
+    if not raw or _NONFICTION_THEATRICAL_RE.search(raw):
+        return NONFICTION_NARRATOR_STYLE
+    if not _NONFICTION_EMPHASIS_RE.search(raw):
+        return NONFICTION_NARRATOR_STYLE
+    term = _nonfiction_stress_term(raw, source_text)
+    if term:
+        return f"{_NONFICTION_STRESS_PREFIX}{term})"
+    return NONFICTION_EMPHASIS_STYLE
+
+
+def limit_nonfiction_emphasis(
+    style_prompts: list[str],
+    *,
+    max_per_50: int = NONFICTION_EMPHASIS_MAX_PER_50,
+    min_line_gap: int = NONFICTION_EMPHASIS_MIN_LINE_GAP,
+) -> list[str]:
+    """Keep non-fiction stress rare: no alternating pattern, and only a few hits."""
+    kept: list[str] = []
+    last_emphasis_index = -min_line_gap
+    for index, style in enumerate(style_prompts):
+        if not is_nonfiction_emphasis_style(style):
+            kept.append(style or NONFICTION_NARRATOR_STYLE)
+            continue
+        window_start = max(0, index - 49)
+        prior = sum(1 for item in kept[window_start:] if is_nonfiction_emphasis_style(item))
+        too_close = index - last_emphasis_index < min_line_gap
+        if prior >= max_per_50 or too_close:
+            kept.append(NONFICTION_NARRATOR_STYLE)
+            continue
+        kept.append(style)
+        last_emphasis_index = index
+    return kept
+
+
+def delivery_for_book_mode(
+    *,
+    book_mode: str | None,
+    style_prompt: str,
+    emotion_slot: str | None = None,
+    speed_factor: float = 1.0,
+    source_text: str = "",
+) -> tuple[str, str | None, float]:
+    """Keep non-fiction delivery steady; leave fiction style, slot, and speed unchanged."""
+    if (book_mode or "").strip().lower() == "nonfiction":
+        return (
+            stabilize_nonfiction_style(style_prompt, source_text=source_text),
+            "neutral",
+            1.0,
+        )
+    return style_prompt, emotion_slot, speed_factor
+
+
 def prepare_line_for_tts(
     *,
     spoken_text: str,
@@ -138,6 +241,7 @@ def prepare_line_for_tts(
     lang_hint: str,
     primary_lang: str,
     cantonese_register: str | None,
+    book_mode: str | None = None,
 ) -> tuple[str, str, str]:
     """Return (tts_text, tts_lang, tts_style) for one directed line."""
     text = speak_latin_runs_as_words(spoken_text.strip())
@@ -148,8 +252,13 @@ def prepare_line_for_tts(
     )
     if lang == "yue":
         text = to_hongkong_traditional(text)
+    directed_style, _slot, _speed = delivery_for_book_mode(
+        book_mode=book_mode,
+        style_prompt=style_prompt,
+        source_text=spoken_text,
+    )
     style = lock_cantonese_style(
-        style_prompt,
+        directed_style,
         cantonese_register=cantonese_register,
         lang=lang,
     )
