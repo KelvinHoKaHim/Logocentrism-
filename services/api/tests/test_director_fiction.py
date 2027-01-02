@@ -309,6 +309,20 @@ async def test_fiction_literary_yue_keeps_written_wording_and_locks_reading() ->
     assert directed[0].scene_ambience != "rain_on_window"
 
 
+async def test_fiction_mandarin_title_locks_普通话_without_rewriting_text() -> None:
+    lines = split_chapter_into_lines("夜班電車", primary_lang="zh")
+    result = await direct_fiction_book(
+        [(0, "夜班電車", lines)],
+        primary_lang="zh",
+        llm_mode="mock",
+    )
+    directed = result.chapter_lines[0]
+    assert directed[0].spoken_text_override is None
+    assert "普通话" in directed[0].style_prompt
+    assert "广东话" not in directed[0].style_prompt
+    assert lines[0].display_text == "夜班電車"
+
+
 async def test_fiction_sfx_budget_caps_cues_per_50_lines() -> None:
     from app.services.director.schemas import FictionDirectedLine, SfxCue, enforce_sfx_budget
 

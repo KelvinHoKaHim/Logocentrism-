@@ -27,7 +27,7 @@ from app.services.director.soundscape import (
 )
 from app.services.qwen_client import QwenClient
 from app.services.splitter import PreSplitLine
-from app.services.tts.speech_prep import lock_cantonese_style
+from app.services.tts.speech_prep import lock_style_for_lang
 
 _FICTION_SYSTEM_PREFIX = """You are an expert audiobook director for multi-voice fiction.
 Direct each numbered sentence using ONLY its line_index.
@@ -55,6 +55,8 @@ Rules:
    When literary_yue, keep spoken text identical to the original written wording
    and put 广东话，书面语朗读 in every style_prompt so the line is read in Cantonese.
 8. When PRIMARY LANGUAGE is yue, every style_prompt must include 广东话.
+   When PRIMARY LANGUAGE is zh, every Mandarin style_prompt must include 普通话
+   so shared Chinese/Japanese characters are read in Mandarin.
 9. Output one directive per target line_index and record newly introduced characters/aliases
    with voice_design_prompt for minor characters."""
 
@@ -539,10 +541,10 @@ async def direct_fiction_book(
                     if primary_lang == "yue" and line_lang != "en"
                     else ("en" if line_lang == "en" else primary_lang)
                 )
-                updates["style_prompt"] = lock_cantonese_style(
+                updates["style_prompt"] = lock_style_for_lang(
                     directive.style_prompt,
-                    cantonese_register=cantonese_register,
                     lang=tts_lang,
+                    cantonese_register=cantonese_register,
                 )
                 chunk_directed.append(directive.model_copy(update=updates))
             chunk_directed, scene_state = apply_line_soundscapes(

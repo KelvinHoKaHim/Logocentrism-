@@ -113,7 +113,7 @@ def test_mixed_book_routes_each_line_by_synthesis_language() -> None:
         primary_lang="yue",
         cantonese_register="literary_yue",
     )
-    mandarin_text, mandarin_lang, _ = prepare_line_for_tts(
+    mandarin_text, mandarin_lang, mandarin_style = prepare_line_for_tts(
         spoken_text="你怎么还在这里",
         style_prompt="(calm, measured, natural)",
         lang_hint="zh",
@@ -132,6 +132,8 @@ def test_mixed_book_routes_each_line_by_synthesis_language() -> None:
     assert mandarin_lang == "zh"
     assert isinstance(routed.provider_for_lang(mandarin_lang), RunPodVoxCPMProvider)
     assert mandarin_text == "你怎么还在这里"
+    assert mandarin_style.startswith("(普通话，")
+    assert "广东话" not in mandarin_style
 
 
 async def test_language_router_sends_preview_langs_to_matching_providers(tmp_path: Path) -> None:
