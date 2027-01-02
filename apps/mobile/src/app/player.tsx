@@ -172,6 +172,32 @@ export default function PlayerScreen() {
     [manifest.lines, activeLineIndex, activeBook?.mode, colors, readerTextStyle, seekToMs],
   );
 
+  if (!activeBook) {
+    return (
+      <SafeAreaView style={[styles.root, { backgroundColor: colors.canvas }]} edges={['top', 'bottom']}>
+        <View style={[styles.topBar, { borderBottomColor: colors.border }]}>
+          <Pressable onPress={() => router.back()} hitSlop={10} accessibilityLabel="Close player">
+            <Ionicons name="chevron-down" size={26} color={colors.primaryInk} />
+          </Pressable>
+          <Text style={[styles.chapterLabel, { color: colors.primaryInk }]}>Player</Text>
+          <View style={{ width: 26 }} />
+        </View>
+        <View style={styles.coverPane}>
+          <Text style={[styles.coverTitle, { color: colors.primaryInk }]}>Choose a book from Library</Text>
+          <Text style={[styles.coverHint, { color: colors.mutedInk }]}>
+            Open a sample or one of your books to start listening.
+          </Text>
+          <Pressable
+            onPress={() => router.push('/library')}
+            style={[styles.syncPill, { backgroundColor: colors.primaryInk, position: 'relative', marginTop: 16 }]}
+          >
+            <Text style={[styles.syncPillText, { color: colors.canvas }]}>Go to Library</Text>
+          </Pressable>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: colors.canvas }]} edges={['top', 'bottom']}>
       {/* Top Bar */}

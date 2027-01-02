@@ -11,7 +11,7 @@ from sqlalchemy.orm import selectinload
 
 from app.auth import get_current_user_id, get_optional_user_id
 from app.config import Settings, get_settings
-from app.db.demo_seed import is_shared_demo_book
+from app.db.demo_seed import is_retired_harbor_lights_book, is_shared_demo_book
 from app.db.models import Book, Chapter, Character, Job, ScriptLine
 from app.db.session import get_db_session
 from app.schemas.api import (
@@ -48,7 +48,7 @@ async def get_chapter_playback(
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
 ) -> PlaybackResponse:
     book = await session.get(Book, book_id)
-    if book is None:
+    if book is None or is_retired_harbor_lights_book(book):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
     if not is_shared_demo_book(book):
         if user_id is None:

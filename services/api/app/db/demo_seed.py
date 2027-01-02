@@ -148,9 +148,21 @@ DEMO_SCRIPT_LINES: list[dict[str, Any]] = [
 ]
 
 
+HARBOR_LIGHTS_TITLE = "Harbor Lights / 維港燈影"
+
+
+def is_retired_harbor_lights_book(book: Book) -> bool:
+    """Return True if book is the retired Harbor Lights demo."""
+    return book.id == DEMO_BOOK_ID or book.title == HARBOR_LIGHTS_TITLE
+
+
 def is_shared_demo_book(book: Book) -> bool:
-    """Return True if book is the shared first-run demo book."""
-    return book.id == DEMO_BOOK_ID or bool((book.settings_json or {}).get("is_demo"))
+    """Return True if book is a shared listening sample visible to every account."""
+    if is_retired_harbor_lights_book(book):
+        return False
+    if bool((book.settings_json or {}).get("is_demo")):
+        return True
+    return book.user_id == DEMO_OWNER_USER_ID
 
 
 def _pad_or_fit_wav_duration(wav_bytes: bytes, target_duration_ms: int) -> bytes:

@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.auth import get_current_user_id, get_optional_user_id, verify_bearer_token
 from app.config import Settings, get_settings
 from app.db import Base, create_db_engine
-from app.db.demo_seed import DEMO_BOOK_ID, DEMO_CHAPTER_ID, DEMO_OWNER_USER_ID
+from app.db.demo_seed import DEMO_BOOK_ID, DEMO_CHAPTER_ID
 from app.db.models import Book, Chapter, Voice
 from app.db.seed import seed_starter_voices
 from app.db.session import get_db_session
@@ -168,17 +168,18 @@ def test_production_guest_catalog_and_private_isolation(tmp_path: Path) -> None:
             )
             assert priv_prev.status_code == 401
 
-            # Anonymous visitor sees seeded demo book only, cannot read private book
+            # Anonymous visitor does not see Harbor Lights or private books
             books_resp = client.get("/v1/books")
             assert books_resp.status_code == 200
             books = books_resp.json()
-            assert [b["id"] for b in books] == [str(DEMO_BOOK_ID)]
-            assert books[0]["user_id"] == str(DEMO_OWNER_USER_ID)
+            assert str(DEMO_BOOK_ID) not in {b["id"] for b in books}
+            assert all(b["title"] != "Harbor Lights / 維港燈影" for b in books)
+            assert client.get(f"/v1/books/{DEMO_BOOK_ID}").status_code == 404
             assert (
                 client.get(
                     f"/v1/books/{DEMO_BOOK_ID}/chapters/{DEMO_CHAPTER_ID}/playback"
                 ).status_code
-                == 200
+                == 404
             )
             assert client.get(f"/v1/books/{private_book_id}").status_code == 401
             assert client.get(f"/v1/books/{private_book_id}/cast").status_code == 401
@@ -261,6 +262,4 @@ def test_edge_tts_provider_voice_selection_prosody_and_factory() -> None:
         )
     )
     assert out[:4] == b"RIFF"
-    assert calls == [
-        ("Evening fog drifted across the pier.", "en-GB-RyanNeural", "-4%", "+0Hz")
-    ]
+    assert calls == [("Evening fog drifted across the pier.", "en-GB-RyanNeural", "-4%", "+0Hz")]

@@ -83,12 +83,11 @@ export default function StudioScreen() {
 
   const handleLoadSampleBook = () => {
     if (!requireSignInToSave()) return;
-    const demoKey =
-      books.find((b) => b.source_r2_key.endsWith('.epub'))?.source_r2_key ??
-      'uploads/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-00000000d001/source.epub';
+    const sample = books.find((b) => b.source_r2_key.endsWith('.epub'));
+    if (!sample) return;
     setPickedFile({
-      uri: `${apiClient.baseUrl}/v1/local-storage/${demoKey}`,
-      name: 'Victoria_Harbour_Nocturne.epub',
+      uri: `${apiClient.baseUrl}/v1/local-storage/${sample.source_r2_key}`,
+      name: `${sample.title}.epub`,
       format: 'epub',
       sizeBytes: 42_000,
     });

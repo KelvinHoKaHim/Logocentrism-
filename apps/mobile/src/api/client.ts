@@ -1,4 +1,4 @@
-import { DEMO_BOOKS, DEMO_CAST, DEMO_STARTER_VOICES } from './demoData';
+import { DEMO_CAST, DEMO_STARTER_VOICES, isRetiredHarborLightsBook } from './demoData';
 import type {
   BookCastResponse,
   BookPresignRequest,
@@ -194,19 +194,19 @@ export const apiClient = {
   async listBooks(): Promise<BookResponse[]> {
     try {
       const list = await requestJson<BookResponse[]>('/v1/books');
-      return list.map(normalizeBook);
+      return list.map(normalizeBook).filter((book) => !isRetiredHarborLightsBook(book));
     } catch {
-      return DEMO_BOOKS;
+      return [];
     }
   },
 
   async getBook(bookId: string): Promise<BookResponse> {
-    try {
-      const res = await requestJson<BookResponse>(`/v1/books/${bookId}`);
-      return normalizeBook(res);
-    } catch {
-      return DEMO_BOOKS.find((b) => b.id === bookId) ?? DEMO_BOOKS[0];
+    const res = await requestJson<BookResponse>(`/v1/books/${bookId}`);
+    const book = normalizeBook(res);
+    if (isRetiredHarborLightsBook(book)) {
+      throw new Error('Book not found.');
     }
+    return book;
   },
 
   async presignBookUpload(body: BookPresignRequest): Promise<PresignUploadResponse> {

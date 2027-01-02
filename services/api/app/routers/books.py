@@ -12,11 +12,10 @@ from sqlalchemy.orm import selectinload
 from app.auth import get_current_user_id, get_optional_user_id
 from app.config import Settings, get_settings
 from app.db.demo_seed import (
-    DEMO_BOOK_ID,
-    DEMO_CHAPTER_ID,
     DEMO_OWNER_USER_ID,
+    is_retired_harbor_lights_book,
     is_shared_demo_book,
-    seed_demo_book,
+    seed_starter_voice_assets,
 )
 from app.db.models import Book, Chapter, Character, Job, PronunciationRule, ScriptLine, Voice
 from app.db.session import get_db_session
@@ -205,39 +204,21 @@ async def list_books(
     settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> list[BookResponse]:
     if settings.auto_seed_demo:
-        demo_book = await session.get(Book, DEMO_BOOK_ID)
-        demo_chapter = await session.get(Chapter, DEMO_CHAPTER_ID)
-        needs_demo = (
-            demo_book is None
-            or demo_book.status != "ready"
-            or demo_chapter is None
-            or not demo_chapter.audio_r2_key
-            or not demo_chapter.sync_json_r2_key
-            or not storage.object_exists(demo_chapter.audio_r2_key)
-            or not storage.object_exists(demo_chapter.sync_json_r2_key)
+        await seed_starter_voice_assets(
+            session,
+            storage=storage,
+            tts_provider=tts_provider,
+            settings=settings,
         )
-        if needs_demo:
-            await seed_demo_book(
-                session,
-                storage=storage,
-                tts_provider=tts_provider,
-                settings=settings,
-                owner_user_id=user_id or DEMO_OWNER_USER_ID,
-            )
-            await session.commit()
+        await session.commit()
 
-    if user_id is not None and settings.auto_seed_demo:
+    if user_id is not None:
         owner_filter = or_(
             Book.user_id == user_id,
             Book.user_id == DEMO_OWNER_USER_ID,
-            Book.id == DEMO_BOOK_ID,
         )
-    elif user_id is not None:
-        owner_filter = Book.user_id == user_id
     else:
-        if not settings.auto_seed_demo:
-            return []
-        owner_filter = or_(Book.user_id == DEMO_OWNER_USER_ID, Book.id == DEMO_BOOK_ID)
+        owner_filter = Book.user_id == DEMO_OWNER_USER_ID
 
     stmt = (
         select(Book)
@@ -249,8 +230,8 @@ async def list_books(
     books = [
         book
         for book in candidates
-        if (user_id is not None and book.user_id == user_id)
-        or (settings.auto_seed_demo and is_shared_demo_book(book))
+        if not is_retired_harbor_lights_book(book)
+        and ((user_id is not None and book.user_id == user_id) or is_shared_demo_book(book))
     ]
     return [_serialize_book(book, storage) for book in books]
 
@@ -293,7 +274,7 @@ async def get_book(
             select(Book).where(Book.id == book_id).options(selectinload(Book.chapters))
         )
     ).scalar_one_or_none()
-    if book is None:
+    if book is None or is_retired_harbor_lights_book(book):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
     if not is_shared_demo_book(book):
         if user_id is None:
@@ -313,7 +294,7 @@ async def get_book_cast(
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
 ) -> BookCastResponse:
     book = await session.get(Book, book_id)
-    if book is None:
+    if book is None or is_retired_harbor_lights_book(book):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
     if not is_shared_demo_book(book):
         if user_id is None:
@@ -429,7 +410,7 @@ async def get_chapter_script(
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
 ) -> ChapterScriptResponse:
     book = await session.get(Book, book_id)
-    if book is None:
+    if book is None or is_retired_harbor_lights_book(book):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
     if not is_shared_demo_book(book):
         if user_id is None:

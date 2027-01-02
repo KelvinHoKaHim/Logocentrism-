@@ -1,4 +1,4 @@
-"""First-run demo chapter and starter voice pack integration tests (T7.1)."""
+"""First-run starter voices remain available without recreating Harbor Lights."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings, get_settings
-from app.db import DEMO_BOOK_ID, DEMO_CHAPTER_ID, Base, create_db_engine
+from app.db import DEMO_BOOK_ID, Base, create_db_engine
 from app.db.session import get_db_session
 from app.main import create_app
 from app.services.storage import LocalDiskStorageBackend
@@ -72,67 +72,21 @@ def test_fresh_account_receives_starter_voices_and_playable_demo_chapter(tmp_pat
                 assert wav_resp.content[:4] == b"RIFF"
             assert {"en", "zh", "yue"}.issubset(langs)
 
-            # 2. Fresh user Tab 3: playable ~60s bilingual demo chapter
+            # 2. Listing books seeds starter assets and does not recreate Harbor Lights
             books_resp = client.get("/v1/books", headers={"X-User-Id": user_1})
             assert books_resp.status_code == 200
             books = books_resp.json()
-            assert len(books) == 1
-            demo = books[0]
-            assert demo["id"] == str(DEMO_BOOK_ID)
-            assert demo["title"] == "Harbor Lights / 維港燈影"
-            assert demo["status"] == "ready"
-            assert len(demo["chapters"]) == 1
-            assert demo["chapters"][0]["id"] == str(DEMO_CHAPTER_ID)
-
-            # Cast & Script read access
-            cast_resp = client.get(
-                f"/v1/books/{DEMO_BOOK_ID}/cast",
-                headers={"X-User-Id": user_1},
+            assert all(book["id"] != str(DEMO_BOOK_ID) for book in books)
+            assert all(book["title"] != "Harbor Lights / 維港燈影" for book in books)
+            assert (
+                client.get(
+                    f"/v1/books/{DEMO_BOOK_ID}",
+                    headers={"X-User-Id": user_1},
+                ).status_code
+                == 404
             )
-            assert cast_resp.status_code == 200
-            assert cast_resp.json()["narrator"] is not None
-            assert len(cast_resp.json()["characters"]) == 2
 
-            script_resp = client.get(
-                f"/v1/books/{DEMO_BOOK_ID}/chapters/{DEMO_CHAPTER_ID}/script",
-                headers={"X-User-Id": user_1},
-            )
-            assert script_resp.status_code == 200
-            assert len(script_resp.json()["lines"]) == 10
-            assert script_resp.json()["lines"][0]["sfx_cue"] is not None
-            assert storage.object_exists("sound_vault/bgm/noir_tension.wav")
-            assert storage.object_exists("sound_vault/ambience/rain_on_window.wav")
-            assert storage.object_exists("sound_vault/bgm/childhood.wav")
-
-            # Playback endpoint returns real mastered .m4a and 10-line sync manifest (~60s)
-            pb_resp = client.get(
-                f"/v1/books/{DEMO_BOOK_ID}/chapters/{DEMO_CHAPTER_ID}/playback",
-                headers={"X-User-Id": user_1},
-            )
-            assert pb_resp.status_code == 200
-            pb = pb_resp.json()
-            assert 55_000 <= pb["duration_ms"] <= 65_000
-            manifest = pb["sync_manifest"]
-            assert len(manifest["lines"]) == 10
-            assert manifest["lines"][0]["start_ms"] == 0
-            for i in range(1, len(manifest["lines"])):
-                assert manifest["lines"][i]["start_ms"] >= manifest["lines"][i - 1]["end_ms"]
-
-            m4a_resp = client.get(urlparse(pb["audio_url"]).path)
-            assert m4a_resp.status_code == 200
-            assert len(m4a_resp.content) > 10_000
-
-            # 3. Second fresh user also sees & plays the shared demo book
-            books_u2 = client.get("/v1/books", headers={"X-User-Id": user_2})
-            assert books_u2.status_code == 200
-            assert any(b["id"] == str(DEMO_BOOK_ID) for b in books_u2.json())
-            pb_u2 = client.get(
-                f"/v1/books/{DEMO_BOOK_ID}/chapters/{DEMO_CHAPTER_ID}/playback",
-                headers={"X-User-Id": user_2},
-            )
-            assert pb_u2.status_code == 200
-
-            # 4. Private book created by user_1 remains forbidden (403) to user_2
+            # 3. Private book created by user_1 remains forbidden (403) to user_2
             presign_resp = client.post(
                 "/v1/books/presign-upload",
                 json={"source_format": "epub"},
@@ -165,13 +119,8 @@ def test_fresh_account_receives_starter_voices_and_playable_demo_chapter(tmp_pat
                 client.get(f"/v1/books/{private_id}", headers={"X-User-Id": user_2}).status_code
                 == 403
             )
-            assert (
-                client.patch(
-                    f"/v1/books/{DEMO_BOOK_ID}/characters/{cast_resp.json()['narrator']['id']}",
-                    json={"assigned_voice_id": voices[0]["id"]},
-                    headers={"X-User-Id": user_2},
-                ).status_code
-                == 403
-            )
+            listed_u2 = client.get("/v1/books", headers={"X-User-Id": user_2})
+            assert listed_u2.status_code == 200
+            assert private_id not in {book["id"] for book in listed_u2.json()}
     finally:
         asyncio.run(engine.dispose())
