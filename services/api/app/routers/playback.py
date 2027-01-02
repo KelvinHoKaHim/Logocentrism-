@@ -23,6 +23,7 @@ from app.schemas.api import (
 )
 from app.services.audio_master import parse_chapter_sync_manifest
 from app.services.guardrails import enforce_daily_gpu_limit, record_user_usage
+from app.services.offload import run_blocking
 from app.services.storage import StorageBackend, book_m4b_key
 from app.services.tts import TTSProvider
 from app.tasks.arq_client import enqueue_arq_job
@@ -68,20 +69,26 @@ async def get_chapter_playback(
             detail="Chapter audio is not rendered yet.",
         )
 
-    sync_bytes = storage.get_bytes(chapter.sync_json_r2_key)
+    audio_r2_key = chapter.audio_r2_key
+    sync_json_r2_key = chapter.sync_json_r2_key
+    bgm_stem_r2_key = chapter.bgm_stem_r2_key
+    chapter_index = chapter.chapter_index
+    duration_ms = chapter.duration_ms
+    await session.commit()
+
+    sync_bytes = await run_blocking(storage.get_bytes, sync_json_r2_key)
     manifest = parse_chapter_sync_manifest(sync_bytes)
+    bgm_url = None
+    if bgm_stem_r2_key and await run_blocking(storage.object_exists, bgm_stem_r2_key):
+        bgm_url = storage.generate_presigned_get_url(bgm_stem_r2_key)
     return PlaybackResponse(
         book_id=book_id,
         chapter_id=chapter_id,
-        chapter_index=chapter.chapter_index,
-        audio_url=storage.generate_presigned_get_url(chapter.audio_r2_key),
-        bgm_audio_url=(
-            storage.generate_presigned_get_url(chapter.bgm_stem_r2_key)
-            if chapter.bgm_stem_r2_key and storage.object_exists(chapter.bgm_stem_r2_key)
-            else None
-        ),
-        sync_json_url=storage.generate_presigned_get_url(chapter.sync_json_r2_key),
-        duration_ms=chapter.duration_ms or manifest.duration_ms,
+        chapter_index=chapter_index,
+        audio_url=storage.generate_presigned_get_url(audio_r2_key),
+        bgm_audio_url=bgm_url,
+        sync_json_url=storage.generate_presigned_get_url(sync_json_r2_key),
+        duration_ms=duration_ms or manifest.duration_ms,
         sync_manifest=manifest,
     )
 

@@ -1,3 +1,15 @@
+import {
+  inflightBooksRequest,
+  inflightVoicesRequest,
+  rememberBooksRequest,
+  rememberVoicesRequest,
+  removeCachedBook,
+  removeCachedVoice,
+  setCachedBooks,
+  setCachedVoices,
+  upsertCachedBook,
+  upsertCachedVoice,
+} from './catalogCache';
 import { DEMO_CAST, DEMO_STARTER_VOICES, isRetiredHarborLightsBook } from './demoData';
 import type {
   BookCastResponse,
@@ -63,15 +75,26 @@ function normalizePresign(res: PresignUploadResponse): PresignUploadResponse {
   };
 }
 
+let cachedAccessToken: string | null = null;
+
+export function setApiAccessToken(token: string | null): void {
+  cachedAccessToken = token;
+}
+
 async function buildHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...extra,
   };
+  if (cachedAccessToken) {
+    headers.Authorization = `Bearer ${cachedAccessToken}`;
+    return headers;
+  }
   if (supabase) {
     const { data } = await supabase.auth.getSession();
     const token = data.session?.access_token;
     if (token) {
+      cachedAccessToken = token;
       headers.Authorization = `Bearer ${token}`;
     }
   }
@@ -148,12 +171,21 @@ export const apiClient = {
     if (filters?.mine_only) params.set('mine_only', 'true');
     if (filters?.trained_only) params.set('trained_only', 'true');
     const qs = params.toString();
-    try {
-      const list = await requestJson<VoiceResponse[]>(`/v1/voices${qs ? `?${qs}` : ''}`);
-      return list.map(normalizeVoice);
-    } catch {
-      return filterDemoVoices(DEMO_STARTER_VOICES, filters);
+    if (!qs) {
+      const pending = inflightVoicesRequest();
+      if (pending) return pending;
     }
+    const request = (async () => {
+      try {
+        const list = await requestJson<VoiceResponse[]>(`/v1/voices${qs ? `?${qs}` : ''}`);
+        const normalized = list.map(normalizeVoice);
+        if (!qs) setCachedVoices(normalized);
+        return normalized;
+      } catch {
+        return filterDemoVoices(DEMO_STARTER_VOICES, filters);
+      }
+    })();
+    return qs ? request : rememberVoicesRequest(request);
   },
 
   async presignVoiceUpload(body: VoicePresignRequest): Promise<PresignUploadResponse> {
@@ -169,7 +201,9 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(body),
     });
-    return normalizeVoice(res);
+    const voice = normalizeVoice(res);
+    upsertCachedVoice(voice);
+    return voice;
   },
 
   async updateVoice(voiceId: string, body: UpdateVoiceRequest): Promise<VoiceResponse> {
@@ -177,20 +211,26 @@ export const apiClient = {
       method: 'PATCH',
       body: JSON.stringify(body),
     });
-    return normalizeVoice(res);
+    const voice = normalizeVoice(res);
+    upsertCachedVoice(voice);
+    return voice;
   },
 
   async trainVoice(voiceId: string): Promise<VoiceResponse> {
     const res = await requestJson<VoiceResponse>(`/v1/voices/${voiceId}/train-lora`, {
       method: 'POST',
     });
-    return normalizeVoice(res);
+    const voice = normalizeVoice(res);
+    upsertCachedVoice(voice);
+    return voice;
   },
 
   async deleteVoice(voiceId: string): Promise<DeleteVoiceResponse> {
-    return requestJson<DeleteVoiceResponse>(`/v1/voices/${voiceId}`, {
+    const res = await requestJson<DeleteVoiceResponse>(`/v1/voices/${voiceId}`, {
       method: 'DELETE',
     });
+    removeCachedVoice(voiceId);
+    return res;
   },
 
   async listVoiceSamples(voiceId: string): Promise<VoiceSamplesResponse> {
@@ -242,18 +282,27 @@ export const apiClient = {
 
   // --- Books & Studio ---
   async listBooks(): Promise<BookResponse[]> {
-    try {
-      const list = await requestJson<BookResponse[]>('/v1/books');
-      return list.map(normalizeBook).filter((book) => !isRetiredHarborLightsBook(book));
-    } catch {
-      return [];
-    }
+    const pending = inflightBooksRequest();
+    if (pending) return pending;
+    const request = (async () => {
+      try {
+        const list = await requestJson<BookResponse[]>('/v1/books');
+        const normalized = list.map(normalizeBook).filter((book) => !isRetiredHarborLightsBook(book));
+        setCachedBooks(normalized);
+        return normalized;
+      } catch {
+        return [];
+      }
+    })();
+    return rememberBooksRequest(request);
   },
 
   async deleteBook(bookId: string): Promise<{ id: string; deleted: boolean }> {
-    return requestJson<{ id: string; deleted: boolean }>(`/v1/books/${bookId}`, {
+    const res = await requestJson<{ id: string; deleted: boolean }>(`/v1/books/${bookId}`, {
       method: 'DELETE',
     });
+    removeCachedBook(bookId);
+    return res;
   },
 
   async getBook(bookId: string): Promise<BookResponse> {
@@ -262,6 +311,7 @@ export const apiClient = {
     if (isRetiredHarborLightsBook(book)) {
       throw new Error('Book not found.');
     }
+    upsertCachedBook(book);
     return book;
   },
 
@@ -282,7 +332,9 @@ export const apiClient = {
       },
       120000,
     );
-    return normalizeBook(res);
+    const book = normalizeBook(res);
+    upsertCachedBook(book);
+    return book;
   },
 
   async getBookCast(bookId: string): Promise<BookCastResponse> {
@@ -320,7 +372,9 @@ export const apiClient = {
       },
       120000,
     );
-    return normalizeBook(res);
+    const book = normalizeBook(res);
+    upsertCachedBook(book);
+    return book;
   },
 
   // --- Playback & Line Fixing ---

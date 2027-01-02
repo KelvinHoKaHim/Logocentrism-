@@ -11,6 +11,8 @@ import React, {
 } from 'react';
 import { Platform } from 'react-native';
 
+import { apiClient, setApiAccessToken } from '@/api/client';
+import { clearCatalogCache } from '@/api/catalogCache';
 import { isSupabaseConfigured, supabase, supabaseAnonKey, supabaseUrl } from '@/api/supabase';
 
 WebBrowser.maybeCompleteAuthSession();
@@ -79,14 +81,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     let active = true;
+    let lastCatalogUserId: string | null | undefined;
+    const prefetchCatalogs = (userId: string | null) => {
+      if (lastCatalogUserId === userId) return;
+      lastCatalogUserId = userId;
+      void Promise.all([apiClient.listBooks(), apiClient.listVoices()]).catch(() => undefined);
+    };
     void supabase.auth.getSession().then(({ data }) => {
       if (!active) return;
+      setApiAccessToken(data.session?.access_token ?? null);
       setSession(data.session ?? null);
       setLoading(false);
+      prefetchCatalogs(data.session?.user.id ?? null);
     });
     const { data } = supabase.auth.onAuthStateChange((_event, next) => {
+      setApiAccessToken(next?.access_token ?? null);
+      const nextUserId = next?.user.id ?? null;
+      if (lastCatalogUserId !== undefined && lastCatalogUserId !== nextUserId) {
+        clearCatalogCache();
+      }
       setSession(next);
       setLoading(false);
+      prefetchCatalogs(nextUserId);
     });
     return () => {
       active = false;

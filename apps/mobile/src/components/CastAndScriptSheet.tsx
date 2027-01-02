@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 
 import { apiClient } from '@/api/client';
+import { getCachedVoices } from '@/api/catalogCache';
 import type {
   BookCastResponse,
   BookResponse,
@@ -63,6 +64,8 @@ export function CastAndScriptSheet({
     }
     if (!book) return;
     setTab('cast');
+    const cachedVoices = getCachedVoices();
+    if (cachedVoices) setVoices(cachedVoices);
     void Promise.all([apiClient.getBookCast(book.id), apiClient.listVoices()]).then(
       ([castData, voiceList]) => {
         setCast(castData);
