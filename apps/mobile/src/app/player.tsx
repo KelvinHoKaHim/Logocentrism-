@@ -4,6 +4,7 @@ import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Pressable,
   StyleSheet,
   Text,
@@ -38,6 +39,8 @@ export default function PlayerScreen() {
     durationMs,
     playbackRate,
     sleepTimerMinutes,
+    chapterLoading,
+    playbackError,
     loadChapter,
     refreshManifest,
     togglePlayPause,
@@ -273,6 +276,15 @@ export default function PlayerScreen() {
             />
           </View>
         </Pressable>
+
+        {chapterLoading ? (
+          <View style={styles.statusRow}>
+            <ActivityIndicator size="small" color={colors.brandAccent} />
+            <Text style={[styles.statusText, { color: colors.mutedInk }]}>Loading chapter audio…</Text>
+          </View>
+        ) : playbackError ? (
+          <Text style={[styles.statusText, { color: colors.danger }]}>{playbackError}</Text>
+        ) : null}
 
         <View style={styles.timeRow}>
           <Text style={[styles.timeText, { color: colors.mutedInk }]}>
@@ -512,6 +524,17 @@ const styles = StyleSheet.create({
   scrubberFill: {
     height: '100%',
     borderRadius: 999,
+  },
+  statusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 8,
+  },
+  statusText: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginBottom: 8,
   },
   timeRow: {
     flexDirection: 'row',

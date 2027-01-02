@@ -1,4 +1,4 @@
-import { DEMO_BOOKS, DEMO_CAST, DEMO_STARTER_VOICES, DEMO_SYNC_MANIFEST } from './demoData';
+import { DEMO_BOOKS, DEMO_CAST, DEMO_STARTER_VOICES } from './demoData';
 import type {
   BookCastResponse,
   BookPresignRequest,
@@ -253,27 +253,15 @@ export const apiClient = {
 
   // --- Playback & Line Fixing ---
   async getChapterPlayback(bookId: string, chapterId: string): Promise<PlaybackResponse> {
-    try {
-      const res = await requestJson<PlaybackResponse>(
-        `/v1/books/${bookId}/chapters/${chapterId}/playback`,
-      );
-      return {
-        ...res,
-        audio_url: normalizeMediaUrl(res.audio_url) ?? res.audio_url,
-        bgm_audio_url: normalizeMediaUrl(res.bgm_audio_url) ?? res.bgm_audio_url,
-        sync_json_url: normalizeMediaUrl(res.sync_json_url) ?? res.sync_json_url,
-      };
-    } catch {
-      return {
-        book_id: bookId,
-        chapter_id: chapterId,
-        chapter_index: 0,
-        audio_url: '',
-        sync_json_url: '',
-        duration_ms: DEMO_SYNC_MANIFEST.duration_ms,
-        sync_manifest: DEMO_SYNC_MANIFEST,
-      };
-    }
+    const res = await requestJson<PlaybackResponse>(
+      `/v1/books/${bookId}/chapters/${chapterId}/playback`,
+    );
+    return {
+      ...res,
+      audio_url: normalizeMediaUrl(res.audio_url) ?? res.audio_url,
+      bgm_audio_url: normalizeMediaUrl(res.bgm_audio_url) ?? res.bgm_audio_url,
+      sync_json_url: normalizeMediaUrl(res.sync_json_url) ?? res.sync_json_url,
+    };
   },
 
   async regenerateLine(

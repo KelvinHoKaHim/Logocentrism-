@@ -16,7 +16,7 @@ import numpy as np
 import pyloudnorm as pyln
 import soundfile as sf
 from mutagen.mp4 import MP4, MP4Cover
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -57,11 +57,21 @@ class SyncManifestLine(BaseModel):
     speaker_name: str
     is_narrator: bool
     accent_color_idx: int
-    style_prompt: str
+    # Older stored manifests (pre-VoxCPM / pre-style_prompt) omit this field.
+    # Default to empty so playback can read them without regenerating audio.
+    # Newly rendered chapters still write the real style_prompt.
+    style_prompt: str = ""
     display_text: str
     start_ms: int
     end_ms: int
     sfx_cue: dict[str, object] | None = None
+
+    @field_validator("style_prompt", mode="before")
+    @classmethod
+    def _coerce_missing_style_prompt(cls, value: object) -> str:
+        if value is None:
+            return ""
+        return str(value)
 
 
 class ChapterSyncManifest(BaseModel):
@@ -72,6 +82,12 @@ class ChapterSyncManifest(BaseModel):
     duration_ms: int
     soundscape_mode: str = "clean"
     lines: list[SyncManifestLine]
+
+
+def parse_chapter_sync_manifest(raw: bytes | str) -> ChapterSyncManifest:
+    """Parse a stored chapter sync manifest, including legacy files without style_prompt."""
+    payload = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    return ChapterSyncManifest.model_validate_json(payload)
 
 
 class StitchLineInput(BaseModel):

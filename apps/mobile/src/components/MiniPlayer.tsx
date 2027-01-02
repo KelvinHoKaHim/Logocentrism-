@@ -8,17 +8,28 @@ import { useTheme } from '@/theme/ThemeProvider';
 
 export function MiniPlayer() {
   const { colors } = useTheme();
-  const { activeBook, manifest, activeLineIndex, isPlaying, togglePlayPause, skipByMs } =
-    useAudioPlayer();
+  const {
+    activeBook,
+    manifest,
+    activeLineIndex,
+    isPlaying,
+    chapterLoading,
+    playbackError,
+    togglePlayPause,
+    skipByMs,
+  } = useAudioPlayer();
 
   if (!activeBook) {
     return null;
   }
 
-  const activeSnippet =
-    manifest.lines[Math.max(0, activeLineIndex)]?.display_text ??
-    activeBook.chapters?.[0]?.title ??
-    'Tap to resume listening';
+  const activeSnippet = chapterLoading
+    ? 'Loading chapter audio…'
+    : playbackError
+      ? playbackError
+      : (manifest.lines[Math.max(0, activeLineIndex)]?.display_text ??
+        activeBook.chapters?.[0]?.title ??
+        'Tap to resume listening');
 
   return (
     <Pressable
