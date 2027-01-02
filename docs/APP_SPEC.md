@@ -80,6 +80,7 @@ audiobook-studio/
 - **Cantonese Dialect Locking:** VoxCPM 2 stays locked in Cantonese when given natural Cantonese phrasing rather than pure Mandarin syntax.
   - **`adapted_yue` (Default for Cantonese):** Qwen 4 Max preserves original `display_text` on screen while lightly adapting Mandarin function words (`的/了/在/他/沒有/什麼`) into natural Cantonese (`嘅/咗/喺/佢/冇/乜嘢`) inside `spoken_text_override`, paired with a `(广东话, ...)` style instruction.
   - **`literary_yue` (Strict Written):** Leaves `spoken_text` untouched and passes `(广东话，书面语朗读, ...)` for users who want verbatim reading.
+- **Mandarin Language Locking:** VoxCPM 2 has no separate language argument. Mandarin (`zh`) lines, including titles, keep original `display_text` and pass a `(普通话, ...)` style instruction so shared Chinese/Japanese characters are read in Mandarin. The lock stays in the parenthetical control prefix and is not spoken. Cantonese keeps the existing `(广东话, ...)` lock; English styles stay unchanged.
 - **Per-Book Pronunciation Dictionary (`pronunciation_rules`):** Stores manual overrides for polyphones (多音字) and proper nouns, applied immediately before TTS synthesis.
 
 ### 5.3 Qwen 4 Max Director & Sound Designer Architecture

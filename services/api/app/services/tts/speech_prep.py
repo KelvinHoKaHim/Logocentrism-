@@ -11,6 +11,7 @@ _CJK_RE = re.compile(r"[\u3400-\u9FFF]")
 _ALL_CAPS_LATIN_RE = re.compile(r"[A-Z]{2,}")
 _CANTONESE_MARKER_RE = re.compile(r"[喺嘅唔佢咗咩嚟哋咁冇係畀諗睇聽講]")
 _YUE_LOCK_MARKERS = ("广东话", "廣東話", "粤语", "粵語", "cantonese")
+_ZH_LOCK_MARKERS = ("普通话", "普通話", "国语", "國語", "mandarin")
 _LITERARY_MARKERS = ("书面语", "書面語", "literary")
 
 # Steady narrator delivery for ordinary non-fiction lines. Per-line theatrical
@@ -123,6 +124,38 @@ def lock_cantonese_style(
     else:
         locked = "，".join(prefix_parts)
     return f"({locked})"
+
+
+def lock_mandarin_style(style_prompt: str, *, lang: str) -> str:
+    """Ensure VoxCPM style asks for Mandarin without rewriting the book text."""
+    if lang != "zh":
+        return style_prompt
+    raw = (style_prompt or "").strip() or "(calm, measured, natural)"
+    inner = raw[1:-1].strip() if raw.startswith("(") and raw.endswith(")") else raw
+    lowered = inner.lower()
+    has_zh = any(marker in inner or marker in lowered for marker in _ZH_LOCK_MARKERS)
+    if has_zh:
+        locked = inner
+    elif inner:
+        locked = "普通话，" + inner
+    else:
+        locked = "普通话"
+    return f"({locked})"
+
+
+def lock_style_for_lang(
+    style_prompt: str,
+    *,
+    lang: str,
+    cantonese_register: str | None = None,
+) -> str:
+    """Lock VoxCPM delivery to Cantonese or Mandarin; leave English unchanged."""
+    locked = lock_cantonese_style(
+        style_prompt,
+        cantonese_register=cantonese_register,
+        lang=lang,
+    )
+    return lock_mandarin_style(locked, lang=lang)
 
 
 def voice_supports_yue(profile_json: dict[str, Any] | None) -> bool:
@@ -257,9 +290,9 @@ def prepare_line_for_tts(
         style_prompt=style_prompt,
         source_text=spoken_text,
     )
-    style = lock_cantonese_style(
+    style = lock_style_for_lang(
         directed_style,
-        cantonese_register=cantonese_register,
         lang=lang,
+        cantonese_register=cantonese_register,
     )
     return text, lang, style

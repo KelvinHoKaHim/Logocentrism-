@@ -35,19 +35,27 @@ def normalize_control_instruction(raw: str | None) -> str:
 
 
 _YUE_LOCK_MARKERS = ("广东话", "廣東話", "粤语", "粵語", "cantonese")
+_ZH_LOCK_MARKERS = ("普通话", "普通話", "国语", "國語", "mandarin")
 
 
 def apply_lang_to_instruction(instruction: str, lang: str) -> str:
     """VoxCPM has no lang generate() argument; dialect must live in the control prefix."""
     locked = instruction.strip()
-    if (lang or "").strip().lower() != "yue":
-        return locked
+    normalized = (lang or "").strip().lower()
     lowered = locked.lower()
-    if any(marker in locked or marker in lowered for marker in _YUE_LOCK_MARKERS):
-        return locked
-    if locked:
-        return f"广东话，{locked}"
-    return "广东话"
+    if normalized == "yue":
+        if any(marker in locked or marker in lowered for marker in _YUE_LOCK_MARKERS):
+            return locked
+        if locked:
+            return f"广东话，{locked}"
+        return "广东话"
+    if normalized == "zh":
+        if any(marker in locked or marker in lowered for marker in _ZH_LOCK_MARKERS):
+            return locked
+        if locked:
+            return f"普通话，{locked}"
+        return "普通话"
+    return locked
 
 
 def compose_target_text(

@@ -5,6 +5,7 @@ from app.services.tts.speech_prep import (
     NONFICTION_NARRATOR_STYLE,
     delivery_for_book_mode,
     lock_cantonese_style,
+    lock_mandarin_style,
     prepare_line_for_tts,
     prepare_preview_text,
     resolve_tts_lang,
@@ -53,6 +54,8 @@ def test_english_lines_are_not_forced_into_cantonese() -> None:
     assert lang == "en"
     assert text == "Stay back."
     assert style == "(calm, measured, natural)"
+    assert "普通话" not in style
+    assert "广东话" not in style
 
 
 def test_all_caps_latin_is_spoken_as_a_word() -> None:
@@ -84,7 +87,7 @@ def test_cantonese_synthesis_text_converts_to_hongkong_traditional() -> None:
 
 
 def test_mandarin_synthesis_text_is_not_converted_to_traditional() -> None:
-    text, lang, _style = prepare_line_for_tts(
+    text, lang, style = prepare_line_for_tts(
         spoken_text="你怎么还在这里",
         style_prompt="(calm, measured, natural)",
         lang_hint="zh",
@@ -93,6 +96,59 @@ def test_mandarin_synthesis_text_is_not_converted_to_traditional() -> None:
     )
     assert lang == "zh"
     assert text == "你怎么还在这里"
+    assert style.startswith("(普通话，")
+    assert "广东话" not in style
+    assert "普通话" not in text
+
+
+def test_mandarin_title_line_locks_reading_without_rewriting_display_text() -> None:
+    title = "夜班電車"
+    text, lang, style = prepare_line_for_tts(
+        spoken_text=title,
+        style_prompt="(read the title clearly, measured pace)",
+        lang_hint="zh",
+        primary_lang="zh",
+        cantonese_register=None,
+        book_mode="fiction",
+    )
+    assert lang == "zh"
+    assert text == title
+    assert "電車" in text
+    assert style == "(普通话，read the title clearly, measured pace)"
+    assert "普通话" not in text
+
+    opening = "夜班電車 · 普通話"
+    opening_text, opening_lang, opening_style = prepare_line_for_tts(
+        spoken_text=opening,
+        style_prompt="(calm, measured, natural)",
+        lang_hint="zh",
+        primary_lang="zh",
+        cantonese_register=None,
+    )
+    assert opening_lang == "zh"
+    assert opening_text == opening
+    assert opening_style.startswith("(普通话，")
+    assert opening_style != opening
+
+
+def test_mandarin_style_lock_is_idempotent_and_skips_other_languages() -> None:
+    already = lock_mandarin_style("(普通话，calm, measured, natural)", lang="zh")
+    assert already == "(普通话，calm, measured, natural)"
+    traditional = lock_mandarin_style("(普通話，calm)", lang="zh")
+    assert traditional == "(普通話，calm)"
+    assert lock_mandarin_style("(calm, measured, natural)", lang="en") == (
+        "(calm, measured, natural)"
+    )
+    assert lock_mandarin_style("(广东话，书面语朗读, calm)", lang="yue") == (
+        "(广东话，书面语朗读, calm)"
+    )
+    yue_style = lock_cantonese_style(
+        "(warm, intimate, gentle)",
+        cantonese_register="adapted_yue",
+        lang="yue",
+    )
+    assert yue_style.startswith("(广东话，")
+    assert "普通话" not in yue_style
 
 
 def test_nonfiction_tts_style_stays_steady_across_varied_directions() -> None:
@@ -129,6 +185,21 @@ def test_nonfiction_tts_style_stays_steady_across_varied_directions() -> None:
     assert "书面语朗读" in yue_style
     assert "excited" not in yue_style
     assert "calm, measured, natural" in yue_style
+    assert "普通话" not in yue_style
+
+    zh_text, zh_lang, zh_style = prepare_line_for_tts(
+        spoken_text="先验判断如何可能",
+        style_prompt="(excited, bright, quicker cadence)",
+        lang_hint="zh",
+        primary_lang="zh",
+        cantonese_register=None,
+        book_mode="nonfiction",
+    )
+    assert zh_lang == "zh"
+    assert zh_text == "先验判断如何可能"
+    assert zh_style.startswith("(普通话，")
+    assert "calm, measured, natural" in zh_style
+    assert "广东话" not in zh_style
 
     nf_style, nf_slot, nf_speed = delivery_for_book_mode(
         book_mode="nonfiction",

@@ -171,6 +171,22 @@ def test_compose_target_text_wraps_style_and_voice_design() -> None:
     )
     assert zh.startswith("(calm, measured, natural)")
     assert "今天天气很好" in zh
+    zh_locked = worker_handler.compose_target_text(
+        "夜班電車",
+        style_prompt="(read the title clearly, measured pace)",
+        mode="clone",
+        lang="zh",
+    )
+    assert zh_locked == "(普通话，read the title clearly, measured pace)夜班電車"
+    assert zh_locked.endswith("夜班電車")
+    already_locked = worker_handler.compose_target_text(
+        "夜班電車 · 普通話",
+        style_prompt="(普通话，calm, measured, natural)",
+        mode="clone",
+        lang="zh",
+    )
+    assert already_locked.startswith("(普通话，calm, measured, natural)")
+    assert already_locked.endswith("夜班電車 · 普通話")
     yue = worker_handler.compose_target_text(
         "你好，呢個係有聲書工作室嘅現場語音測試。",
         style_prompt="(平穩、清晰、自然)",
@@ -363,6 +379,7 @@ def test_nanovllm_engine_default_style_is_control_prefix_not_hifi(tmp_path: Path
             "(calm, measured, natural)",
         ),
         ("今天天气很好，我们一起去公园散步吧。", "zh", "(calm, measured, natural)"),
+        ("夜班電車", "zh", "(read the title clearly, measured pace)"),
         ("你好，呢個係有聲書工作室嘅現場語音測試。", "yue", "(平穩、清晰、自然)"),
     ):
         server.generate_calls.clear()
@@ -379,6 +396,8 @@ def test_nanovllm_engine_default_style_is_control_prefix_not_hifi(tmp_path: Path
         inner = style[1:-1]
         if lang == "yue":
             assert call["target_text"] == f"(广东话，{inner}){text}"
+        elif lang == "zh":
+            assert call["target_text"] == f"(普通话，{inner}){text}"
         else:
             assert call["target_text"] == f"({inner}){text}"
         assert call["prompt_latents"] is None
