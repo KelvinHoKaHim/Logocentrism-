@@ -160,6 +160,117 @@ describe('formatBookProgress', () => {
     );
   });
 
+  it('shows real PDF page progress during stage 1 parsing', () => {
+    const display = formatBookProgress({
+      status: 'parsing',
+      progress_json: {
+        stage: 'parsing',
+        phase: 'reading_source',
+        pages_done: 12,
+        pages_total: 80,
+        chapters_done: 0,
+        chapters_total: 0,
+      },
+    });
+    assert.equal(display.stageNumber, 1);
+    assert.equal(display.pipelineText, 'Parsing · 12 of 80 pages');
+    assert.equal(display.percentLabel, '15%');
+    assert.equal(display.indeterminate, false);
+    assert.ok(display.ratio > 0.1);
+    assert.ok(display.ratio < 0.2);
+  });
+
+  it('shows sentence-splitting progress after chapters are known', () => {
+    const display = formatBookProgress({
+      status: 'parsing',
+      progress_json: {
+        stage: 'parsing',
+        phase: 'splitting_sentences',
+        pages_done: 80,
+        pages_total: 80,
+        chapters_done: 3,
+        chapters_total: 10,
+        current_chapter_index: 3,
+        current_chapter_title: 'Chapter 4',
+      },
+    });
+    assert.equal(
+      display.pipelineText,
+      'Parsing · Splitting chapter 4 of 10 into sentences · Chapter 4',
+    );
+    assert.equal(display.percentLabel, '92%');
+  });
+
+  it('keeps parsing indeterminate until a real page or chapter count exists', () => {
+    const display = formatBookProgress({
+      status: 'uploaded',
+      progress_json: { stage: 'uploaded' },
+    });
+    assert.equal(display.stageNumber, 1);
+    assert.equal(display.percentLabel, 'Working');
+    assert.equal(display.indeterminate, true);
+    assert.equal(display.pipelineText, 'Parsing book');
+  });
+
+  it('shows bios progress from completed character records', () => {
+    const display = formatBookProgress({
+      status: 'directing',
+      progress_json: {
+        stage: 'directing',
+        phase: 'bios',
+        chapters_done: 4,
+        chapters_total: 4,
+        book_lines_done: 100,
+        book_lines_total: 100,
+        characters_done: 2,
+        characters_total: 5,
+      },
+    });
+    assert.equal(display.pipelineText, 'Bios · 2 of 5 characters');
+    assert.equal(display.percentLabel, '93%');
+    assert.equal(display.indeterminate, false);
+  });
+
+  it('shows auto-casting progress from assigned characters', () => {
+    const display = formatBookProgress({
+      status: 'directing',
+      progress_json: {
+        stage: 'directing',
+        phase: 'casting',
+        chapters_done: 4,
+        chapters_total: 4,
+        book_lines_done: 100,
+        book_lines_total: 100,
+        characters_done: 5,
+        characters_total: 5,
+        cast_done: 3,
+        cast_total: 5,
+      },
+    });
+    assert.equal(display.pipelineText, 'Auto-Casting · 3 of 5 characters');
+    assert.equal(display.percentLabel, '98%');
+  });
+
+  it('shows completed directing work while cast review is waiting', () => {
+    const display = formatBookProgress({
+      status: 'awaiting_cast_review',
+      progress_json: { stage: 'awaiting_cast_review', chapters_done: 4, chapters_total: 4 },
+    });
+    assert.equal(display.stageNumber, 3);
+    assert.equal(display.percentLabel, '100%');
+    assert.equal(display.pipelineText, 'Cast review · Directing, bios, and auto-casting complete');
+  });
+
+  it('shows a finished book as stage 5 complete', () => {
+    const display = formatBookProgress({
+      status: 'ready',
+      progress_json: { stage: 'ready', chapters_done: 4, chapters_total: 4 },
+    });
+    assert.equal(display.stageNumber, 5);
+    assert.equal(display.percentLabel, '100%');
+    assert.equal(display.pipelineText, 'Ready');
+  });
+
   it('omits a missing chapter title without hiding chapter and line totals', () => {
     const display = formatBookProgress({
       status: 'rendering',

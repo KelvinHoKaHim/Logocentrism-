@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
-from typing import Literal
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any, Literal
 
 from app.services.director.schemas import NonFictionChunkOutput, NonFictionDirectedLine
 from app.services.qwen_client import QwenClient
@@ -124,6 +124,7 @@ async def direct_nonfiction_chapter(
     qwen_client: QwenClient | None = None,
     llm_mode: Literal["mock", "qwen", "openrouter"] = "mock",
     chunk_size: int = 30,
+    on_progress: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> list[NonFictionDirectedLine]:
     """Direct a non-fiction chapter returning index-only directives with 100% coverage."""
     if not lines:
@@ -183,6 +184,15 @@ async def direct_nonfiction_chapter(
 
         section_thesis = chunk_output.section_thesis
         trailing_lines = list(chunk[-3:])
+        if on_progress is not None:
+            await on_progress(
+                {
+                    "phase": "directing",
+                    "current_line_index": chunk[-1].line_index,
+                    "lines_done": min(len(lines), start + len(chunk)),
+                    "lines_total": len(lines),
+                }
+            )
 
     limited = limit_nonfiction_emphasis([item.style_prompt for item in all_directed])
     return [

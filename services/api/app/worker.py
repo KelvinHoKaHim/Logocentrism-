@@ -9,6 +9,7 @@ from arq.connections import RedisSettings
 
 from app.config import get_settings
 from app.db.session import get_session_factory
+from app.services.book_processing import BookProcessingStopped
 from app.services.storage import get_storage_backend
 from app.tasks.pipeline import (
     get_qwen_client_dep,
@@ -99,15 +100,18 @@ async def book_direct_task(
 ) -> str:
     settings = ctx["settings"]
     async with ctx["session_factory"]() as session:
-        await run_book_direct_job(
-            session,
-            book_id=uuid.UUID(book_id),
-            storage=ctx["storage"],
-            qwen_client=get_qwen_client_dep(settings),
-            settings=settings,
-            job_id=uuid.UUID(job_id) if job_id else None,
-        )
-        await session.commit()
+        try:
+            await run_book_direct_job(
+                session,
+                book_id=uuid.UUID(book_id),
+                storage=ctx["storage"],
+                qwen_client=get_qwen_client_dep(settings),
+                settings=settings,
+                job_id=uuid.UUID(job_id) if job_id else None,
+            )
+            await session.commit()
+        except BookProcessingStopped:
+            await session.rollback()
     return book_id
 
 
@@ -135,15 +139,18 @@ async def book_render_task(
 ) -> str:
     settings = ctx["settings"]
     async with ctx["session_factory"]() as session:
-        await run_book_render_job(
-            session,
-            book_id=uuid.UUID(book_id),
-            storage=ctx["storage"],
-            tts_provider=get_tts_provider_dep(settings),
-            settings=settings,
-            job_id=uuid.UUID(job_id) if job_id else None,
-        )
-        await session.commit()
+        try:
+            await run_book_render_job(
+                session,
+                book_id=uuid.UUID(book_id),
+                storage=ctx["storage"],
+                tts_provider=get_tts_provider_dep(settings),
+                settings=settings,
+                job_id=uuid.UUID(job_id) if job_id else None,
+            )
+            await session.commit()
+        except BookProcessingStopped:
+            await session.rollback()
     return book_id
 
 

@@ -10,6 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.db.models import Book, Job
+from app.services.book_processing import (
+    BookProcessingStopped,
+    clear_book_cancelled,
+    is_book_cancelled,
+    register_book_task,
+)
 from app.services.storage import StorageBackend
 from app.tasks.pipeline import get_qwen_client_dep, run_book_direct_job
 
@@ -39,6 +45,7 @@ def schedule_inline_book_direct(
     )
     _INLINE_TASKS.add(task)
     task.add_done_callback(_INLINE_TASKS.discard)
+    register_book_task(book_id, task)
     return task
 
 
@@ -63,6 +70,9 @@ async def run_inline_book_direct(
                 job_id=job_id,
             )
             await session.commit()
+        except (BookProcessingStopped, asyncio.CancelledError):
+            logger.info("Inline book directing stopped for deleted book %s", book_id)
+            await session.rollback()
         except Exception:
             logger.exception("Inline book directing failed for %s", book_id)
             try:
@@ -70,6 +80,9 @@ async def run_inline_book_direct(
             except Exception:
                 await session.rollback()
                 await _mark_direct_failed(factory, book_id, job_id)
+        finally:
+            if is_book_cancelled(book_id):
+                clear_book_cancelled(book_id)
 
 
 async def _mark_direct_failed(
