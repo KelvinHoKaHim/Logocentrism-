@@ -17,6 +17,7 @@ import type { BookResponse, ChapterSummaryResponse } from '@/api/generated';
 import { useAuth } from '@/auth/AuthProvider';
 import { useAudioPlayer } from '@/audio/AudioPlayerContext';
 import { deleteOfflineBook } from '@/audio/offlineManager';
+import { CastAndScriptSheet } from '@/components/CastAndScriptSheet';
 import { DeleteBookSheet } from '@/components/DeleteBookSheet';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
 import { useTheme } from '@/theme/ThemeProvider';
@@ -40,6 +41,7 @@ export default function BookDetailScreen() {
   const [deleteStep, setDeleteStep] = useState<DeleteConfirmStep>('idle');
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [castVisible, setCastVisible] = useState(false);
 
   const refreshBook = useCallback(async () => {
     if (!id) return;
@@ -90,6 +92,11 @@ export default function BookDetailScreen() {
   };
 
   const showDelete = Boolean(book && canSaveUserData && canShowDeleteBook(book));
+  const canRecast = Boolean(
+    book &&
+      showDelete &&
+      (book.status === 'ready' || book.status === 'awaiting_cast_review'),
+  );
 
   const handleDeleteAction = (action: 'start' | 'continue' | 'confirm' | 'cancel') => {
     if (action === 'confirm') {
@@ -269,6 +276,18 @@ export default function BookDetailScreen() {
             })
           )}
 
+          {canRecast ? (
+            <Pressable
+              onPress={() => setCastVisible(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Recast voices"
+              style={[styles.recastBtn, { backgroundColor: colors.brandAccent }]}
+            >
+              <Ionicons name="mic-outline" size={16} color="#FFFFFF" />
+              <Text style={styles.recastBtnText}>Recast voices</Text>
+            </Pressable>
+          ) : null}
+
           {showDelete ? (
             <Pressable
               onPress={() => handleDeleteAction('start')}
@@ -284,6 +303,18 @@ export default function BookDetailScreen() {
             <Text style={[styles.deleteError, { color: colors.danger }]}>{deleteError}</Text>
           ) : null}
         </ScrollView>
+      ) : null}
+
+      {book ? (
+        <CastAndScriptSheet
+          visible={castVisible}
+          book={book}
+          onClose={() => setCastVisible(false)}
+          onRenderStarted={(updated) => {
+            setBook(updated);
+            setCastVisible(false);
+          }}
+        />
       ) : null}
 
       {book ? (
@@ -341,6 +372,16 @@ const styles = StyleSheet.create({
   },
   chapterTitle: { fontSize: 15, fontWeight: '600' },
   chapterMeta: { fontSize: 12, marginTop: 3 },
+  recastBtn: {
+    marginTop: 22,
+    borderRadius: 14,
+    paddingVertical: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 8,
+  },
+  recastBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
   deleteBtn: {
     marginTop: 28,
     borderWidth: 1,

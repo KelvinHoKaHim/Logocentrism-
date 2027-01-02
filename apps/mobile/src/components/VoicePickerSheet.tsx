@@ -3,6 +3,7 @@ import React from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { VoiceResponse } from '@/api/generated';
+import { VoicePreviewButton } from '@/components/VoicePreviewButton';
 import { useTheme } from '@/theme/ThemeProvider';
 
 export interface VoicePickerSheetProps {
@@ -10,6 +11,9 @@ export interface VoicePickerSheetProps {
   characterName: string;
   currentVoiceId: string | null;
   voices: VoiceResponse[];
+  playingVoiceId?: string | null;
+  loadingVoiceId?: string | null;
+  onPreviewVoice?: (voice: VoiceResponse) => void;
   onSelectVoice: (voice: VoiceResponse) => void;
   onClose: () => void;
 }
@@ -19,6 +23,9 @@ export function VoicePickerSheet({
   characterName,
   currentVoiceId,
   voices,
+  playingVoiceId = null,
+  loadingVoiceId = null,
+  onPreviewVoice,
   onSelectVoice,
   onClose,
 }: VoicePickerSheetProps) {
@@ -35,9 +42,8 @@ export function VoicePickerSheet({
     const meta = [langs, profile.gender, profile.accent_dialect].filter(Boolean).join(' · ');
 
     return (
-      <Pressable
+      <View
         key={voice.id}
-        onPress={() => onSelectVoice(voice)}
         style={[
           styles.row,
           {
@@ -46,25 +52,40 @@ export function VoicePickerSheet({
           },
         ]}
       >
-        <View style={{ flex: 1 }}>
-          <View style={styles.nameRow}>
-            <Text style={[styles.voiceName, { color: colors.primaryInk }]}>{voice.name}</Text>
-            {badge && (
-              <View style={[styles.badge, { backgroundColor: colors.brandAccent }]}>
-                <Text style={styles.badgeText}>{badge}</Text>
-              </View>
-            )}
+        <Pressable
+          onPress={() => onSelectVoice(voice)}
+          style={styles.rowMain}
+          accessibilityRole="button"
+          accessibilityLabel={`Assign ${voice.name} to ${characterName}`}
+        >
+          <View style={{ flex: 1 }}>
+            <View style={styles.nameRow}>
+              <Text style={[styles.voiceName, { color: colors.primaryInk }]}>{voice.name}</Text>
+              {badge && (
+                <View style={[styles.badge, { backgroundColor: colors.brandAccent }]}>
+                  <Text style={styles.badgeText}>{badge}</Text>
+                </View>
+              )}
+            </View>
+            <Text style={[styles.meta, { color: colors.mutedInk }]} numberOfLines={1}>
+              {meta}
+            </Text>
           </View>
-          <Text style={[styles.meta, { color: colors.mutedInk }]} numberOfLines={1}>
-            {meta}
-          </Text>
-        </View>
-        {selected ? (
-          <Ionicons name="checkmark-circle" size={20} color={colors.brandAccent} />
-        ) : (
-          <Ionicons name="chevron-forward" size={18} color={colors.mutedInk} />
-        )}
-      </Pressable>
+          {selected ? (
+            <Ionicons name="checkmark-circle" size={20} color={colors.brandAccent} />
+          ) : (
+            <Ionicons name="chevron-forward" size={18} color={colors.mutedInk} />
+          )}
+        </Pressable>
+        {onPreviewVoice ? (
+          <VoicePreviewButton
+            voiceName={voice.name}
+            isPlaying={playingVoiceId === voice.id}
+            isLoading={loadingVoiceId === voice.id}
+            onPress={() => onPreviewVoice(voice)}
+          />
+        ) : null}
+      </View>
     );
   };
 
@@ -145,10 +166,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 1,
     borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
     marginBottom: 8,
+    gap: 8,
+  },
+  rowMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 10,
+    paddingHorizontal: 4,
+    paddingVertical: 4,
   },
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   voiceName: { fontSize: 15, fontWeight: '600' },
