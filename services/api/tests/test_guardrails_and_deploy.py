@@ -495,8 +495,11 @@ def test_real_one_chapter_pdf_and_epub_end_to_end_aac(tmp_path: Path) -> None:
 
                 rendered = client.post(f"/v1/books/{book_id}/render", headers=headers)
                 assert rendered.status_code == 200
-                assert rendered.json()["status"] == "ready"
-                assert rendered.json()["progress_json"]["gpu_seconds_used"] > 0
+                ready = wait_for_book_status(
+                    client, book_id, wanted={"ready", "failed"}, headers=headers
+                )
+                assert ready["status"] == "ready"
+                assert ready["progress_json"]["gpu_seconds_used"] > 0
 
                 pb = client.get(
                     f"/v1/books/{book_id}/chapters/{chapter_id}/playback",

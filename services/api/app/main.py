@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -10,7 +13,28 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from app.config import get_settings
+from app.db.session import get_engine
 from app.routers import books, listening, local_storage, playback, voices, webhooks
+from app.services.storage import get_storage_backend
+from app.tasks.inline_jobs import resume_interrupted_inline_renders
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_application: FastAPI) -> AsyncIterator[None]:
+    """Resume interrupted inline renders after a process restart."""
+    settings = get_settings()
+    if settings.job_execution_mode == "inline":
+        try:
+            await resume_interrupted_inline_renders(
+                engine=get_engine(),
+                storage=get_storage_backend(settings),
+                settings=settings,
+            )
+        except Exception:
+            logger.exception("Could not resume interrupted book renders on startup.")
+    yield
 
 
 def create_app() -> FastAPI:
@@ -19,6 +43,7 @@ def create_app() -> FastAPI:
         title="Audiobook Studio API",
         version="0.1.0",
         description="Backend API for PDF/EPUB ingestion, Qwen directing, TTS, and playback sync.",
+        lifespan=lifespan,
     )
 
     application.add_middleware(

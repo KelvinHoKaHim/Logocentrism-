@@ -69,6 +69,11 @@ def cancel_book_tasks(book_id: uuid.UUID) -> None:
             task.cancel()
 
 
+def book_has_running_task(book_id: uuid.UUID) -> bool:
+    """Return True when an inline parse/direct/render task is still active."""
+    return any(not task.done() for task in _BOOK_TASKS.get(book_id, ()))
+
+
 async def book_still_exists(session: AsyncSession, book_id: uuid.UUID) -> bool:
     """Return whether the book row is still present in this session's database."""
     found = await session.scalar(select(Book.id).where(Book.id == book_id))

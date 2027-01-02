@@ -158,8 +158,17 @@ export function CastAndScriptSheet({
   const handleGenerate = async () => {
     setRendering(true);
     try {
-      const rendered = await apiClient.renderBook(book.id);
+      let rendered = await apiClient.renderBook(book.id);
       onRenderStarted(rendered);
+      const deadline = Date.now() + 30 * 60 * 1000;
+      while (rendered.status === 'rendering' && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        rendered = await apiClient.getBook(book.id);
+        onRenderStarted(rendered);
+      }
+      if (rendered.status !== 'ready') {
+        throw new Error('Rendering did not finish.');
+      }
       await loadChapter(rendered, 0);
       onClose();
       router.push('/player');

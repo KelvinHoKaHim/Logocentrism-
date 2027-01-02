@@ -120,15 +120,14 @@ async def test_render_progress_fields_are_visible_while_chapter_is_rendering(
     try:
         async with AsyncClient(transport=transport, base_url="http://testserver") as client:
             book_id, _chapter_id = await _prepare_directed_book(client, headers)
-            render_task = asyncio.create_task(
-                client.post(f"/v1/books/{book_id}/render", headers=headers)
-            )
+            render_resp = await client.post(f"/v1/books/{book_id}/render", headers=headers)
+            assert render_resp.status_code == 200
+            assert render_resp.json()["status"] == "rendering"
 
             seen_live_position = False
             observed: dict[str, object] | None = None
+            finished: dict[str, object] | None = None
             for _ in range(80):
-                if render_task.done():
-                    break
                 poll = await client.get(f"/v1/books/{book_id}", headers=headers)
                 assert poll.status_code == 200
                 payload = poll.json()
@@ -143,12 +142,12 @@ async def test_render_progress_fields_are_visible_while_chapter_is_rendering(
                 ):
                     seen_live_position = True
                     observed = progress
+                if payload["status"] in {"ready", "failed"}:
+                    finished = payload
                     break
                 await asyncio.sleep(0.05)
 
-            render_resp = await render_task
-            assert render_resp.status_code == 200
-            finished = render_resp.json()
+            assert finished is not None
             assert finished["status"] == "ready"
             assert finished["progress_json"]["stage"] == "ready"
             assert (

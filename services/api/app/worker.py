@@ -151,6 +151,9 @@ async def book_render_task(
             await session.commit()
         except BookProcessingStopped:
             await session.rollback()
+        except Exception:
+            await session.commit()
+            raise
     return book_id
 
 
