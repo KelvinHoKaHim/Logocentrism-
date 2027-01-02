@@ -13,6 +13,10 @@ _CANTONESE_MARKER_RE = re.compile(r"[喺嘅唔佢咗咩嚟哋咁冇係畀諗睇�
 _YUE_LOCK_MARKERS = ("广东话", "廣東話", "粤语", "粵語", "cantonese")
 _LITERARY_MARKERS = ("书面语", "書面語", "literary")
 
+# One narrator delivery for every non-fiction line. Per-line VoxCPM style prefixes
+# otherwise drift pitch and apparent speaker identity across a chapter.
+NONFICTION_NARRATOR_STYLE = "(calm, measured, natural)"
+
 
 def to_hongkong_traditional(text: str) -> str:
     """Convert Cantonese synthesis text to Hong Kong traditional characters.
@@ -131,6 +135,25 @@ def cantonese_voice_design_prompt(
     return f"({', '.join(bits)})"
 
 
+def stabilize_nonfiction_style(style_prompt: str = "") -> str:
+    """Replace line-specific non-fiction directions with one steady narrator style."""
+    del style_prompt
+    return NONFICTION_NARRATOR_STYLE
+
+
+def delivery_for_book_mode(
+    *,
+    book_mode: str | None,
+    style_prompt: str,
+    emotion_slot: str | None = None,
+    speed_factor: float = 1.0,
+) -> tuple[str, str | None, float]:
+    """Keep non-fiction delivery steady; leave fiction style, slot, and speed unchanged."""
+    if (book_mode or "").strip().lower() == "nonfiction":
+        return NONFICTION_NARRATOR_STYLE, "neutral", 1.0
+    return style_prompt, emotion_slot, speed_factor
+
+
 def prepare_line_for_tts(
     *,
     spoken_text: str,
@@ -138,6 +161,7 @@ def prepare_line_for_tts(
     lang_hint: str,
     primary_lang: str,
     cantonese_register: str | None,
+    book_mode: str | None = None,
 ) -> tuple[str, str, str]:
     """Return (tts_text, tts_lang, tts_style) for one directed line."""
     text = speak_latin_runs_as_words(spoken_text.strip())
@@ -148,8 +172,12 @@ def prepare_line_for_tts(
     )
     if lang == "yue":
         text = to_hongkong_traditional(text)
+    directed_style, _slot, _speed = delivery_for_book_mode(
+        book_mode=book_mode,
+        style_prompt=style_prompt,
+    )
     style = lock_cantonese_style(
-        style_prompt,
+        directed_style,
         cantonese_register=cantonese_register,
         lang=lang,
     )

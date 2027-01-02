@@ -23,7 +23,7 @@ class NonFictionDirectedLine(BaseModel):
 
     line_index: int = Field(ge=0)
     speaker: Literal["Narrator"] = "Narrator"
-    style_prompt: str = "(calm, measured, slight emphasis on key concept)"
+    style_prompt: str = "(calm, measured, natural)"
     pause_after_ms: int = Field(default=450, ge=200, le=1500)
     skip_footnote: bool = False
     spoken_text_override: str | None = None

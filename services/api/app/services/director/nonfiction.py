@@ -9,19 +9,23 @@ from typing import Literal
 from app.services.director.schemas import NonFictionChunkOutput, NonFictionDirectedLine
 from app.services.qwen_client import QwenClient
 from app.services.splitter import PreSplitLine
+from app.services.tts.speech_prep import NONFICTION_NARRATOR_STYLE, stabilize_nonfiction_style
 
-_NONFICTION_SYSTEM_PREFIX = """You are an audiobook director specializing in structured non-fiction.
-Direct each numbered sentence using ONLY its line_index.
+_NONFICTION_SYSTEM_PREFIX = (
+    "You are an audiobook director specializing in structured non-fiction.\n"
+    f"""Direct each numbered sentence using ONLY its line_index.
 Rules:
 1. NEVER echo or repeat source book text in your JSON output.
 2. spoken_text_override MAY be used only for adapted_yue Cantonese locking; otherwise null.
 3. Use speaker="Narrator" for every line.
-4. Vary style_prompt (natural-language, in parentheses) and pause_after_ms (200..1500):
-   slow down slightly with longer pauses on headings, definitions, and core thesis claims;
-   keep anecdotes slightly brisker. Example: (calm, measured, slight emphasis on key concept).
+4. Keep style_prompt identical on every line: {NONFICTION_NARRATOR_STYLE}.
+   Do not vary tone, pitch, emotion, brightness, whisper, excitement, or speaker identity.
+   Express pacing only through pause_after_ms (200..1500): longer pauses after headings,
+   definitions, and core thesis claims; slightly shorter pauses on supporting detail.
 5. Set skip_footnote=true on standalone footnote/citation lines when footnote_mode is "skip".
 6. NEVER emit BGM mood, ambience, or sfx_cue. sfx_cue MUST always be null.
 7. Output an entry for EVERY line_index in the target chunk exactly once."""
+)
 
 _FOOTNOTE_RE = re.compile(r"^\s*(?:\[\d+\]|\*\s|\b(?:See|Cf\.|Ibid\.|Note\s+\d+:))", re.IGNORECASE)
 _CORE_CLAIM_RE = re.compile(
@@ -49,7 +53,7 @@ def _mock_direct_chunk(
             directed.append(
                 NonFictionDirectedLine(
                     line_index=line.line_index,
-                    style_prompt="(calm, measured, heading cadence)",
+                    style_prompt=NONFICTION_NARRATOR_STYLE,
                     pause_after_ms=950,
                     skip_footnote=is_fn,
                 )
@@ -58,7 +62,7 @@ def _mock_direct_chunk(
             directed.append(
                 NonFictionDirectedLine(
                     line_index=line.line_index,
-                    style_prompt="(calm, measured, slight emphasis on key concept)",
+                    style_prompt=NONFICTION_NARRATOR_STYLE,
                     pause_after_ms=700,
                     skip_footnote=is_fn,
                 )
@@ -67,7 +71,7 @@ def _mock_direct_chunk(
             directed.append(
                 NonFictionDirectedLine(
                     line_index=line.line_index,
-                    style_prompt="(calm, measured, natural)",
+                    style_prompt=NONFICTION_NARRATOR_STYLE,
                     pause_after_ms=420,
                     skip_footnote=is_fn,
                 )
@@ -151,7 +155,14 @@ async def direct_nonfiction_chapter(
 
         for idx in expected_indices:
             directive = by_index[idx]
-            all_directed.append(directive.model_copy(update={"spoken_text_override": None}))
+            all_directed.append(
+                directive.model_copy(
+                    update={
+                        "spoken_text_override": None,
+                        "style_prompt": stabilize_nonfiction_style(directive.style_prompt),
+                    }
+                )
+            )
 
         section_thesis = chunk_output.section_thesis
         trailing_lines = list(chunk[-3:])

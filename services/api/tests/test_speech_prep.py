@@ -1,6 +1,8 @@
 """Tests for Cantonese locking and Latin-as-word TTS prep."""
 
 from app.services.tts.speech_prep import (
+    NONFICTION_NARRATOR_STYLE,
+    delivery_for_book_mode,
     lock_cantonese_style,
     prepare_line_for_tts,
     prepare_preview_text,
@@ -90,6 +92,74 @@ def test_mandarin_synthesis_text_is_not_converted_to_traditional() -> None:
     )
     assert lang == "zh"
     assert text == "你怎么还在这里"
+
+
+def test_nonfiction_tts_style_stays_steady_across_varied_directions() -> None:
+    wild_styles = [
+        "(bright, excited, quicker cadence)",
+        "(whispered, tense, low pitch)",
+        "(sad, slow, intimate)",
+        "(warm, theatrical, rising inflection)",
+    ]
+    prepared = [
+        prepare_line_for_tts(
+            spoken_text="The categorical imperative is a test of maxims.",
+            style_prompt=style,
+            lang_hint="en",
+            primary_lang="en",
+            cantonese_register=None,
+            book_mode="nonfiction",
+        )
+        for style in wild_styles
+    ]
+    assert {style for _text, _lang, style in prepared} == {NONFICTION_NARRATOR_STYLE}
+
+    yue_text, yue_lang, yue_style = prepare_line_for_tts(
+        spoken_text="先验判断如何可能",
+        style_prompt="(excited, bright, quicker cadence)",
+        lang_hint="zh",
+        primary_lang="yue",
+        cantonese_register="literary_yue",
+        book_mode="nonfiction",
+    )
+    assert yue_lang == "yue"
+    assert "先驗判斷如何可能" in yue_text
+    assert yue_style.startswith("(广东话，")
+    assert "书面语朗读" in yue_style
+    assert "excited" not in yue_style
+    assert "calm, measured, natural" in yue_style
+
+    nf_style, nf_slot, nf_speed = delivery_for_book_mode(
+        book_mode="nonfiction",
+        style_prompt="(tense, restrained, slightly faster)",
+        emotion_slot="tense",
+        speed_factor=0.95,
+    )
+    assert nf_style == NONFICTION_NARRATOR_STYLE
+    assert nf_slot == "neutral"
+    assert nf_speed == 1.0
+
+
+def test_fiction_tts_style_keeps_character_delivery() -> None:
+    _text, _lang, style = prepare_line_for_tts(
+        spoken_text="Stay near the gate.",
+        style_prompt="(tense, restrained, slightly faster)",
+        lang_hint="en",
+        primary_lang="en",
+        cantonese_register=None,
+        book_mode="fiction",
+    )
+    assert style == "(tense, restrained, slightly faster)"
+
+    fic_style, fic_slot, fic_speed = delivery_for_book_mode(
+        book_mode="fiction",
+        style_prompt="(warm, intimate, gentle)",
+        emotion_slot="warm",
+        speed_factor=1.0,
+    )
+    assert fic_style == "(warm, intimate, gentle)"
+    assert fic_slot == "warm"
+    assert fic_speed == 1.0
 
 
 def test_cantonese_preview_uses_traditional_text() -> None:

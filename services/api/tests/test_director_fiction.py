@@ -240,6 +240,28 @@ async def test_fiction_director_qwen_overlap_thinking_flags_and_alias_merge() ->
     assert by_name["Mei"].line_count == 3  # idx 3, 7, 11 (ch0)
 
 
+async def test_fiction_mock_director_keeps_expressive_line_styles() -> None:
+    lines = split_chapter_into_lines(
+        "\n".join(
+            [
+                "Rain drummed against the ferry terminal glass.",
+                '"Hurry, run to the gate!" Julian Vance shouted.',
+                "She missed him after the lonely goodbye.",
+                '"Thank you for the warm tea," Mei smiled.',
+            ]
+        ),
+        primary_lang="en",
+    )
+    result = await direct_fiction_book(
+        [(0, "Chapter 1", lines)],
+        llm_mode="mock",
+    )
+    styles = [line.style_prompt for line in result.chapter_lines[0]]
+    assert len(set(styles)) > 1
+    assert any("excited" in style or "tense" in style for style in styles)
+    assert any("sad" in style or "warm" in style for style in styles)
+
+
 async def test_fiction_colloquial_dialogue_yue_overrides_dialogue_only() -> None:
     lines = split_chapter_into_lines(
         '雨点打在玻璃上。「你不要再说，我们没有时间了。」他说。',

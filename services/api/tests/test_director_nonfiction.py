@@ -10,6 +10,7 @@ import httpx
 from app.services.director.nonfiction import direct_nonfiction_chapter
 from app.services.qwen_client import QwenClient
 from app.services.splitter import split_chapter_into_lines
+from app.services.tts.speech_prep import NONFICTION_NARRATOR_STYLE
 
 
 async def test_nonfiction_director_mock_mode_full_coverage_and_no_echo() -> None:
@@ -34,10 +35,10 @@ async def test_nonfiction_director_mock_mode_full_coverage_and_no_echo() -> None
     assert [d.line_index for d in directed] == [ln.line_index for ln in lines]
     assert all(d.speaker == "Narrator" for d in directed)
     assert all(d.spoken_text_override is None for d in directed)
-    # Heading gets slower pace and longer pause; footnote flagged
+    # Heading and core claims keep longer pauses; delivery style stays identical.
     assert directed[0].pause_after_ms >= 800
-    assert "measured" in directed[0].style_prompt
-    assert "key concept" in directed[2].style_prompt
+    assert directed[2].pause_after_ms > directed[4].pause_after_ms
+    assert {d.style_prompt for d in directed} == {NONFICTION_NARRATOR_STYLE}
     assert directed[3].skip_footnote is True
     assert all(d.sfx_cue is None for d in directed)
 
@@ -63,7 +64,7 @@ async def test_nonfiction_director_qwen_chunks_use_thinking_false_and_two_layer_
                     {
                         "line_index": 0,
                         "speaker": "Narrator",
-                        "style_prompt": "(calm, measured, natural)",
+                        "style_prompt": "(bright, excited, quicker cadence)",
                         "pause_after_ms": 600,
                         "skip_footnote": False,
                         "spoken_text_override": None,
@@ -71,7 +72,7 @@ async def test_nonfiction_director_qwen_chunks_use_thinking_false_and_two_layer_
                     {
                         "line_index": 1,
                         "speaker": "Narrator",
-                        "style_prompt": "(calm, measured, anecdote pace)",
+                        "style_prompt": "(whispered, tense, low pitch)",
                         "pause_after_ms": 400,
                         "skip_footnote": False,
                         "spoken_text_override": None,
@@ -85,7 +86,7 @@ async def test_nonfiction_director_qwen_chunks_use_thinking_false_and_two_layer_
                     {
                         "line_index": 2,
                         "speaker": "Narrator",
-                        "style_prompt": "(calm, measured, slight emphasis on key concept)",
+                        "style_prompt": "(sad, slow, intimate)",
                         "pause_after_ms": 750,
                         "skip_footnote": False,
                         "spoken_text_override": None,
@@ -121,8 +122,13 @@ async def test_nonfiction_director_qwen_chunks_use_thinking_false_and_two_layer_
 
     assert len(captured_requests) == 2
     assert all(req["enable_thinking"] is False for req in captured_requests)
+    system_prompt = captured_requests[0]["messages"][0]["content"][0]["text"]
+    assert "Keep style_prompt identical on every line" in system_prompt
+    assert "Vary style_prompt" not in system_prompt
     second_prompt = captured_requests[1]["messages"][1]["content"]
     assert "Ch. 2: Markets > Energy" in second_prompt
     assert "Energy markets react sharply to supply bottlenecks." in second_prompt
     assert [d.line_index for d in directed] == [0, 1, 2]
     assert all(d.spoken_text_override is None for d in directed)
+    assert {d.style_prompt for d in directed} == {NONFICTION_NARRATOR_STYLE}
+    assert [d.pause_after_ms for d in directed] == [600, 400, 750]
