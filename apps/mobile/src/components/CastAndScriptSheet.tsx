@@ -23,6 +23,7 @@ import { useAudioPlayer } from '@/audio/AudioPlayerContext';
 import { VoicePickerSheet } from '@/components/VoicePickerSheet';
 import { useTheme } from '@/theme/ThemeProvider';
 import { getCharacterAccent } from '@/theme/tokens';
+import { formatBookProgress } from '@/utils/bookProgress';
 
 export interface CastAndScriptSheetProps {
   visible: boolean;
@@ -47,6 +48,7 @@ export function CastAndScriptSheet({
   const [minorExpanded, setMinorExpanded] = useState<boolean>(false);
   const [pickingChar, setPickingChar] = useState<CharacterCastItemResponse | null>(null);
   const [rendering, setRendering] = useState<boolean>(false);
+  const [renderProgressBook, setRenderProgressBook] = useState<BookResponse | null>(null);
 
   useEffect(() => {
     if (!visible || !book) return;
@@ -67,6 +69,30 @@ export function CastAndScriptSheet({
         });
     }
   }, [visible, book]);
+
+  useEffect(() => {
+    if (!rendering || !book) {
+      setRenderProgressBook(null);
+      return;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const latest = await apiClient.getBook(book.id);
+        if (!cancelled) setRenderProgressBook(latest);
+      } catch {
+        // Keep the last known render position if a poll fails.
+      }
+    };
+    void poll();
+    const timer = setInterval(() => {
+      void poll();
+    }, 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [rendering, book]);
 
   if (!book) {
     return null;
@@ -297,6 +323,20 @@ export function CastAndScriptSheet({
           </ScrollView>
 
           <View style={[styles.footer, { borderTopColor: colors.border }]}>
+            {rendering ? (
+              <Text style={[styles.renderProgress, { color: colors.primaryInk }]}>
+                {formatBookProgress(
+                  renderProgressBook ?? {
+                    status: 'rendering',
+                    progress_json: {
+                      stage: 'rendering',
+                      chapters_done: 0,
+                      chapters_total: Math.max(1, book.chapters?.length ?? 1),
+                    },
+                  },
+                ).pipelineText}
+              </Text>
+            ) : null}
             <Pressable
               onPress={() => void handleGenerate()}
               disabled={rendering}
@@ -409,6 +449,13 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingTop: 12,
     paddingBottom: 28,
+    gap: 10,
+  },
+  renderProgress: {
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '600',
+    textAlign: 'center',
   },
   cta: { borderRadius: 14, paddingVertical: 14, alignItems: 'center' },
   ctaText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },

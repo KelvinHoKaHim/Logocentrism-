@@ -290,12 +290,13 @@ books/{book_id}/export/book.m4b
 - **Voice Detail Sheet:** Editable tags, `"Test Sentence + Style Prompt"` box (e.g., type `whispering nervously` to test Controllable Cloning live), and LoRA training status.
 
 ### 9.4 Tab 2 — `Studio` (Import, Directing & Casting)
-- Top dashed dropzone (`Import PDF or EPUB`), pinned `Needs Casting` cards, and live `In-Progress Queue` (`Parsing → Directing (14/22) → Bios & Soundscape → Auto-Casting`).
+- Top dashed dropzone (`Import PDF or EPUB`), pinned `Needs Casting` cards, and live `In-Progress Queue` (`Parsing → Directing (14/22) → Bios & Soundscape → Auto-Casting`). While a book is `rendering`, the queue shows the current chapter number, chapter title, and line within that chapter (`Rendering · Chapter 2 of 4 · Kowloon Pier · Line 14 of 48`) instead of the directing pipeline text.
+- **`progress_json` while rendering:** `stage`, `chapters_done`, `chapters_total`, `current_chapter_index`, `current_chapter_title`, `current_chapter_id`, `current_line_index`, `lines_done`, `lines_total`, `phase` (`synthesizing` | `mixing`). These fields are committed as each line clip finishes so polling clients can see the live position before the book is ready.
 - **Import Settings Sheet:** Editable title/author, Mode (`Fiction` | `Non-Fiction`), **Soundscape Mode** (`Audio Drama: BGM + SFX` | `Clean Narration`), Cantonese Register (`Adapted Cantonese` | `Literary Written`), optional **Engine Selector** (`VoxCPM 2 Standard` | `Doubao Studio Pro`), transparent cost/time estimate, CTA `Analyze & Direct Book`.
 - **Cast & Script Sheet:** Toggle `Cast` | `Script Preview`. Narrator card pinned at top; Character Bio cards sorted by line count (aliases, Qwen bio, auto-matched Tab 1 voice OR `Auto Voice Design` badge + match reason + preview + 1-tap `Change` sheet with `"Use My Voice"` shortcut); Minor Characters accordion; `Script Preview` shows speaker badges, `style_prompt`, and `[BGM: noir_tension]` / `[SFX: door creak]` pills; sticky footer CTA `Generate Audiobook`.
 
 ### 9.5 Tab 3 — `Library` & Synced Player
-- `Library` Shelf: filter pills, `Continue Listening` hero card, 2-column book grid with progress bar, offline badge, and background rendering ring.
+- `Library` Shelf: filter pills, `Continue Listening` hero card, 2-column book grid with progress bar, offline badge, and background rendering ring. Cards for books that are still directing or rendering show the same live position text as Studio.
 - **Full-Screen Player Modal:**
   - Top bar: dismiss chevron, tappable Chapter dropdown (TOC sheet), `Cover` | `Text` segmented pill, `Aa` typography & **Audio Mix** popover (BGM Volume slider / Mute BGM toggle).
   - `Text` Canvas: Virtualized `FlashList`. Fiction shows subtle uppercase speaker label + 3 px accent bar only on speaker turns; active line gets `Active Line Fill` and scrolls smoothly to `viewPosition: 0.35` via `useProgress(0.2)` binary search.

@@ -17,8 +17,7 @@ import { SignInButton } from '@/components/SignInButton';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
 import { useTheme } from '@/theme/ThemeProvider';
 import { CHROME_TYPE } from '@/theme/typography';
-
-const PIPELINE_STEPS = ['parsing', 'directing', 'awaiting_cast_review', 'rendering', 'ready'] as const;
+import { formatBookProgress } from '@/utils/bookProgress';
 
 export default function StudioScreen() {
   const { colors } = useTheme();
@@ -202,13 +201,7 @@ export default function StudioScreen() {
             </View>
           ) : (
             inProgress.map((book) => {
-              const progress = (book.progress_json ?? {}) as Record<string, unknown>;
-              const done = Number(progress.chapters_done ?? 0);
-              const total = Math.max(1, Number(progress.chapters_total ?? 1));
-              const stepIdx = PIPELINE_STEPS.indexOf(
-                book.status as (typeof PIPELINE_STEPS)[number],
-              );
-              const ratio = Math.min(1, Math.max(0.12, done / total));
+              const display = formatBookProgress(book);
               return (
                 <View
                   key={book.id}
@@ -219,22 +212,25 @@ export default function StudioScreen() {
                       {book.title}
                     </Text>
                     <Text style={[styles.stageBadge, { color: colors.brandAccent }]}>
-                      {book.status.replace(/_/g, ' ')}
+                      {display.stageLabel}
                     </Text>
                   </View>
                   <Text style={[styles.cardMeta, { color: colors.mutedInk, marginTop: 4 }]}>
-                    Parsing → Directing ({done}/{total}) → Bios → Auto-Casting
+                    {display.pipelineText}
                   </Text>
                   <View style={[styles.track, { backgroundColor: colors.chipBg }]}>
                     <View
                       style={[
                         styles.fill,
-                        { backgroundColor: colors.brandAccent, width: `${Math.round(ratio * 100)}%` },
+                        {
+                          backgroundColor: colors.brandAccent,
+                          width: `${Math.round(display.ratio * 100)}%`,
+                        },
                       ]}
                     />
                   </View>
                   <Text style={[styles.stepMeta, { color: colors.mutedInk }]}>
-                    Stage {Math.max(1, stepIdx + 1)} of {PIPELINE_STEPS.length}
+                    Stage {display.stageNumber} of {display.stageCount}
                   </Text>
                 </View>
               );
