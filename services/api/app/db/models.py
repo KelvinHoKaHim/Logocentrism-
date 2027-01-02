@@ -133,6 +133,8 @@ class Book(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
     author: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description_source: Mapped[str | None] = mapped_column(Text, nullable=True)
     cover_r2_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_r2_key: Mapped[str] = mapped_column(Text, nullable=False)
     source_format: Mapped[str] = mapped_column(Text, nullable=False)

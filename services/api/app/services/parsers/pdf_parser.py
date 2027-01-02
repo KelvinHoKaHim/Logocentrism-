@@ -184,6 +184,41 @@ def _build_chapters(items: list[tuple[str, str]], default_title: str) -> list[Pa
     return chapters
 
 
+def _extract_pdf_cover(doc: pymupdf.Document) -> tuple[bytes | None, str | None]:
+    """Grab a cover from the first page: a large embedded image, else a page render."""
+    if len(doc) == 0:
+        return None, None
+    page = doc[0]
+    best_image: dict[str, object] | None = None
+    best_area = 0
+    for image in page.get_images(full=True):
+        xref = int(image[0])
+        try:
+            info = doc.extract_image(xref)
+        except Exception:
+            continue
+        width = int(info.get("width") or 0)
+        height = int(info.get("height") or 0)
+        area = width * height
+        raw = info.get("image")
+        if (
+            area > best_area
+            and width >= 200
+            and height >= 200
+            and isinstance(raw, (bytes, bytearray))
+        ):
+            best_image = info
+            best_area = area
+    if best_image is not None:
+        ext = str(best_image.get("ext") or "jpeg").lower()
+        mime = "image/png" if ext == "png" else "image/jpeg"
+        image_bytes = best_image.get("image")
+        if isinstance(image_bytes, (bytes, bytearray)):
+            return bytes(image_bytes), mime
+    pixmap = page.get_pixmap(matrix=pymupdf.Matrix(1.4, 1.4), alpha=False)
+    return pixmap.tobytes("jpeg"), "image/jpeg"
+
+
 def parse_pdf(
     source: bytes | Path,
     *,
@@ -198,7 +233,12 @@ def parse_pdf(
         low_density, is_empty = _should_use_fallback(doc, min_chars_per_page=min_chars_per_page)
         if low_density:
             if fallback_parser is not None:
-                return fallback_parser.parse(pdf_bytes)
+                parsed_fallback = fallback_parser.parse(pdf_bytes)
+                if not parsed_fallback.cover_bytes:
+                    cover_bytes, cover_mime_type = _extract_pdf_cover(doc)
+                    parsed_fallback.cover_bytes = cover_bytes
+                    parsed_fallback.cover_mime_type = cover_mime_type
+                return parsed_fallback
             if is_empty:
                 raise LowTextPDFError(
                     "PDF contains no extractable text and no Docling/MinerU fallback is configured."
@@ -209,6 +249,8 @@ def parse_pdf(
             Path(source).stem if isinstance(source, Path) else "Untitled Book"
         )
         author = (metadata.get("author") or "").strip() or None
+        description = (metadata.get("subject") or "").strip() or None
+        cover_bytes, cover_mime_type = _extract_pdf_cover(doc)
 
         repeating_edges = _detect_repeating_headers_footers(doc)
         chunks = pymupdf4llm.to_markdown(doc, page_chunks=True)
@@ -236,14 +278,21 @@ def parse_pdf(
         items = _merge_page_paragraphs(cleaned_pages)
         chapters = _build_chapters(items, default_title=title)
         if not chapters and fallback_parser is not None:
-            return fallback_parser.parse(pdf_bytes)
+            parsed_fallback = fallback_parser.parse(pdf_bytes)
+            if not parsed_fallback.cover_bytes:
+                parsed_fallback.cover_bytes = cover_bytes
+                parsed_fallback.cover_mime_type = cover_mime_type
+            if not parsed_fallback.description:
+                parsed_fallback.description = description
+            return parsed_fallback
 
         return ParsedBook(
             title=title,
             author=author,
             language=None,
-            cover_bytes=None,
-            cover_mime_type=None,
+            description=description,
+            cover_bytes=cover_bytes,
+            cover_mime_type=cover_mime_type,
             chapters=chapters,
         )
     finally:

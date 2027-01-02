@@ -62,13 +62,20 @@ def _decode_html_bytes(raw: bytes) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def _plain_metadata_text(value: str) -> str | None:
+    """Strip markup and collapse whitespace from a metadata string."""
+    cleaned = BeautifulSoup(value, "lxml").get_text(" ", strip=True)
+    cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
+    return cleaned or None
+
+
 def _extract_metadata_value(book: epub.EpubBook, field: str) -> str | None:
     values = book.get_metadata("DC", field)
     if not values:
         return None
     first = values[0][0]
     if isinstance(first, str) and first.strip():
-        return first.strip()
+        return _plain_metadata_text(first)
     return None
 
 
@@ -232,6 +239,7 @@ def parse_epub(
         title = _extract_metadata_value(book, "title") or "Untitled Book"
         author = _extract_metadata_value(book, "creator")
         language = _extract_metadata_value(book, "language")
+        description = _extract_metadata_value(book, "description")
         cover_bytes, cover_mime_type = _extract_cover(book)
         toc_titles = _build_toc_title_map(book.toc)
 
@@ -281,6 +289,7 @@ def parse_epub(
             title=title,
             author=author,
             language=language,
+            description=description,
             cover_bytes=cover_bytes,
             cover_mime_type=cover_mime_type,
             chapters=chapters,

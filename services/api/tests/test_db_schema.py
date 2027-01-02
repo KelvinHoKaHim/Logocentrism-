@@ -279,6 +279,7 @@ async def test_postgres_raw_sql_migrations_and_orm_compatibility() -> None:
         "002_seed_starter_voices.sql",
         "003_voxcpm2_audio_drama.sql",
         "004_expand_sound_vault.sql",
+        "005_book_description.sql",
     ]
 
     human_transcript = "HUMAN STARTER TRANSCRIPT KEEP"

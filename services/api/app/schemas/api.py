@@ -176,6 +176,8 @@ class BookResponse(BaseModel):
     user_id: uuid.UUID
     title: str
     author: str | None = None
+    description: str | None = None
+    description_source: Literal["embedded", "catalog"] | None = None
     cover_r2_key: str | None = None
     cover_url: str | None = None
     source_r2_key: str

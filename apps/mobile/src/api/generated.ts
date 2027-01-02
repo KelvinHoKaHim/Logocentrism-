@@ -46,6 +46,8 @@ export interface BookResponse {
   user_id: string;
   title: string;
   author?: string | null;
+  description?: string | null;
+  description_source?: "embedded" | "catalog" | null;
   cover_r2_key?: string | null;
   cover_url?: string | null;
   source_r2_key: string;

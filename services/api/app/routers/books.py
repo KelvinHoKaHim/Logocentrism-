@@ -18,7 +18,7 @@ from app.db.demo_seed import (
     seed_starter_voice_assets,
 )
 from app.db.models import Book, Chapter, Character, Job, PronunciationRule, ScriptLine, Voice
-from app.db.session import get_db_session
+from app.db.session import ensure_book_metadata_columns, get_db_session
 from app.schemas.api import (
     BookCastResponse,
     BookCostEstimateRequest,
@@ -36,6 +36,7 @@ from app.schemas.api import (
     ScriptLineResponse,
     UpdateCharacterVoiceRequest,
 )
+from app.services.book_metadata import enrich_book_metadata
 from app.services.guardrails import (
     enforce_daily_gpu_limit,
     enforce_daily_token_limit,
@@ -77,6 +78,12 @@ def _serialize_book(book: Book, storage: StorageBackend) -> BookResponse:
         user_id=book.user_id,
         title=book.title,
         author=book.author,
+        description=book.description,
+        description_source=(
+            book.description_source
+            if book.description_source in {"embedded", "catalog"}
+            else None
+        ),
         cover_r2_key=book.cover_r2_key,
         cover_url=(
             storage.generate_presigned_get_url(book.cover_r2_key)
@@ -203,6 +210,8 @@ async def list_books(
     tts_provider: TTSProvider = Depends(get_tts_provider_dep),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> list[BookResponse]:
+    await ensure_book_metadata_columns(session)
+    await session.commit()
     if settings.auto_seed_demo:
         await seed_starter_voice_assets(
             session,
@@ -268,7 +277,10 @@ async def get_book(
     user_id: uuid.UUID | None = Depends(get_optional_user_id),  # noqa: B008
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> BookResponse:
+    await ensure_book_metadata_columns(session)
+    await session.commit()
     book = (
         await session.execute(
             select(Book).where(Book.id == book_id).options(selectinload(Book.chapters))
@@ -284,6 +296,19 @@ async def get_book(
             )
         if book.user_id != user_id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+    lookup_done = bool((book.settings_json or {}).get("catalog_lookup_done"))
+    needs_metadata = (not book.description) or not (
+        book.cover_r2_key and storage.object_exists(book.cover_r2_key)
+    )
+    if needs_metadata and not lookup_done:
+        await enrich_book_metadata(book, storage=storage, settings=settings)
+        await session.commit()
+        await session.refresh(book)
+        book = (
+            await session.execute(
+                select(Book).where(Book.id == book_id).options(selectinload(Book.chapters))
+            )
+        ).scalar_one()
     return _serialize_book(book, storage)
 
 

@@ -2263,6 +2263,32 @@
             ],
             "title": "Author"
           },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "description_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "embedded",
+                  "catalog"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description Source"
+          },
           "cover_r2_key": {
             "anyOf": [
               {

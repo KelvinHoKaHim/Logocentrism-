@@ -41,6 +41,7 @@ function RootNavigator() {
         <Stack.Screen name="index" />
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="login" />
+        <Stack.Screen name="book/[id]" />
         <Stack.Screen
           name="player"
           options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
