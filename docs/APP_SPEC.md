@@ -251,6 +251,7 @@ books/{book_id}/export/book.m4b
   - `POST /v1/books/presign-upload` → R2 presigned PUT URL for PDF/EPUB
   - `POST /v1/books` → creates book with settings (`mode`, `soundscape_mode`, `tts_engine`, `cantonese_register`), enqueues `book_direct`
   - `GET /v1/books/{book_id}` → status, chapters, progress
+  - `DELETE /v1/books/{book_id}` → owner-only delete of a non-sample book, its related records, and stored files
   - `GET /v1/books/{book_id}/cast` → narrator + sorted Character Bios + auto-assigned voices (including Voice Design assignments)
   - `PATCH /v1/books/{book_id}/characters/{char_id}` → swap assigned voice or edit `voice_design_prompt`
   - `GET /v1/books/{book_id}/chapters/{chapter_id}/script` → script preview lines (including BGM/SFX cues)
@@ -296,7 +297,7 @@ books/{book_id}/export/book.m4b
 
 ### 9.5 Tab 3 — `Library` & Synced Player
 - `Library` Shelf: filter pills, `Continue Listening` hero card, 2-column book grid with progress bar, offline badge, and background rendering ring.
-- **Book Detail:** Selecting a book opens a detail page first, showing title, author, cover (when available), description, and a chapter selector. Chapters with `status == ready` can be opened in the player. Chapters that are not yet rendered stay gray and cannot be selected. Description and cover come from the uploaded file when present; otherwise the backend looks up a matching public catalog record by title/author and leaves the field empty when none is found. Catalog descriptions are labeled as catalog copy, never as the book's own text. Existing covers are never replaced.
+- **Book Detail:** Selecting a book opens a detail page first, showing title, author, cover (when available), description, and a chapter selector. Chapters with `status == ready` can be opened in the player. Chapters that are not yet rendered stay gray and cannot be selected. Description and cover come from the uploaded file when present; otherwise the backend looks up a matching public catalog record by title/author and leaves the field empty when none is found. Catalog descriptions are labeled as catalog copy, never as the book's own text. Existing covers are never replaced. The signed-in owner can delete a non-sample book from this page. Deletion requires two separate confirmations; cancel at either step leaves the book unchanged. Shared samples stay protected.
 - **Full-Screen Player Modal:**
   - Top bar: dismiss chevron, tappable Chapter dropdown (TOC sheet), `Cover` | `Text` segmented pill, `Aa` typography & **Audio Mix** popover (BGM Volume slider / Mute BGM toggle).
   - `Text` Canvas: Virtualized `FlashList`. Fiction shows subtle uppercase speaker label + 3 px accent bar only on speaker turns; active line gets `Active Line Fill` and scrolls smoothly to `viewPosition: 0.35` via `useProgress(0.2)` binary search.

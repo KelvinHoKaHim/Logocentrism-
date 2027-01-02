@@ -14,20 +14,32 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { apiClient } from '@/api/client';
 import type { BookResponse, ChapterSummaryResponse } from '@/api/generated';
+import { useAuth } from '@/auth/AuthProvider';
 import { useAudioPlayer } from '@/audio/AudioPlayerContext';
+import { deleteOfflineBook } from '@/audio/offlineManager';
+import { DeleteBookSheet } from '@/components/DeleteBookSheet';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
 import { useTheme } from '@/theme/ThemeProvider';
 import { CHROME_TYPE } from '@/theme/typography';
+import {
+  advanceDeleteConfirm,
+  canShowDeleteBook,
+  type DeleteConfirmStep,
+} from '@/utils/bookDelete';
 import { isChapterRendered } from '@/utils/chapterSelect';
 import { formatTimeMs } from '@/utils/syncSearch';
 
 export default function BookDetailScreen() {
   const { colors } = useTheme();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { loadChapter } = useAudioPlayer();
+  const { canSaveUserData } = useAuth();
+  const { loadChapter, unloadBook } = useAudioPlayer();
   const [book, setBook] = useState<BookResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openingChapter, setOpeningChapter] = useState<number | null>(null);
+  const [deleteStep, setDeleteStep] = useState<DeleteConfirmStep>('idle');
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const refreshBook = useCallback(async () => {
     if (!id) return;
@@ -74,6 +86,41 @@ export default function BookDetailScreen() {
       router.push('/player');
     } finally {
       setOpeningChapter(null);
+    }
+  };
+
+  const showDelete = Boolean(book && canSaveUserData && canShowDeleteBook(book));
+
+  const handleDeleteAction = (action: 'start' | 'continue' | 'confirm' | 'cancel') => {
+    if (action === 'confirm') {
+      const next = advanceDeleteConfirm(deleteStep, action);
+      if (next.shouldDelete) {
+        void confirmDeleteBook();
+      }
+      return;
+    }
+    const next = advanceDeleteConfirm(deleteStep, action);
+    setDeleteStep(next.step);
+    if (action === 'cancel') {
+      setDeleteError(null);
+    }
+  };
+
+  const confirmDeleteBook = async () => {
+    if (!book) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await apiClient.deleteBook(book.id);
+      deleteOfflineBook(book.id);
+      await unloadBook(book.id);
+      setDeleteStep('idle');
+      router.replace('/(tabs)/library');
+    } catch (err) {
+      setDeleteError(String(err));
+      setDeleteStep('idle');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -221,7 +268,33 @@ export default function BookDetailScreen() {
               );
             })
           )}
+
+          {showDelete ? (
+            <Pressable
+              onPress={() => handleDeleteAction('start')}
+              accessibilityRole="button"
+              accessibilityLabel="Delete this book"
+              style={[styles.deleteBtn, { borderColor: colors.danger }]}
+            >
+              <Ionicons name="trash-outline" size={16} color={colors.danger} />
+              <Text style={[styles.deleteBtnText, { color: colors.danger }]}>Delete book</Text>
+            </Pressable>
+          ) : null}
+          {deleteError ? (
+            <Text style={[styles.deleteError, { color: colors.danger }]}>{deleteError}</Text>
+          ) : null}
         </ScrollView>
+      ) : null}
+
+      {book ? (
+        <DeleteBookSheet
+          step={deleteStep}
+          bookTitle={book.title}
+          deleting={deleting}
+          onContinue={() => handleDeleteAction('continue')}
+          onConfirm={() => handleDeleteAction('confirm')}
+          onCancel={() => handleDeleteAction('cancel')}
+        />
       ) : null}
     </SafeAreaView>
   );
@@ -268,4 +341,17 @@ const styles = StyleSheet.create({
   },
   chapterTitle: { fontSize: 15, fontWeight: '600' },
   chapterMeta: { fontSize: 12, marginTop: 3 },
+  deleteBtn: {
+    marginTop: 28,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  deleteBtnText: { fontSize: 14, fontWeight: '700' },
+  deleteError: { fontSize: 13, marginTop: 10, textAlign: 'center' },
 });

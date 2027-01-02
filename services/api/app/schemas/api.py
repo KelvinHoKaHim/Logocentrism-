@@ -193,7 +193,13 @@ class BookResponse(BaseModel):
     m4b_r2_key: str | None = None
     m4b_url: str | None = None
     chapters: list[ChapterSummaryResponse] = Field(default_factory=list)
+    can_delete: bool = False
     created_at: datetime
+
+
+class DeleteBookResponse(BaseModel):
+    id: uuid.UUID
+    deleted: bool = True
 
 
 class CharacterCastItemResponse(BaseModel):

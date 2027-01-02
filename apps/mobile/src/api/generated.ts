@@ -63,6 +63,7 @@ export interface BookResponse {
   m4b_r2_key?: string | null;
   m4b_url?: string | null;
   chapters?: Array<ChapterSummaryResponse>;
+  can_delete?: boolean;
   created_at: string;
 }
 

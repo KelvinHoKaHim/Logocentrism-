@@ -200,6 +200,12 @@ export const apiClient = {
     }
   },
 
+  async deleteBook(bookId: string): Promise<{ id: string; deleted: boolean }> {
+    return requestJson<{ id: string; deleted: boolean }>(`/v1/books/${bookId}`, {
+      method: 'DELETE',
+    });
+  },
+
   async getBook(bookId: string): Promise<BookResponse> {
     const res = await requestJson<BookResponse>(`/v1/books/${bookId}`);
     const book = normalizeBook(res);
