@@ -4,6 +4,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-nati
 
 import type { ChapterSummaryResponse } from '@/api/generated';
 import { useTheme } from '@/theme/ThemeProvider';
+import { isChapterRendered } from '@/utils/chapterSelect';
 import { formatTimeMs } from '@/utils/syncSearch';
 
 interface ChapterTocSheetProps {
@@ -40,28 +41,46 @@ export function ChapterTocSheet({
           <ScrollView style={{ maxHeight: 380 }}>
             {chapters.map((ch) => {
               const active = ch.chapter_index === activeChapterIndex;
+              const rendered = isChapterRendered(ch);
               return (
                 <Pressable
                   key={ch.id}
+                  disabled={!rendered}
                   onPress={() => {
+                    if (!rendered) return;
                     onSelectChapter(ch.chapter_index);
                     onClose();
                   }}
+                  accessibilityState={{ disabled: !rendered }}
                   style={[
                     styles.row,
                     {
                       backgroundColor: active ? colors.activeLineFill : 'transparent',
                       borderBottomColor: colors.border,
+                      opacity: rendered ? 1 : 0.45,
                     },
                   ]}
                 >
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.chTitle, { color: colors.primaryInk }]}>{ch.title}</Text>
+                    <Text
+                      style={[
+                        styles.chTitle,
+                        { color: rendered ? colors.primaryInk : colors.mutedInk },
+                      ]}
+                    >
+                      {ch.title}
+                    </Text>
                     <Text style={[styles.chMeta, { color: colors.mutedInk }]}>
-                      {ch.duration_ms ? formatTimeMs(ch.duration_ms) : ch.status}
+                      {rendered
+                        ? ch.duration_ms
+                          ? formatTimeMs(ch.duration_ms)
+                          : ch.status
+                        : 'Not rendered yet'}
                     </Text>
                   </View>
-                  {active && <Ionicons name="volume-high" size={18} color={colors.brandAccent} />}
+                  {active && rendered && (
+                    <Ionicons name="volume-high" size={18} color={colors.brandAccent} />
+                  )}
                 </Pressable>
               );
             })}

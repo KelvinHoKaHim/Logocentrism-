@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
@@ -38,8 +39,7 @@ const FILTERS: { key: ShelfFilter; label: string }[] = [
 export default function LibraryScreen() {
   const { colors, isDark, toggleTheme } = useTheme();
   const { session } = useAuth();
-  const { activeBook, positionMs, durationMs, loadChapter, isPlaying, togglePlayPause } =
-    useAudioPlayer();
+  const { activeBook, positionMs, durationMs, isPlaying, togglePlayPause } = useAudioPlayer();
 
   const [books, setBooks] = useState<BookResponse[]>([]);
   const [filter, setFilter] = useState<ShelfFilter>('all');
@@ -91,9 +91,8 @@ export default function LibraryScreen() {
     return true;
   });
 
-  const handleOpenBook = async (book: BookResponse) => {
-    await loadChapter(book, 0);
-    router.push('/player');
+  const handleOpenBook = (book: BookResponse) => {
+    router.push(`/book/${book.id}`);
   };
 
   const handleOfflineDownload = async (book: BookResponse) => {
@@ -170,15 +169,25 @@ export default function LibraryScreen() {
 
         {heroBook && (
           <Pressable
-            onPress={() => void handleOpenBook(heroBook)}
+            onPress={() => handleOpenBook(heroBook)}
             style={[
               styles.heroCard,
               { backgroundColor: colors.surface, borderColor: colors.border },
             ]}
           >
             <View style={[styles.heroCover, { backgroundColor: colors.brandAccent }]}>
-              <Ionicons name="headset" size={30} color="#FFFFFF" />
-              <Text style={styles.heroLangBadge}>{heroBook.primary_lang.toUpperCase()}</Text>
+              {heroBook.cover_url ? (
+                <Image
+                  source={{ uri: heroBook.cover_url }}
+                  style={styles.heroCoverImage}
+                  contentFit="cover"
+                />
+              ) : (
+                <>
+                  <Ionicons name="headset" size={30} color="#FFFFFF" />
+                  <Text style={styles.heroLangBadge}>{heroBook.primary_lang.toUpperCase()}</Text>
+                </>
+              )}
             </View>
             <View style={styles.heroBody}>
               <Text style={[styles.heroEyebrow, { color: colors.brandAccent }]}>
@@ -209,7 +218,7 @@ export default function LibraryScreen() {
                   onPress={(e) => {
                     e.stopPropagation();
                     if (!activeBook) {
-                      void handleOpenBook(heroBook);
+                      handleOpenBook(heroBook);
                       return;
                     }
                     void togglePlayPause();
@@ -241,14 +250,22 @@ export default function LibraryScreen() {
             return (
               <Pressable
                 key={book.id}
-                onPress={() => void handleOpenBook(book)}
+                onPress={() => handleOpenBook(book)}
                 style={[
                   styles.gridCard,
                   { backgroundColor: colors.surface, borderColor: colors.border },
                 ]}
               >
                 <View style={[styles.bookCover, { backgroundColor: cardAccent }]}>
-                  <Ionicons name="book-outline" size={28} color="#FFFFFF" />
+                  {book.cover_url ? (
+                    <Image
+                      source={{ uri: book.cover_url }}
+                      style={styles.bookCoverImage}
+                      contentFit="cover"
+                    />
+                  ) : (
+                    <Ionicons name="book-outline" size={28} color="#FFFFFF" />
+                  )}
                   {offline && (
                     <View style={styles.offlineBadge}>
                       <Ionicons name="checkmark-circle" size={14} color="#FFFFFF" />
@@ -359,6 +376,11 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  heroCoverImage: {
+    width: '100%',
+    height: '100%',
   },
   heroLangBadge: {
     marginTop: 8,
@@ -431,11 +453,17 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   bookCover: {
-    height: 112,
+    height: 148,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 10,
+    overflow: 'hidden',
+  },
+  bookCoverImage: {
+    width: 92,
+    height: 128,
+    borderRadius: 8,
   },
   offlineBadge: {
     position: 'absolute',

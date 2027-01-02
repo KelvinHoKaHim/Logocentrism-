@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     auto_seed_demo: bool = True
     job_execution_mode: Literal["inline", "arq"] = "inline"
     web_dist_path: str = ""
+    catalog_lookup_enabled: bool = True
 
     # Supabase Postgres & Auth
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:54322/postgres"

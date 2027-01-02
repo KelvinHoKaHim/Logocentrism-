@@ -21,6 +21,7 @@ class ParsedBook(BaseModel):
     title: str
     author: str | None = None
     language: str | None = None
+    description: str | None = None
     cover_bytes: bytes | None = None
     cover_mime_type: str | None = None
     chapters: list[ParsedChapter] = Field(default_factory=list)

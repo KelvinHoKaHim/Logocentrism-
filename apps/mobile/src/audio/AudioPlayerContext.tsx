@@ -39,6 +39,7 @@ interface AudioPlayerContextValue {
   chapterLoading: boolean;
   playbackError: string | null;
   loadChapter: (book: BookResponse, chapterIndex: number) => Promise<void>;
+  unloadBook: (bookId?: string) => Promise<void>;
   refreshManifest: (manifest: ChapterSyncManifest, audioUrl?: string) => Promise<void>;
   togglePlayPause: () => Promise<void>;
   seekToMs: (ms: number) => Promise<void>;
@@ -121,7 +122,9 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
   }, [sleepTimerMinutes]);
 
   const loadChapter = useCallback(async (book: BookResponse, chapterIndex: number) => {
-    const ch = book.chapters?.[chapterIndex] ?? book.chapters?.[0];
+    const ch =
+      book.chapters?.find((chapter) => chapter.chapter_index === chapterIndex) ??
+      book.chapters?.[0];
     setIsPlaying(false);
     setActiveBook(book);
     setActiveChapterIndex(ch?.chapter_index ?? chapterIndex);
@@ -132,6 +135,10 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
 
     if (!ch) {
       setPlaybackError('This book has no playable chapter.');
+      return;
+    }
+    if (ch.status !== 'ready') {
+      setPlaybackError('This chapter is not rendered yet.');
       return;
     }
 
@@ -169,6 +176,28 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       setChapterLoading(false);
     }
   }, []);
+
+  const unloadBook = useCallback(async (bookId?: string) => {
+    if (bookId && activeBook?.id !== bookId) return;
+    setIsPlaying(false);
+    setActiveBook(null);
+    setActiveChapterIndex(0);
+    setActiveChapterId(null);
+    setManifest(EMPTY_SYNC_MANIFEST);
+    setPositionMs(0);
+    setPlaybackError(null);
+    setHasBgmStem(false);
+    nativeActiveRef.current = false;
+    const TP = getTrackPlayer();
+    if (TP) {
+      try {
+        await TP.reset();
+      } catch {
+        // Player may already be idle.
+      }
+    }
+    await stopBgmStem();
+  }, [activeBook]);
 
   const refreshManifest = useCallback(
     async (nextManifest: ChapterSyncManifest, audioUrl?: string) => {
@@ -301,6 +330,7 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       chapterLoading,
       playbackError,
       loadChapter,
+      unloadBook,
       refreshManifest,
       togglePlayPause,
       seekToMs,
@@ -327,6 +357,7 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       chapterLoading,
       playbackError,
       loadChapter,
+      unloadBook,
       refreshManifest,
       togglePlayPause,
       seekToMs,

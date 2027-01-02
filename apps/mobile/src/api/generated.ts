@@ -46,6 +46,8 @@ export interface BookResponse {
   user_id: string;
   title: string;
   author?: string | null;
+  description?: string | null;
+  description_source?: "embedded" | "catalog" | null;
   cover_r2_key?: string | null;
   cover_url?: string | null;
   source_r2_key: string;
@@ -61,6 +63,7 @@ export interface BookResponse {
   m4b_r2_key?: string | null;
   m4b_url?: string | null;
   chapters?: Array<ChapterSummaryResponse>;
+  can_delete?: boolean;
   created_at: string;
 }
 

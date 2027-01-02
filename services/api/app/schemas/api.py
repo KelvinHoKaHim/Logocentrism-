@@ -176,6 +176,8 @@ class BookResponse(BaseModel):
     user_id: uuid.UUID
     title: str
     author: str | None = None
+    description: str | None = None
+    description_source: Literal["embedded", "catalog"] | None = None
     cover_r2_key: str | None = None
     cover_url: str | None = None
     source_r2_key: str
@@ -191,7 +193,13 @@ class BookResponse(BaseModel):
     m4b_r2_key: str | None = None
     m4b_url: str | None = None
     chapters: list[ChapterSummaryResponse] = Field(default_factory=list)
+    can_delete: bool = False
     created_at: datetime
+
+
+class DeleteBookResponse(BaseModel):
+    id: uuid.UUID
+    deleted: bool = True
 
 
 class CharacterCastItemResponse(BaseModel):

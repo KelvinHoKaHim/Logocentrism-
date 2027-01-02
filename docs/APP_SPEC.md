@@ -126,7 +126,7 @@ When `soundscape_mode == "audio_drama"`, `audio_master.py` mixes three stems per
 
 ### 6.1 Tables
 - **`voices`**: `id (uuid PK)`, `user_id (uuid nullable for starter voices)`, `name`, `is_starter (bool)`, `model_type (zero_shot | lora_voxcpm2 | voice_design | doubao_preset)`, `training_status (ready | queued | training | failed)`, `ref_wav_r2_key`, `lora_r2_key`, `lora_version (int)`, `voice_design_prompt`, `profile_json (jsonb)`, `created_at`
-- **`books`**: `id (uuid PK)`, `user_id (FK)`, `title`, `author`, `cover_r2_key`, `source_r2_key`, `source_format (pdf | epub)`, `mode (fiction | nonfiction)`, `soundscape_mode (clean | audio_drama)`, `tts_engine (voxcpm2 | doubao_pro)`, `primary_lang (en | zh | yue)`, `cantonese_register (adapted_yue | literary_yue)`, `settings_json (jsonb)`, `status (uploaded | parsing | directing | awaiting_cast_review | rendering | ready | failed)`, `progress_json (jsonb)`, `m4b_r2_key`, `created_at`
+- **`books`**: `id (uuid PK)`, `user_id (FK)`, `title`, `author`, `description`, `description_source (embedded | catalog)`, `cover_r2_key`, `source_r2_key`, `source_format (pdf | epub)`, `mode (fiction | nonfiction)`, `soundscape_mode (clean | audio_drama)`, `tts_engine (voxcpm2 | doubao_pro)`, `primary_lang (en | zh | yue)`, `cantonese_register (adapted_yue | literary_yue)`, `settings_json (jsonb)`, `status (uploaded | parsing | directing | awaiting_cast_review | rendering | ready | failed)`, `progress_json (jsonb)`, `m4b_r2_key`, `created_at`
 - **`chapters`**: `id (uuid PK)`, `book_id (FK)`, `chapter_index (int)`, `title`, `heading_path`, `rolling_summary`, `status (pending | directed | rendering | ready | failed)`, `audio_r2_key`, `bgm_stem_r2_key`, `sync_json_r2_key`, `duration_ms`
 - **`characters`**: `id (uuid PK)`, `book_id (FK)`, `canonical_name`, `aliases (text[])`, `line_count (int)`, `is_narrator (bool)`, `bio_text`, `voice_design_prompt`, `vocal_traits_json (jsonb)`, `assigned_voice_id (FK -> voices, nullable if pure voice_design)`, `match_reason`
 - **`script_lines`**: `id (uuid PK)`, `chapter_id (FK)`, `line_index (int)`, `display_text`, `spoken_text`, `lang_hint (en | zh | yue)`, `character_id (FK -> characters)`, `style_prompt`, `pause_after_ms (int)`, `scene_bgm_mood`, `scene_ambience`, `sfx_cue_json (jsonb)`, `pronunciation_override`, `clip_hash`, `clip_r2_key`, `start_ms (int)`, `end_ms (int)`
@@ -251,6 +251,7 @@ books/{book_id}/export/book.m4b
   - `POST /v1/books/presign-upload` → R2 presigned PUT URL for PDF/EPUB
   - `POST /v1/books` → creates book with settings (`mode`, `soundscape_mode`, `tts_engine`, `cantonese_register`), enqueues `book_direct`
   - `GET /v1/books/{book_id}` → status, chapters, progress
+  - `DELETE /v1/books/{book_id}` → owner-only delete of a non-sample book, its related records, and stored files
   - `GET /v1/books/{book_id}/cast` → narrator + sorted Character Bios + auto-assigned voices (including Voice Design assignments)
   - `PATCH /v1/books/{book_id}/characters/{char_id}` → swap assigned voice or edit `voice_design_prompt`
   - `GET /v1/books/{book_id}/chapters/{chapter_id}/script` → script preview lines (including BGM/SFX cues)
@@ -298,6 +299,7 @@ books/{book_id}/export/book.m4b
 
 ### 9.5 Tab 3 — `Library` & Synced Player
 - `Library` Shelf: filter pills, `Continue Listening` hero card, 2-column book grid with progress bar, offline badge, and background rendering ring. Cards for books that are still directing or rendering show the same live position text as Studio.
+- **Book Detail:** Selecting a book opens a detail page first, showing title, author, cover (when available), description, and a chapter selector. Chapters with `status == ready` can be opened in the player. Chapters that are not yet rendered stay gray and cannot be selected. Description and cover come from the uploaded file when present; otherwise the backend looks up a matching public catalog record by title/author and leaves the field empty when none is found. Catalog descriptions are labeled as catalog copy, never as the book's own text. Existing covers are never replaced. The signed-in owner can delete a non-sample book from this page. Deletion requires two separate confirmations; cancel at either step leaves the book unchanged. Shared samples stay protected.
 - **Full-Screen Player Modal:**
   - Top bar: dismiss chevron, tappable Chapter dropdown (TOC sheet), `Cover` | `Text` segmented pill, `Aa` typography & **Audio Mix** popover (BGM Volume slider / Mute BGM toggle).
   - `Text` Canvas: Virtualized `FlashList`. Fiction shows subtle uppercase speaker label + 3 px accent bar only on speaker turns; active line gets `Active Line Fill` and scrolls smoothly to `viewPosition: 0.35` via `useProgress(0.2)` binary search.

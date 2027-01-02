@@ -18,7 +18,7 @@ from app.db.demo_seed import (
     seed_starter_voice_assets,
 )
 from app.db.models import Book, Chapter, Character, Job, PronunciationRule, ScriptLine, Voice
-from app.db.session import get_db_session
+from app.db.session import ensure_book_metadata_columns, get_db_session
 from app.schemas.api import (
     BookCastResponse,
     BookCostEstimateRequest,
@@ -30,12 +30,15 @@ from app.schemas.api import (
     CharacterCastItemResponse,
     CreateBookRequest,
     DailyUsageResponse,
+    DeleteBookResponse,
     PresignUploadResponse,
     PronunciationRuleRequest,
     PronunciationRuleResponse,
     ScriptLineResponse,
     UpdateCharacterVoiceRequest,
 )
+from app.services.book_delete import can_delete_book, delete_owned_book
+from app.services.book_metadata import enrich_book_metadata
 from app.services.guardrails import (
     enforce_daily_gpu_limit,
     enforce_daily_token_limit,
@@ -55,7 +58,11 @@ from app.tasks.pipeline import (
 router = APIRouter(prefix="/v1/books", tags=["books"])
 
 
-def _serialize_book(book: Book, storage: StorageBackend) -> BookResponse:
+def _serialize_book(
+    book: Book,
+    storage: StorageBackend,
+    viewer_user_id: uuid.UUID | None = None,
+) -> BookResponse:
     chapters = [
         ChapterSummaryResponse(
             id=ch.id,
@@ -77,6 +84,12 @@ def _serialize_book(book: Book, storage: StorageBackend) -> BookResponse:
         user_id=book.user_id,
         title=book.title,
         author=book.author,
+        description=book.description,
+        description_source=(
+            book.description_source
+            if book.description_source in {"embedded", "catalog"}
+            else None
+        ),
         cover_r2_key=book.cover_r2_key,
         cover_url=(
             storage.generate_presigned_get_url(book.cover_r2_key)
@@ -100,6 +113,7 @@ def _serialize_book(book: Book, storage: StorageBackend) -> BookResponse:
             else None
         ),
         chapters=chapters,
+        can_delete=can_delete_book(book, viewer_user_id),
         created_at=book.created_at,
     )
 
@@ -192,7 +206,7 @@ async def create_book(
             select(Book).where(Book.id == book_id).options(selectinload(Book.chapters))
         )
     ).scalar_one()
-    return _serialize_book(refreshed, storage)
+    return _serialize_book(refreshed, storage, viewer_user_id=user_id)
 
 
 @router.get("", response_model=list[BookResponse])
@@ -203,6 +217,8 @@ async def list_books(
     tts_provider: TTSProvider = Depends(get_tts_provider_dep),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> list[BookResponse]:
+    await ensure_book_metadata_columns(session)
+    await session.commit()
     if settings.auto_seed_demo:
         await seed_starter_voice_assets(
             session,
@@ -233,7 +249,7 @@ async def list_books(
         if not is_retired_harbor_lights_book(book)
         and ((user_id is not None and book.user_id == user_id) or is_shared_demo_book(book))
     ]
-    return [_serialize_book(book, storage) for book in books]
+    return [_serialize_book(book, storage, viewer_user_id=user_id) for book in books]
 
 
 @router.post("/estimate", response_model=BookCostEstimateResponse)
@@ -268,7 +284,10 @@ async def get_book(
     user_id: uuid.UUID | None = Depends(get_optional_user_id),  # noqa: B008
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> BookResponse:
+    await ensure_book_metadata_columns(session)
+    await session.commit()
     book = (
         await session.execute(
             select(Book).where(Book.id == book_id).options(selectinload(Book.chapters))
@@ -284,7 +303,42 @@ async def get_book(
             )
         if book.user_id != user_id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
-    return _serialize_book(book, storage)
+    lookup_done = bool((book.settings_json or {}).get("catalog_lookup_done"))
+    needs_metadata = (not book.description) or not (
+        book.cover_r2_key and storage.object_exists(book.cover_r2_key)
+    )
+    if needs_metadata and not lookup_done:
+        await enrich_book_metadata(book, storage=storage, settings=settings)
+        await session.commit()
+        await session.refresh(book)
+        book = (
+            await session.execute(
+                select(Book).where(Book.id == book_id).options(selectinload(Book.chapters))
+            )
+        ).scalar_one()
+    return _serialize_book(book, storage, viewer_user_id=user_id)
+
+
+@router.delete("/{book_id}", response_model=DeleteBookResponse)
+async def delete_book(
+    book_id: uuid.UUID,
+    user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
+    session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+) -> DeleteBookResponse:
+    try:
+        deleted = await delete_owned_book(
+            session,
+            book_id=book_id,
+            user_id=user_id,
+            storage=storage,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    if deleted is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
+    await session.commit()
+    return DeleteBookResponse(id=book_id, deleted=True)
 
 
 @router.get("/{book_id}/cast", response_model=BookCastResponse)
@@ -518,7 +572,7 @@ async def render_book(
             select(Book).where(Book.id == book_id).options(selectinload(Book.chapters))
         )
     ).scalar_one()
-    return _serialize_book(refreshed, storage)
+    return _serialize_book(refreshed, storage, viewer_user_id=user_id)
 
 
 @router.get("/{book_id}/pronunciation-rules", response_model=list[PronunciationRuleResponse])

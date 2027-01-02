@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
@@ -248,8 +249,20 @@ export default function PlayerScreen() {
         {viewMode === 'cover' ? (
           <View style={styles.coverPane}>
             <View style={[styles.coverArt, { backgroundColor: colors.brandAccent }]}>
-              <Ionicons name="book" size={72} color="#FFFFFF" />
-              <Text style={styles.coverLang}>{activeBook?.primary_lang?.toUpperCase() ?? 'YUE'}</Text>
+              {activeBook?.cover_url ? (
+                <Image
+                  source={{ uri: activeBook.cover_url }}
+                  style={styles.coverImage}
+                  contentFit="cover"
+                />
+              ) : (
+                <>
+                  <Ionicons name="book" size={72} color="#FFFFFF" />
+                  <Text style={styles.coverLang}>
+                    {activeBook?.primary_lang?.toUpperCase() ?? 'YUE'}
+                  </Text>
+                </>
+              )}
             </View>
             <Text style={[styles.coverTitle, { color: colors.primaryInk }]}>
               {activeBook?.title ?? 'Audiobook Studio'}
@@ -510,6 +523,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 24,
+    overflow: 'hidden',
+  },
+  coverImage: {
+    width: '100%',
+    height: '100%',
   },
   coverLang: {
     marginTop: 12,

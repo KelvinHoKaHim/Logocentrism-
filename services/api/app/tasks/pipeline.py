@@ -23,6 +23,7 @@ from app.db.models import (
     VoiceEmotionClip,
 )
 from app.services.audio_master import ChapterSyncManifest, export_m4b, re_stitch_chapter
+from app.services.book_metadata import enrich_book_metadata
 from app.services.director.casting import auto_cast_book, extract_co_occurring_pairs
 from app.services.director.fiction import direct_fiction_book
 from app.services.director.nonfiction import direct_nonfiction_chapter
@@ -38,7 +39,6 @@ from app.services.splitter import PreSplitLine, PronunciationRuleItem, split_cha
 from app.services.storage import (
     StorageBackend,
     get_storage_backend,
-    upload_cover_key,
     voice_dataset_clip_key,
     voice_dataset_transcript_key,
     voice_emotion_key,
@@ -552,16 +552,12 @@ async def run_book_direct_job(
         else:
             parsed = parse_pdf(source_bytes, footnote_mode=footnote_mode)
 
-        if parsed.cover_bytes:
-            cover_key = upload_cover_key(book.user_id, book.id)
-            storage.put_bytes(
-                cover_key,
-                parsed.cover_bytes,
-                content_type=parsed.cover_mime_type or "image/jpeg",
-            )
-            book.cover_r2_key = cover_key
-        if parsed.author and not book.author:
-            book.author = parsed.author
+        await enrich_book_metadata(
+            book,
+            storage=storage,
+            settings=settings,
+            parsed=parsed,
+        )
 
         # Clear any prior directing output cleanly if re-run
         await session.execute(delete(Chapter).where(Chapter.book_id == book.id))

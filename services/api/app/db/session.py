@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import asyncpg
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -46,6 +46,24 @@ def get_engine() -> AsyncEngine:
 def get_session_factory() -> async_sessionmaker[AsyncSession]:
     """Return an async session factory bound to the shared engine."""
     return async_sessionmaker(get_engine(), expire_on_commit=False)
+
+
+async def ensure_book_metadata_columns(session: AsyncSession) -> None:
+    """Add description columns on existing databases that predate migration 005."""
+    bind = session.get_bind()
+    dialect = bind.dialect.name if bind is not None else ""
+    if dialect == "sqlite":
+        rows = (await session.execute(text("PRAGMA table_info(books)"))).all()
+        columns = {str(row[1]) for row in rows}
+        if "description" not in columns:
+            await session.execute(text("ALTER TABLE books ADD COLUMN description TEXT"))
+        if "description_source" not in columns:
+            await session.execute(text("ALTER TABLE books ADD COLUMN description_source TEXT"))
+        return
+    await session.execute(text("ALTER TABLE books ADD COLUMN IF NOT EXISTS description TEXT NULL"))
+    await session.execute(
+        text("ALTER TABLE books ADD COLUMN IF NOT EXISTS description_source TEXT NULL")
+    )
 
 
 async def get_db_session() -> AsyncIterator[AsyncSession]:
