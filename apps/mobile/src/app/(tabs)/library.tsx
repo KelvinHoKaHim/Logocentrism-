@@ -68,6 +68,17 @@ export default function LibraryScreen() {
     ),
   );
 
+  const hasInProgressBooks = books.some((book) =>
+    ['uploaded', 'parsing', 'directing', 'rendering'].includes(book.status),
+  );
+  useEffect(() => {
+    if (!hasInProgressBooks) return;
+    const timer = setInterval(() => {
+      void refreshBooks();
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [hasInProgressBooks, refreshBooks]);
+
   const visibleBooks = books.filter((book) => {
     if (filter === 'ready') return book.status === 'ready';
     if (filter === 'rendering') {

@@ -37,6 +37,20 @@ type TtsEngine = 'voxcpm2' | 'doubao_pro';
 type PacingPreset = 'measured' | 'balanced' | 'brisk';
 type CastScope = 'full' | 'leads_only';
 
+function isAbortError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return err.name === 'AbortError' || err.message.toLowerCase().includes('aborted');
+}
+
+async function recoverCreatedBook(
+  bookId: string | null | undefined,
+  err: unknown,
+): Promise<BookResponse | null> {
+  if (!bookId || !isAbortError(err)) return null;
+  const listed = await apiClient.listBooks();
+  return listed.find((book) => book.id === bookId) ?? null;
+}
+
 export function ImportSettingsSheet({
   visible,
   file,
@@ -101,7 +115,7 @@ export function ImportSettingsSheet({
         throw new Error(`Upload failed (HTTP ${putResp.status}).`);
       }
 
-      const created = await apiClient.createBook({
+      const createBody = {
         id: presign.resource_id,
         title: title.trim() || 'Imported Book',
         author: author.trim() || null,
@@ -118,7 +132,17 @@ export function ImportSettingsSheet({
           cast_scope: castScope,
           footnote_mode: skipFootnotes ? 'skip' : 'inline',
         },
-      });
+      };
+      let created: BookResponse;
+      try {
+        created = await apiClient.createBook(createBody);
+      } catch (createErr) {
+        const recovered = await recoverCreatedBook(presign.resource_id, createErr);
+        if (!recovered) {
+          throw createErr;
+        }
+        created = recovered;
+      }
       onBookCreated(created);
       onClose();
     } catch (err) {

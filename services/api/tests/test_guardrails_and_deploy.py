@@ -34,6 +34,7 @@ from app.services.r2_lifecycle import (
 )
 from app.services.storage import LocalDiskStorageBackend
 from app.tasks.pipeline import get_storage_dep
+from tests.book_wait import wait_for_book_status
 from tests.test_api_e2e import _build_fiction_epub, _build_wav_bytes
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -183,7 +184,12 @@ def test_cost_alert_threshold_and_estimate_endpoint(
                 headers={"X-User-Id": user_id},
             )
             assert created.status_code == 201
-            progress = created.json()["progress_json"]
+            directed = wait_for_book_status(
+                client,
+                created.json()["id"],
+                headers={"X-User-Id": user_id},
+            )
+            progress = directed["progress_json"]
             assert progress["cost_alert"] is True
             assert progress["cost_alert_message"] is not None
             assert progress["tokens_used"] > 0
@@ -308,6 +314,7 @@ def test_daily_token_and_gpu_rate_limits_return_429(tmp_path: Path) -> None:
                 headers=headers_c,
             )
             assert created_c.status_code == 201
+            wait_for_book_status(client, created_c.json()["id"], headers=headers_c)
             render_resp = client.post(
                 f"/v1/books/{created_c.json()['id']}/render",
                 headers=headers_c,
@@ -478,8 +485,9 @@ def test_real_one_chapter_pdf_and_epub_end_to_end_aac(tmp_path: Path) -> None:
                 )
                 assert created.status_code == 201
                 book_id = created.json()["id"]
-                assert created.json()["status"] == "awaiting_cast_review"
-                chapter_id = created.json()["chapters"][0]["id"]
+                directed = wait_for_book_status(client, book_id, headers=headers)
+                assert directed["status"] == "awaiting_cast_review"
+                chapter_id = directed["chapters"][0]["id"]
 
                 cast = client.get(f"/v1/books/{book_id}/cast", headers=headers)
                 assert cast.status_code == 200

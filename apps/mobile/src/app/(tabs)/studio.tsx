@@ -47,6 +47,17 @@ export default function StudioScreen() {
     ),
   );
 
+  const hasInProgressBooks = books.some((book) =>
+    ['uploaded', 'parsing', 'directing', 'rendering'].includes(book.status),
+  );
+  useEffect(() => {
+    if (!hasInProgressBooks) return;
+    const timer = setInterval(() => {
+      void loadBooks();
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [hasInProgressBooks, loadBooks]);
+
   const requireSignInToSave = (): boolean => {
     if (canSaveUserData) return true;
     router.push('/login');
