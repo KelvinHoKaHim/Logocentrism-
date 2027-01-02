@@ -245,7 +245,8 @@ books/{book_id}/export/book.m4b
   - `GET /v1/voices` (filters: `lang`, `gender`, `age_group`, `model_type`)
   - `POST /v1/voices/presign-upload` → R2 presigned PUT URL
   - `POST /v1/voices` → registers voice, triggers `Qwen3.8-Omni-Flash` auto-tagging
-  - `PATCH /v1/voices/{voice_id}` → edit tags/name
+  - `PATCH /v1/voices/{voice_id}` → edit tags/name and the neutral clip `ref_text`
+  - Voice responses include `ref_text` from the stored neutral emotion clip so the review sheet can show the auto-transcribed reference text.
   - `POST /v1/voices/{voice_id}/train-lora` → launches RunPod On-Demand VoxCPM 2 LoRA training job (requires 5–50 uploaded clips)
   - `POST /v1/voices/{voice_id}/preview` → synthesizes 1 test sentence with custom `style_prompt`
 - **Books & Studio:**

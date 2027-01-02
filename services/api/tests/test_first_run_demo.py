@@ -71,6 +71,17 @@ def test_fresh_account_receives_starter_voices_and_playable_demo_chapter(tmp_pat
                 assert wav_resp.status_code == 200
                 assert wav_resp.content[:4] == b"RIFF"
             assert {"en", "zh", "yue"}.issubset(langs)
+            starter = voices[0]
+            starter_ref = starter.get("ref_text") or ""
+            blocked = client.patch(
+                f"/v1/voices/{starter['id']}",
+                json={"ref_text": "must not overwrite starter transcript"},
+                headers={"X-User-Id": user_1},
+            )
+            assert blocked.status_code == 403
+            relisted = client.get("/v1/voices", headers={"X-User-Id": user_1}).json()
+            unchanged = next(item for item in relisted if item["id"] == starter["id"])
+            assert (unchanged.get("ref_text") or "") == starter_ref
 
             # 2. Listing books seeds starter assets and does not recreate Harbor Lights
             books_resp = client.get("/v1/books", headers={"X-User-Id": user_1})
