@@ -82,6 +82,25 @@ def test_fresh_account_receives_starter_voices_and_playable_demo_chapter(tmp_pat
             relisted = client.get("/v1/voices", headers={"X-User-Id": user_1}).json()
             unchanged = next(item for item in relisted if item["id"] == starter["id"])
             assert (unchanged.get("ref_text") or "") == starter_ref
+            starter_ref_key = starter["ref_wav_r2_key"]
+            starter_sample_path = urlparse(starter["sample_url"]).path
+            starter_sample = client.get(starter_sample_path).content
+            preview_resp = client.post(
+                f"/v1/voices/{starter['id']}/preview",
+                json={
+                    "text": "Rain drummed against the ferry terminal glass.",
+                    "lang": "en",
+                    "style_prompt": "(calm, measured, natural)",
+                },
+            )
+            assert preview_resp.status_code == 200
+            preview_body = preview_resp.json()
+            assert preview_body["audio_url"]
+            after_preview = client.get("/v1/voices", headers={"X-User-Id": user_1}).json()
+            previewed = next(item for item in after_preview if item["id"] == starter["id"])
+            assert previewed["ref_wav_r2_key"] == starter_ref_key
+            assert previewed["is_starter"] is True
+            assert client.get(urlparse(previewed["sample_url"]).path).content == starter_sample
 
             # 2. Listing books seeds starter assets and does not recreate Harbor Lights
             books_resp = client.get("/v1/books", headers={"X-User-Id": user_1})

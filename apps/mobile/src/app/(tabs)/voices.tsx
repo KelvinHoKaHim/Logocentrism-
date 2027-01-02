@@ -6,12 +6,12 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiClient } from '@/api/client';
 import type { VoiceResponse } from '@/api/generated';
 import { useAuth } from '@/auth/AuthProvider';
-import { playPreviewUrl, stopPreviewAudio, unlockPreviewAudio } from '@/audio/webPreviewPlayer';
 import { NewVoiceSheet } from '@/components/NewVoiceSheet';
 import { SignInButton } from '@/components/SignInButton';
 import { VoiceCard } from '@/components/VoiceCard';
 import { VoiceDetailSheet } from '@/components/VoiceDetailSheet';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
+import { useVoicePreview } from '@/hooks/useVoicePreview';
 import { useTheme } from '@/theme/ThemeProvider';
 import { CHROME_TYPE } from '@/theme/typography';
 
@@ -49,8 +49,8 @@ export default function VoicesScreen() {
   const [voices, setVoices] = useState<VoiceResponse[]>([]);
   const [voicesLoaded, setVoicesLoaded] = useState<boolean>(false);
   const [filter, setFilter] = useState<VoiceFilterKey>('all');
-  const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
   const [newVoiceVisible, setNewVoiceVisible] = useState<boolean>(false);
+  const { playingVoiceId, togglePreview, stopPreview } = useVoicePreview();
   const [selectedVoice, setSelectedVoice] = useState<VoiceResponse | null>(null);
 
   const loadVoices = useCallback(async () => {
@@ -65,9 +65,9 @@ export default function VoicesScreen() {
   useEffect(() => {
     void loadVoices();
     return () => {
-      stopPreviewAudio();
+      stopPreview();
     };
-  }, [loadVoices, session?.access_token]);
+  }, [loadVoices, session?.access_token, stopPreview]);
 
   useRealtimeUpdates(
     useCallback(
@@ -114,46 +114,11 @@ export default function VoicesScreen() {
     });
   }, [voices, filter]);
 
-  const stopPreview = useCallback(() => {
-    stopPreviewAudio();
-    setPlayingVoiceId(null);
-  }, []);
-
   const handleTogglePlaySample = useCallback(
-    async (voice: VoiceResponse) => {
-      if (playingVoiceId === voice.id) {
-        stopPreview();
-        return;
-      }
-      stopPreview();
-      unlockPreviewAudio();
-      setPlayingVoiceId(voice.id);
-
-      let url = voice.sample_url ?? null;
-      if (!url) {
-        try {
-          const preview = await apiClient.previewVoice(voice.id, {
-            text: 'Rain drummed against the ferry terminal glass.',
-            lang: 'en',
-            style_prompt: '(calm, measured, natural)',
-          });
-          url = preview.audio_url;
-        } catch {
-          url = null;
-        }
-      }
-
-      if (url) {
-        try {
-          await playPreviewUrl(url, () => setPlayingVoiceId(null));
-          return;
-        } catch {
-          // Fall through to reset
-        }
-      }
-      setPlayingVoiceId(null);
+    (voice: VoiceResponse) => {
+      void togglePreview(voice);
     },
-    [playingVoiceId, stopPreview],
+    [togglePreview],
   );
 
   return (

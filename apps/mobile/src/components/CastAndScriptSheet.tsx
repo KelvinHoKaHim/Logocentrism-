@@ -22,6 +22,8 @@ import type {
 import { useAudioPlayer } from '@/audio/AudioPlayerContext';
 import { JobProgressMeter } from '@/components/JobProgressMeter';
 import { VoicePickerSheet } from '@/components/VoicePickerSheet';
+import { VoicePreviewButton } from '@/components/VoicePreviewButton';
+import { useVoicePreview } from '@/hooks/useVoicePreview';
 import { useTheme } from '@/theme/ThemeProvider';
 import { getCharacterAccent } from '@/theme/tokens';
 import { formatBookProgress } from '@/utils/bookProgress';
@@ -41,6 +43,7 @@ export function CastAndScriptSheet({
 }: CastAndScriptSheetProps) {
   const { colors } = useTheme();
   const { loadChapter } = useAudioPlayer();
+  const { playingVoiceId, loadingVoiceId, togglePreview, stopPreview } = useVoicePreview();
 
   const [tab, setTab] = useState<'cast' | 'script'>('cast');
   const [cast, setCast] = useState<BookCastResponse | null>(null);
@@ -52,7 +55,11 @@ export function CastAndScriptSheet({
   const [renderProgressBook, setRenderProgressBook] = useState<BookResponse | null>(null);
 
   useEffect(() => {
-    if (!visible || !book) return;
+    if (!visible) {
+      stopPreview();
+      return;
+    }
+    if (!book) return;
     setTab('cast');
     void Promise.all([apiClient.getBookCast(book.id), apiClient.listVoices()]).then(
       ([castData, voiceList]) => {
@@ -69,7 +76,7 @@ export function CastAndScriptSheet({
           setScriptLines([]);
         });
     }
-  }, [visible, book]);
+  }, [visible, book, stopPreview]);
 
   useEffect(() => {
     if (!rendering || !book) {
@@ -103,7 +110,22 @@ export function CastAndScriptSheet({
   const mainCharacters = allCharacters.filter((c, idx) => c.line_count > 2 || idx < 3);
   const minorCharacters = allCharacters.filter((c, idx) => c.line_count <= 2 && idx >= 3);
 
+  const assignedVoiceFor = (char: CharacterCastItemResponse): VoiceResponse | null => {
+    if (!char.assigned_voice_id) return null;
+    return (
+      voices.find((voice) => voice.id === char.assigned_voice_id) ?? {
+        id: char.assigned_voice_id,
+        name: char.assigned_voice_name ?? 'Assigned voice',
+        is_starter: true,
+        model_type: 'zero_shot',
+        training_status: 'ready',
+        created_at: '',
+      }
+    );
+  };
+
   const handleAssignVoice = async (char: CharacterCastItemResponse, voice: VoiceResponse) => {
+    stopPreview();
     setPickingChar(null);
     try {
       const updated = await apiClient.updateCharacterVoice(book.id, char.id, {
@@ -164,6 +186,7 @@ export function CastAndScriptSheet({
 
   const renderCharCard = (char: CharacterCastItemResponse, pinned?: boolean) => {
     const accent = getCharacterAccent(colors, char.accent_color_idx ?? 0);
+    const assignedVoice = assignedVoiceFor(char);
     return (
       <View
         key={char.id}
@@ -212,6 +235,14 @@ export function CastAndScriptSheet({
               </Text>
             ) : null}
           </View>
+          {assignedVoice ? (
+            <VoicePreviewButton
+              voiceName={assignedVoice.name}
+              isPlaying={playingVoiceId === assignedVoice.id}
+              isLoading={loadingVoiceId === assignedVoice.id}
+              onPress={() => void togglePreview(assignedVoice)}
+            />
+          ) : null}
           <Pressable
             onPress={() => setPickingChar(char)}
             style={[styles.changeBtn, { backgroundColor: colors.chipBg }]}
@@ -247,7 +278,10 @@ export function CastAndScriptSheet({
             {(['cast', 'script'] as const).map((t) => (
               <Pressable
                 key={t}
-                onPress={() => setTab(t)}
+                onPress={() => {
+                  stopPreview();
+                  setTab(t);
+                }}
                 style={[styles.segPill, tab === t && { backgroundColor: colors.surface }]}
               >
                 <Text
@@ -370,10 +404,16 @@ export function CastAndScriptSheet({
             characterName={pickingChar?.canonical_name ?? ''}
             currentVoiceId={pickingChar?.assigned_voice_id ?? null}
             voices={voices}
+            playingVoiceId={playingVoiceId}
+            loadingVoiceId={loadingVoiceId}
+            onPreviewVoice={(voice) => void togglePreview(voice)}
             onSelectVoice={(voice) => {
               if (pickingChar) void handleAssignVoice(pickingChar, voice);
             }}
-            onClose={() => setPickingChar(null)}
+            onClose={() => {
+              stopPreview();
+              setPickingChar(null);
+            }}
           />
         </Pressable>
       </Pressable>
