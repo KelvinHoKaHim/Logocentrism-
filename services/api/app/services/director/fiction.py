@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from collections.abc import Collection, Sequence
-from typing import Literal
+from collections.abc import Awaitable, Callable, Collection, Sequence
+from typing import Any, Literal
 
 from app.services.director.schemas import (
     FictionBookDirectResult,
@@ -107,7 +107,7 @@ _ZH_TO_COLLOQUIAL_YUE: tuple[tuple[str, str], ...] = (
 
 
 def _adapt_colloquial_yue(text: str) -> str:
-    adapted = text.strip("「」『』“”\"")
+    adapted = text.strip('「」『』“”"')
     for src, dst in _ZH_TO_COLLOQUIAL_YUE:
         adapted = adapted.replace(src, dst)
     return adapted
@@ -337,11 +337,7 @@ def _mock_reconcile(
         if name.lower() in alias_map or name in alias_map:
             continue
         merged_aliases = sorted(
-            {
-                a
-                for a in entry.aliases
-                if a.lower() != name.lower()
-            }
+            {a for a in entry.aliases if a.lower() != name.lower()}
             | {
                 a
                 for a, target in alias_map.items()
@@ -408,16 +404,59 @@ async def direct_fiction_book(
     chunk_size: int = 25,
     overlap_size: int = 12,
     available_ambience: Collection[str] | None = None,
+    on_progress: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> FictionBookDirectResult:
     """Run whole-book Fiction directing pass with sliding windows and alias reconciliation."""
     chapter_outputs: dict[int, list[FictionDirectedLine]] = {}
     chapter_summaries: dict[int, str] = {}
     known_characters: dict[str, NewCharacterEntry] = {}
+    chapters_total = len(chapters_lines)
+    book_lines_total = sum(len(lines) for _, _, lines in chapters_lines)
+    book_lines_done = 0
+    chapters_done = 0
+
+    async def _emit_progress(
+        *,
+        chapter_index: int | None,
+        chapter_title: str | None,
+        phase: str,
+        current_line_index: int | None = None,
+        chapter_lines_done: int | None = None,
+        chapter_lines_total: int | None = None,
+    ) -> None:
+        if on_progress is None:
+            return
+        payload: dict[str, Any] = {
+            "chapters_done": chapters_done,
+            "chapters_total": chapters_total,
+            "book_lines_done": book_lines_done,
+            "book_lines_total": book_lines_total,
+            "phase": phase,
+        }
+        if chapter_index is not None:
+            payload["current_chapter_index"] = chapter_index
+        if chapter_title is not None:
+            payload["current_chapter_title"] = chapter_title
+        if current_line_index is not None:
+            payload["current_line_index"] = current_line_index
+        if chapter_lines_done is not None:
+            payload["lines_done"] = chapter_lines_done
+        if chapter_lines_total is not None:
+            payload["lines_total"] = chapter_lines_total
+        await on_progress(payload)
 
     for chapter_index, chapter_title, lines in chapters_lines:
         if not lines:
             chapter_outputs[chapter_index] = []
             chapter_summaries[chapter_index] = ""
+            chapters_done += 1
+            await _emit_progress(
+                chapter_index=chapter_index,
+                chapter_title=chapter_title,
+                phase="directing",
+                chapter_lines_done=0,
+                chapter_lines_total=0,
+            )
             continue
 
         directed_for_chapter: list[FictionDirectedLine] = []
@@ -429,6 +468,14 @@ async def direct_fiction_book(
         for start in range(0, len(lines), chunk_size):
             chunk = lines[start : start + chunk_size]
             expected_indices = [ln.line_index for ln in chunk]
+            await _emit_progress(
+                chapter_index=chapter_index,
+                chapter_title=chapter_title,
+                phase="directing",
+                current_line_index=chunk[0].line_index,
+                chapter_lines_done=start,
+                chapter_lines_total=len(lines),
+            )
 
             if llm_mode == "mock" or qwen_client is None:
                 output = _mock_direct_fiction_chunk(
@@ -482,10 +529,7 @@ async def direct_fiction_book(
             for idx in expected_indices:
                 directive = by_index[idx]
                 updates: dict[str, object] = {}
-                if (
-                    directive.speaker == "Narrator"
-                    or cantonese_register != "adapted_yue"
-                ):
+                if directive.speaker == "Narrator" or cantonese_register != "adapted_yue":
                     updates["spoken_text_override"] = None
                 line_lang = line_lang_by_idx[idx]
                 tts_lang = (
@@ -512,6 +556,15 @@ async def direct_fiction_book(
                     (idx, directive.speaker, directive.style_prompt, line_text_by_idx[idx])
                 )
             overlap = overlap[-overlap_size:]
+            book_lines_done += len(chunk)
+            await _emit_progress(
+                chapter_index=chapter_index,
+                chapter_title=chapter_title,
+                phase="directing",
+                current_line_index=chunk[-1].line_index,
+                chapter_lines_done=min(len(lines), start + len(chunk)),
+                chapter_lines_total=len(lines),
+            )
             present_str = ", ".join(scene_state.characters_present) or "Narrator"
             rolling_summary = (
                 f"Chapter {chapter_index} ({chapter_title}): active cast {present_str}, "
@@ -522,8 +575,22 @@ async def direct_fiction_book(
             smooth_chapter_soundscapes(directed_for_chapter)
         )
         chapter_summaries[chapter_index] = rolling_summary
+        chapters_done += 1
+        await _emit_progress(
+            chapter_index=chapter_index,
+            chapter_title=chapter_title,
+            phase="directing",
+            current_line_index=lines[-1].line_index,
+            chapter_lines_done=len(lines),
+            chapter_lines_total=len(lines),
+        )
 
     # Whole-book alias reconciliation pass (enable_thinking=True when calling Qwen)
+    await _emit_progress(
+        chapter_index=None,
+        chapter_title=None,
+        phase="reconciling",
+    )
     if llm_mode == "mock" or qwen_client is None:
         reconciliation = _mock_reconcile(known_characters, chapter_outputs)
     else:

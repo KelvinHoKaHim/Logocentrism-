@@ -18,6 +18,7 @@ import type { BookResponse } from '@/api/generated';
 import { useAuth } from '@/auth/AuthProvider';
 import { useAudioPlayer } from '@/audio/AudioPlayerContext';
 import { downloadM4bOffline, isBookAvailableOffline } from '@/audio/offlineManager';
+import { JobProgressMeter } from '@/components/JobProgressMeter';
 import { SignInButton } from '@/components/SignInButton';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
 import { useTheme } from '@/theme/ThemeProvider';
@@ -274,17 +275,7 @@ export default function LibraryScreen() {
                     >
                       {display.positionText}
                     </Text>
-                    <View style={[styles.progressTrack, { backgroundColor: colors.chipBg }]}>
-                      <View
-                        style={[
-                          styles.progressFill,
-                          {
-                            backgroundColor: colors.brandAccent,
-                            width: `${Math.round(display.ratio * 100)}%`,
-                          },
-                        ]}
-                      />
-                    </View>
+                    <JobProgressMeter display={display} />
                   </>
                 ) : null}
 

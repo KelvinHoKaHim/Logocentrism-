@@ -20,6 +20,7 @@ import type {
   VoiceResponse,
 } from '@/api/generated';
 import { useAudioPlayer } from '@/audio/AudioPlayerContext';
+import { JobProgressMeter } from '@/components/JobProgressMeter';
 import { VoicePickerSheet } from '@/components/VoicePickerSheet';
 import { useTheme } from '@/theme/ThemeProvider';
 import { getCharacterAccent } from '@/theme/tokens';
@@ -324,18 +325,32 @@ export function CastAndScriptSheet({
 
           <View style={[styles.footer, { borderTopColor: colors.border }]}>
             {rendering ? (
-              <Text style={[styles.renderProgress, { color: colors.primaryInk }]}>
-                {formatBookProgress(
-                  renderProgressBook ?? {
-                    status: 'rendering',
-                    progress_json: {
-                      stage: 'rendering',
-                      chapters_done: 0,
-                      chapters_total: Math.max(1, book.chapters?.length ?? 1),
+              <>
+                <Text style={[styles.renderProgress, { color: colors.primaryInk }]}>
+                  {formatBookProgress(
+                    renderProgressBook ?? {
+                      status: 'rendering',
+                      progress_json: {
+                        stage: 'rendering',
+                        chapters_done: 0,
+                        chapters_total: Math.max(1, book.chapters?.length ?? 1),
+                      },
                     },
-                  },
-                ).pipelineText}
-              </Text>
+                  ).pipelineText}
+                </Text>
+                <JobProgressMeter
+                  display={formatBookProgress(
+                    renderProgressBook ?? {
+                      status: 'rendering',
+                      progress_json: {
+                        stage: 'rendering',
+                        chapters_done: 0,
+                        chapters_total: Math.max(1, book.chapters?.length ?? 1),
+                      },
+                    },
+                  )}
+                />
+              </>
             ) : null}
             <Pressable
               onPress={() => void handleGenerate()}

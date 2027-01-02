@@ -9,6 +9,7 @@ import { apiClient } from '@/api/client';
 import type { BookResponse } from '@/api/generated';
 import { useAuth } from '@/auth/AuthProvider';
 import { CastAndScriptSheet } from '@/components/CastAndScriptSheet';
+import { JobProgressMeter } from '@/components/JobProgressMeter';
 import {
   ImportSettingsSheet,
   type SelectedSourceFile,
@@ -218,17 +219,7 @@ export default function StudioScreen() {
                   <Text style={[styles.cardMeta, { color: colors.mutedInk, marginTop: 4 }]}>
                     {display.pipelineText}
                   </Text>
-                  <View style={[styles.track, { backgroundColor: colors.chipBg }]}>
-                    <View
-                      style={[
-                        styles.fill,
-                        {
-                          backgroundColor: colors.brandAccent,
-                          width: `${Math.round(display.ratio * 100)}%`,
-                        },
-                      ]}
-                    />
-                  </View>
+                  <JobProgressMeter display={display} />
                   <Text style={[styles.stepMeta, { color: colors.mutedInk }]}>
                     Stage {display.stageNumber} of {display.stageCount}
                   </Text>

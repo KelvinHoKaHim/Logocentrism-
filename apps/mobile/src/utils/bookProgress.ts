@@ -18,6 +18,9 @@ export type BookProgressDisplay = {
   stageNumber: number;
   stageCount: number;
   ratio: number;
+  percentLabel: string;
+  etaText: string;
+  indeterminate: boolean;
 };
 
 function asNumber(value: unknown, fallback = 0): number {
@@ -54,7 +57,121 @@ function lineNumber(progress: Record<string, unknown>): number | null {
   return null;
 }
 
-export function formatBookProgress(book: BookProgressInput): BookProgressDisplay {
+function rawProgressRatio(
+  progress: Record<string, unknown>,
+  chaptersDone: number,
+  chaptersTotal: number,
+): number {
+  const bookLinesTotal = asNumber(progress.book_lines_total);
+  const bookLinesDone = asNumber(progress.book_lines_done);
+  if (bookLinesTotal > 0) {
+    return Math.min(1, Math.max(0, bookLinesDone / bookLinesTotal));
+  }
+  const linesTotal = asNumber(progress.lines_total);
+  const linesDone = asNumber(progress.lines_done);
+  if (linesTotal > 0) {
+    const chapterFraction = Math.min(1, Math.max(0, linesDone / linesTotal));
+    return Math.min(1, Math.max(0, (chaptersDone + chapterFraction) / Math.max(1, chaptersTotal)));
+  }
+  if (chaptersTotal > 0) {
+    return Math.min(1, Math.max(0, chaptersDone / chaptersTotal));
+  }
+  return 0;
+}
+
+export function formatRemainingTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    return 'Time remaining unknown';
+  }
+  if (seconds < 45) {
+    return 'Less than a minute remaining';
+  }
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  if (minutes < 60) {
+    return `About ${minutes} min remaining`;
+  }
+  const hours = Math.floor(minutes / 60);
+  const remainMinutes = minutes % 60;
+  if (remainMinutes === 0) {
+    return `About ${hours} hr remaining`;
+  }
+  return `About ${hours} hr ${remainMinutes} min remaining`;
+}
+
+export function estimateRemainingSeconds(
+  progress: Record<string, unknown>,
+  rawRatio: number,
+  nowMs: number,
+  options?: { allowBaselineEstimate?: boolean },
+): number | null {
+  const startedRaw = asText(progress.stage_started_at);
+  const startedMs = startedRaw ? Date.parse(startedRaw) : Number.NaN;
+  if (Number.isFinite(startedMs) && rawRatio >= 0.05) {
+    const elapsedSeconds = (nowMs - startedMs) / 1000;
+    if (elapsedSeconds >= 3) {
+      return elapsedSeconds * ((1 - rawRatio) / rawRatio);
+    }
+  }
+
+  if (options?.allowBaselineEstimate) {
+    const baseline = asNumber(
+      progress.estimated_render_seconds ?? progress.estimated_gpu_seconds,
+      Number.NaN,
+    );
+    if (Number.isFinite(baseline) && baseline > 0) {
+      return baseline * (1 - Math.min(Math.max(rawRatio, 0), 0.99));
+    }
+  }
+  return null;
+}
+
+function etaTextFor(
+  progress: Record<string, unknown>,
+  rawRatio: number,
+  nowMs: number,
+  allowBaselineEstimate: boolean,
+): string {
+  const remaining = estimateRemainingSeconds(progress, rawRatio, nowMs, {
+    allowBaselineEstimate,
+  });
+  if (remaining === null) {
+    return 'Time remaining unknown';
+  }
+  return formatRemainingTime(remaining);
+}
+
+function directingPositionText(
+  progress: Record<string, unknown>,
+  chaptersDone: number,
+  chaptersTotal: number,
+): string {
+  const phase = asText(progress.phase);
+  if (phase === 'reconciling') {
+    return 'Directing · Reconciling character names across the book';
+  }
+  const chapterTitle = asText(progress.current_chapter_title);
+  const hasChapter =
+    progress.current_chapter_index !== undefined && progress.current_chapter_index !== null;
+  const bookLinesDone = asNumber(progress.book_lines_done);
+  const bookLinesTotal = asNumber(progress.book_lines_total);
+  const chapterNo = Math.min(chaptersTotal, chapterNumber(progress, chaptersDone));
+  if (hasChapter || chapterTitle || bookLinesTotal > 0) {
+    const chapterPart = chapterTitle
+      ? `Chapter ${chapterNo} of ${chaptersTotal} · ${chapterTitle}`
+      : `Chapter ${chapterNo} of ${Math.max(1, chaptersTotal)}`;
+    const linePart =
+      bookLinesTotal > 0 ? `${bookLinesDone} of ${bookLinesTotal} lines` : '';
+    return linePart
+      ? `Directing · ${chapterPart} · ${linePart}`
+      : `Directing · ${chapterPart}`;
+  }
+  return `Parsing → Directing (${chaptersDone}/${chaptersTotal}) → Bios → Auto-Casting`;
+}
+
+export function formatBookProgress(
+  book: BookProgressInput,
+  nowMs: number = Date.now(),
+): BookProgressDisplay {
   const progress = (book.progress_json ?? {}) as Record<string, unknown>;
   const chaptersDone = Math.max(0, asNumber(progress.chapters_done));
   const chaptersTotal = Math.max(1, asNumber(progress.chapters_total, 1));
@@ -66,6 +183,13 @@ export function formatBookProgress(book: BookProgressInput): BookProgressDisplay
   const stageLabel = book.status.replace(/_/g, ' ');
   const chapterTitle = asText(progress.current_chapter_title);
   const phase = asText(progress.phase);
+  const rawRatio = rawProgressRatio(progress, chaptersDone, chaptersTotal);
+  const indeterminate =
+    (book.status === 'directing' ||
+      book.status === 'rendering' ||
+      book.status === 'parsing' ||
+      book.status === 'uploaded') &&
+    rawRatio <= 0;
 
   if (book.status === 'rendering') {
     const chapterNo = Math.min(chaptersTotal, chapterNumber(progress, chaptersDone));
@@ -86,9 +210,7 @@ export function formatBookProgress(book: BookProgressInput): BookProgressDisplay
     }
 
     const positionText = linePart ? `${chapterPart} · ${linePart}` : chapterPart;
-    const chapterFraction =
-      linesTotal > 0 ? Math.min(1, linesDone / linesTotal) : chaptersDone > 0 ? 1 : 0;
-    const ratio = clampRatio((chaptersDone + chapterFraction) / chaptersTotal);
+    const ratio = clampRatio(rawRatio);
     return {
       pipelineText: `Rendering · ${positionText}`,
       positionText,
@@ -96,18 +218,25 @@ export function formatBookProgress(book: BookProgressInput): BookProgressDisplay
       stageNumber,
       stageCount,
       ratio,
+      percentLabel: `${Math.round(rawRatio * 100)}%`,
+      etaText: etaTextFor(progress, rawRatio, nowMs, true),
+      indeterminate,
     };
   }
 
   if (book.status === 'directing') {
-    const pipelineText = `Parsing → Directing (${chaptersDone}/${chaptersTotal}) → Bios → Auto-Casting`;
+    const pipelineText = directingPositionText(progress, chaptersDone, chaptersTotal);
+    const ratio = clampRatio(rawRatio);
     return {
       pipelineText,
       positionText: pipelineText,
       stageLabel,
       stageNumber,
       stageCount,
-      ratio: clampRatio(Math.max(0.12, chaptersDone / chaptersTotal)),
+      ratio,
+      percentLabel: indeterminate ? 'Working' : `${Math.round(rawRatio * 100)}%`,
+      etaText: etaTextFor(progress, rawRatio, nowMs, false),
+      indeterminate,
     };
   }
 
@@ -120,6 +249,9 @@ export function formatBookProgress(book: BookProgressInput): BookProgressDisplay
       stageNumber: book.status === 'uploaded' ? 1 : stageNumber,
       stageCount,
       ratio: 0.12,
+      percentLabel: 'Working',
+      etaText: 'Time remaining unknown',
+      indeterminate: true,
     };
   }
 
@@ -130,6 +262,9 @@ export function formatBookProgress(book: BookProgressInput): BookProgressDisplay
     stageLabel,
     stageNumber,
     stageCount,
-    ratio: clampRatio(chaptersDone / chaptersTotal),
+    ratio: clampRatio(rawRatio),
+    percentLabel: `${Math.round(rawRatio * 100)}%`,
+    etaText: 'Time remaining unknown',
+    indeterminate: false,
   };
 }
