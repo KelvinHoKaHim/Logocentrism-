@@ -14,6 +14,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { apiClient } from '@/api/client';
+import { getCachedBooks } from '@/api/catalogCache';
 import type { BookResponse, ChapterSummaryResponse } from '@/api/generated';
 import { useAuth } from '@/auth/AuthProvider';
 import { useAudioPlayer } from '@/audio/AudioPlayerContext';
@@ -47,7 +48,9 @@ export default function BookDetailScreen() {
   const { loadChapter, unloadBook } = useAudioPlayer();
   const { snapshot, ready: progressReady, getChapterProgress, ensureReady } =
     useListeningProgress();
-  const [book, setBook] = useState<BookResponse | null>(null);
+  const [book, setBook] = useState<BookResponse | null>(
+    () => getCachedBooks()?.find((item) => item.id === id) ?? null,
+  );
   const scrollRef = useRef<ScrollViewInstance>(null);
   const chaptersBlockY = useRef(0);
   const chapterOffsets = useRef<Record<number, number>>({});
@@ -71,8 +74,10 @@ export default function BookDetailScreen() {
   }, [id]);
 
   useEffect(() => {
+    const cached = getCachedBooks()?.find((item) => item.id === id) ?? null;
+    if (cached) setBook(cached);
     void refreshBook();
-  }, [refreshBook]);
+  }, [id, refreshBook]);
 
   useRealtimeUpdates(
     useCallback(

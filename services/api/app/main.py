@@ -87,9 +87,19 @@ def create_app() -> FastAPI:
                 "supabaseAnonKey": settings.supabase_anon_key,
             }
         ).replace("<", "\\u003c")
-        index_html = index_file.read_text("utf-8").replace(
+        index_html = index_file.read_text("utf-8")
+        script_marker = '<script src="'
+        preload_tag = ""
+        if script_marker in index_html:
+            src_start = index_html.index(script_marker) + len(script_marker)
+            src_end = index_html.find('"', src_start)
+            if src_end > src_start:
+                preload_tag = (
+                    f'<link rel="preload" href="{index_html[src_start:src_end]}" as="script"/>'
+                )
+        index_html = index_html.replace(
             "</head>",
-            f"<script>window.__RUNTIME_CONFIG__={runtime_cfg};</script></head>",
+            f"{preload_tag}<script>window.__RUNTIME_CONFIG__={runtime_cfg};</script></head>",
             1,
         )
 
@@ -106,8 +116,24 @@ def create_app() -> FastAPI:
                 relative = legal_aliases.get(full_path, full_path)
                 candidate = (dist_dir / relative).resolve()
                 if candidate.is_relative_to(dist_dir) and candidate.is_file():
-                    return FileResponse(candidate)
-            return HTMLResponse(index_html)
+                    headers: dict[str, str] = {}
+                    if full_path.startswith("_expo/static/") or candidate.suffix in {
+                        ".js",
+                        ".css",
+                        ".woff",
+                        ".woff2",
+                        ".ttf",
+                        ".png",
+                        ".jpg",
+                        ".jpeg",
+                        ".ico",
+                        ".webp",
+                    }:
+                        headers["Cache-Control"] = "public, max-age=31536000, immutable"
+                    elif candidate.suffix == ".html":
+                        headers["Cache-Control"] = "no-cache"
+                    return FileResponse(candidate, headers=headers)
+            return HTMLResponse(index_html, headers={"Cache-Control": "no-cache"})
 
     return application
 

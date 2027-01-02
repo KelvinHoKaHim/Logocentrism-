@@ -993,14 +993,31 @@ async def run_voice_train_job(
         voice.training_status = "queued"
         if job is not None:
             job.status = "queued"
-        if settings.runpod_api_key and job_id is not None:
-            from app.services.tts.runpod_voxcpm import launch_ondemand_training_pod
+        if job_id is None:
+            raise ValueError("LoRA training requires a job id.")
+        from app.services.tts.runpod_voxcpm import (
+            LoraTrainingDispatchError,
+            dispatch_lora_training_job,
+            next_lora_version,
+        )
 
-            await launch_ondemand_training_pod(
+        try:
+            await dispatch_lora_training_job(
                 voice_id=voice.id,
                 job_id=job_id,
                 settings=settings,
+                lora_version=next_lora_version(voice.lora_version),
             )
+        except LoraTrainingDispatchError as exc:
+            voice.training_status = "failed"
+            if job is not None:
+                job.status = "failed"
+                job.error_message = str(exc)
+            await session.flush()
+            raise
+        voice.training_status = "training"
+        if job is not None:
+            job.status = "running"
 
     await session.flush()
     return voice

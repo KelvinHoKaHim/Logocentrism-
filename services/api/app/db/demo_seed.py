@@ -7,6 +7,7 @@ Ensures fresh user accounts immediately see:
 
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 import tempfile
@@ -23,8 +24,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.db.models import Book, Chapter, Character, ScriptLine, Voice
 from app.db.seed import seed_sound_vault, seed_starter_voices, write_missing_sound_vault_wavs
-from app.services.storage import StorageBackend, upload_source_key
+from app.services.offload import run_blocking
+from app.services.storage import LocalDiskStorageBackend, StorageBackend, upload_source_key
 from app.services.tts import TTSProvider, VoiceConfig
+
+_DEMO_SEED_LOCK = asyncio.Lock()
+_DEMO_SEEDED_STORAGE_KEYS: set[str] = set()
 
 DEMO_OWNER_USER_ID = uuid.UUID("00000000-0000-4000-8000-000000000001")
 DEMO_BOOK_ID = uuid.UUID("00000000-0000-4000-8000-00000000d001")
@@ -224,25 +229,19 @@ def _build_demo_epub_bytes() -> bytes:
             os.unlink(path)
 
 
-async def seed_starter_voice_assets(
-    session: AsyncSession,
+async def _load_starter_voices(session: AsyncSession) -> list[Voice]:
+    stmt = select(Voice).where(Voice.is_starter.is_(True)).order_by(Voice.id.asc())
+    return list((await session.execute(stmt)).scalars())
+
+
+async def _ensure_starter_storage_assets(
+    voices: list[Voice],
     *,
     storage: StorageBackend,
     tts_provider: TTSProvider,
     settings: Settings,
-) -> list[Voice]:
-    """Ensure all 6 starter voices exist in DB and have playable WAVs in storage."""
-    await seed_starter_voices(session)
-    stmt = (
-        select(Voice)
-        .where(Voice.is_starter.is_(True))
-        
-        .order_by(Voice.id.asc())
-    )
-    voices = list((await session.execute(stmt)).scalars())
-
-    await seed_sound_vault(session)
-    write_missing_sound_vault_wavs(storage)
+) -> None:
+    await run_blocking(write_missing_sound_vault_wavs, storage)
     for voice in voices:
         voice_cfg = VoiceConfig(
             voice_id=voice.id,
@@ -253,17 +252,84 @@ async def seed_starter_voice_assets(
             lora_version=voice.lora_version,
             model_version=settings.tts_model_version,
         )
-        if voice.ref_wav_r2_key and not storage.object_exists(voice.ref_wav_r2_key):
+        if voice.ref_wav_r2_key and not await run_blocking(
+            storage.object_exists, voice.ref_wav_r2_key
+        ):
             raw_wav = await tts_provider.synthesize_line(
                 text=f"Reference sample for {voice.name}.",
                 lang=(voice.profile_json or {}).get("languages_detected", ["en"])[0],
                 voice_config=voice_cfg,
                 style_prompt="(calm, measured, natural)",
             )
-            storage.put_bytes(voice.ref_wav_r2_key, raw_wav, content_type="audio/wav")
+            await run_blocking(
+                storage.put_bytes,
+                voice.ref_wav_r2_key,
+                raw_wav,
+                content_type="audio/wav",
+            )
 
+
+async def seed_starter_voice_assets(
+    session: AsyncSession,
+    *,
+    storage: StorageBackend,
+    tts_provider: TTSProvider,
+    settings: Settings,
+) -> list[Voice]:
+    """Ensure all 6 starter voices exist in DB and have playable WAVs in storage."""
+    await seed_starter_voices(session)
+    voices = await _load_starter_voices(session)
+    await seed_sound_vault(session)
     await session.flush()
+    await _ensure_starter_storage_assets(
+        voices,
+        storage=storage,
+        tts_provider=tts_provider,
+        settings=settings,
+    )
     return voices
+
+
+def _storage_seed_key(storage: StorageBackend) -> str:
+    if isinstance(storage, LocalDiskStorageBackend):
+        return f"local:{storage.base_dir}"
+    bucket = getattr(storage, "bucket_name", None)
+    if isinstance(bucket, str) and bucket:
+        return f"r2:{bucket}"
+    return f"id:{id(storage)}"
+
+
+def reset_demo_catalog_seed_cache() -> None:
+    """Clear the per-process demo seed memo. Used by tests with fresh storage roots."""
+    _DEMO_SEEDED_STORAGE_KEYS.clear()
+
+
+async def ensure_demo_catalog_seeded(
+    session: AsyncSession,
+    *,
+    storage: StorageBackend,
+    tts_provider: TTSProvider,
+    settings: Settings,
+) -> None:
+    """Seed starter voices and Sound Vault once per process and storage root."""
+    seed_key = _storage_seed_key(storage)
+    if seed_key in _DEMO_SEEDED_STORAGE_KEYS:
+        return
+    async with _DEMO_SEED_LOCK:
+        if seed_key in _DEMO_SEEDED_STORAGE_KEYS:
+            return
+        await seed_starter_voices(session)
+        voices = await _load_starter_voices(session)
+        await seed_sound_vault(session)
+        # Commit catalog rows before object-store checks so list/detail reads are not blocked.
+        await session.commit()
+        await _ensure_starter_storage_assets(
+            voices,
+            storage=storage,
+            tts_provider=tts_provider,
+            settings=settings,
+        )
+        _DEMO_SEEDED_STORAGE_KEYS.add(seed_key)
 
 
 async def seed_demo_book(

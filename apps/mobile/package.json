@@ -47,7 +47,7 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --import ./scripts/register-node-ts-loader.mjs --test src/utils/bookProgress.test.ts src/audio/chapterPlayback.test.ts src/audio/voicePreview.test.ts src/utils/listeningProgress.test.ts src/utils/voiceSamplePicker.test.ts",
+    "test": "node --experimental-strip-types --import ./scripts/register-node-ts-loader.mjs --test src/utils/bookProgress.test.ts src/audio/chapterPlayback.test.ts src/audio/voicePreview.test.ts src/utils/listeningProgress.test.ts src/api/catalogCache.test.ts src/utils/voiceSamplePicker.test.ts",
     "generate:api": "node ./scripts/generate-api-types.mjs"
   },
   "private": true

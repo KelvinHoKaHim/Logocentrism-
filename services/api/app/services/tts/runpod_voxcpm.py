@@ -1,4 +1,4 @@
-"""RunPod Serverless VoxCPM 2 provider and On-Demand LoRA training launcher (T6.2)."""
+"""RunPod Serverless VoxCPM 2 provider and LoRA training dispatch (T6.2)."""
 
 from __future__ import annotations
 
@@ -23,6 +23,15 @@ RUNPOD_USER_AGENT = "runpod-python/2.5.0"
 
 class RunPodDispatchError(RuntimeError):
     """Raised when RunPod Serverless or REST v2 control-plane requests fail."""
+
+
+class LoraTrainingDispatchError(RunPodDispatchError):
+    """Raised when a VoxCPM LoRA training job cannot be submitted."""
+
+
+def next_lora_version(current_version: int) -> int:
+    """Return the adapter version a new training job should write."""
+    return current_version + 1 if current_version >= 1 else 1
 
 
 def format_line_payload(
@@ -221,6 +230,140 @@ class RunPodVoxCPMProvider(TTSProvider):
         return await self._post_with_retry(url, payload)
 
 
+def _training_webhook_url(cfg: Settings) -> str:
+    if not cfg.public_webhook_base_url:
+        return ""
+    return f"{cfg.public_webhook_base_url.rstrip('/')}/v1/webhooks/runpod"
+
+
+def format_training_job_payload(
+    *,
+    voice_id: uuid.UUID | str,
+    job_id: uuid.UUID | str,
+    webhook_url: str = "",
+    lora_version: int = 1,
+    lora_rank: int = 32,
+) -> dict[str, Any]:
+    """Format a dedicated serverless LoRA training job (index-only, no book text)."""
+    payload: dict[str, Any] = {
+        "input": {
+            "task": "train_lora",
+            "job_id": str(job_id),
+            "voice_id": str(voice_id),
+            "dataset_prefix": f"voices/{voice_id}/dataset/",
+            "out_lora": voice_lora_key(voice_id, lora_version),
+            "lora_rank": lora_rank,
+            "lora_version": lora_version,
+        }
+    }
+    if webhook_url:
+        payload["input"]["webhook_url"] = webhook_url
+    return payload
+
+
+def resolve_training_endpoint_id(settings: Settings) -> str:
+    """Return the dedicated training endpoint, refusing synthesis endpoint reuse."""
+    endpoint_id = (settings.runpod_voxcpm_training_endpoint_id or "").strip()
+    if not endpoint_id:
+        raise LoraTrainingDispatchError(
+            "LoRA training requires RUNPOD_VOXCPM_TRAINING_ENDPOINT_ID pointing at a "
+            "dedicated VoxCPM training Serverless endpoint. Configure that endpoint, "
+            "or set RUNPOD_LORA_TRAINING_BACKEND=ondemand to use the explicit "
+            "on-demand GPU pod fallback."
+        )
+    synthesis_ids = {
+        (settings.runpod_voxcpm_endpoint_id or "").strip(),
+        (settings.runpod_tts_endpoint_id or "").strip(),
+    }
+    synthesis_ids.discard("")
+    if endpoint_id in synthesis_ids:
+        raise LoraTrainingDispatchError(
+            "RUNPOD_VOXCPM_TRAINING_ENDPOINT_ID must be a dedicated training "
+            "Serverless endpoint. Do not reuse RUNPOD_VOXCPM_ENDPOINT_ID or "
+            "RUNPOD_TTS_ENDPOINT_ID."
+        )
+    return endpoint_id
+
+
+async def submit_serverless_training_job(
+    *,
+    voice_id: uuid.UUID | str,
+    job_id: uuid.UUID | str,
+    settings: Settings | None = None,
+    http_client: httpx.AsyncClient | None = None,
+    lora_version: int = 1,
+) -> dict[str, Any]:
+    """Queue a LoRA training job on the dedicated VoxCPM training Serverless endpoint."""
+    cfg = settings or get_settings()
+    if not (cfg.runpod_api_key or "").strip():
+        raise LoraTrainingDispatchError("RUNPOD_API_KEY is required to submit LoRA training.")
+    endpoint_id = resolve_training_endpoint_id(cfg)
+    payload = format_training_job_payload(
+        voice_id=voice_id,
+        job_id=job_id,
+        webhook_url=_training_webhook_url(cfg),
+        lora_version=lora_version,
+    )
+    owns_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=30.0)
+    try:
+        resp = await client.post(
+            f"{RUNPOD_API_BASE}/{endpoint_id}/run",
+            headers={
+                "Authorization": f"Bearer {cfg.runpod_api_key}",
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "User-Agent": RUNPOD_USER_AGENT,
+            },
+            json=payload,
+        )
+        if resp.status_code >= 400:
+            raise LoraTrainingDispatchError(
+                f"RunPod training endpoint submit failed ({resp.status_code}): {resp.text}"
+            )
+        return dict(resp.json())
+    finally:
+        if owns_client:
+            await client.aclose()
+
+
+async def dispatch_lora_training_job(
+    *,
+    voice_id: uuid.UUID | str,
+    job_id: uuid.UUID | str,
+    settings: Settings | None = None,
+    http_client: httpx.AsyncClient | None = None,
+    lora_version: int = 1,
+) -> dict[str, Any]:
+    """Submit LoRA training to the dedicated serverless endpoint, or the explicit pod fallback."""
+    cfg = settings or get_settings()
+    backend = cfg.runpod_lora_training_backend
+    if backend == "ondemand":
+        if not (cfg.runpod_api_key or "").strip():
+            raise LoraTrainingDispatchError(
+                "RUNPOD_API_KEY is required to launch on-demand LoRA training."
+            )
+        try:
+            return await launch_ondemand_training_pod(
+                voice_id=voice_id,
+                job_id=job_id,
+                settings=cfg,
+                http_client=http_client,
+                lora_version=lora_version,
+            )
+        except LoraTrainingDispatchError:
+            raise
+        except RunPodDispatchError as exc:
+            raise LoraTrainingDispatchError(str(exc)) from exc
+    return await submit_serverless_training_job(
+        voice_id=voice_id,
+        job_id=job_id,
+        settings=cfg,
+        http_client=http_client,
+        lora_version=lora_version,
+    )
+
+
 def build_training_pod_command(
     *,
     voice_id: uuid.UUID | str,
@@ -252,11 +395,7 @@ async def launch_ondemand_training_pod(
 ) -> dict[str, Any]:
     """Launch an auto-terminating RunPod On-Demand GPU Pod to train a VoxCPM 2 LoRA."""
     cfg = settings or get_settings()
-    webhook_url = (
-        f"{cfg.public_webhook_base_url.rstrip('/')}/v1/webhooks/runpod"
-        if cfg.public_webhook_base_url
-        else ""
-    )
+    webhook_url = _training_webhook_url(cfg)
     docker_args = build_training_pod_command(
         voice_id=voice_id,
         job_id=job_id,

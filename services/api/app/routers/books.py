@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -13,9 +14,9 @@ from app.auth import get_current_user_id, get_optional_user_id
 from app.config import Settings, get_settings
 from app.db.demo_seed import (
     DEMO_OWNER_USER_ID,
+    ensure_demo_catalog_seeded,
     is_retired_harbor_lights_book,
     is_shared_demo_book,
-    seed_starter_voice_assets,
 )
 from app.db.models import Book, Chapter, Character, Job, PronunciationRule, ScriptLine, Voice
 from app.db.session import ensure_book_metadata_columns, get_db_session
@@ -62,7 +63,7 @@ from app.tasks.pipeline import (
 router = APIRouter(prefix="/v1/books", tags=["books"])
 
 
-def _serialize_book(
+async def _serialize_book(
     book: Book,
     storage: StorageBackend,
     viewer_user_id: uuid.UUID | None = None,
@@ -97,7 +98,7 @@ def _serialize_book(
         cover_r2_key=book.cover_r2_key,
         cover_url=(
             storage.generate_presigned_get_url(book.cover_r2_key)
-            if book.cover_r2_key and storage.object_exists(book.cover_r2_key)
+            if book.cover_r2_key and await run_blocking(storage.object_exists, book.cover_r2_key)
             else None
         ),
         source_r2_key=book.source_r2_key,
@@ -113,7 +114,7 @@ def _serialize_book(
         m4b_r2_key=book.m4b_r2_key,
         m4b_url=(
             storage.generate_presigned_get_url(book.m4b_r2_key)
-            if book.m4b_r2_key and storage.object_exists(book.m4b_r2_key)
+            if book.m4b_r2_key and await run_blocking(storage.object_exists, book.m4b_r2_key)
             else None
         ),
         chapters=chapters,
@@ -210,7 +211,7 @@ async def create_book(
             select(Book).where(Book.id == book_id).options(selectinload(Book.chapters))
         )
     ).scalar_one()
-    return _serialize_book(refreshed, storage, viewer_user_id=user_id)
+    return await _serialize_book(refreshed, storage, viewer_user_id=user_id)
 
 
 @router.get("", response_model=list[BookResponse])
@@ -224,7 +225,7 @@ async def list_books(
     await ensure_book_metadata_columns(session)
     await session.commit()
     if settings.auto_seed_demo:
-        await seed_starter_voice_assets(
+        await ensure_demo_catalog_seeded(
             session,
             storage=storage,
             tts_provider=tts_provider,
@@ -253,7 +254,12 @@ async def list_books(
         if not is_retired_harbor_lights_book(book)
         and ((user_id is not None and book.user_id == user_id) or is_shared_demo_book(book))
     ]
-    return [_serialize_book(book, storage, viewer_user_id=user_id) for book in books]
+    await session.commit()
+    return list(
+        await asyncio.gather(
+            *[_serialize_book(book, storage, viewer_user_id=user_id) for book in books]
+        )
+    )
 
 
 @router.post("/estimate", response_model=BookCostEstimateResponse)
@@ -329,7 +335,8 @@ async def get_book(
                 select(Book).where(Book.id == book_id).options(selectinload(Book.chapters))
             )
         ).scalar_one()
-    return _serialize_book(book, storage, viewer_user_id=user_id)
+    await session.commit()
+    return await _serialize_book(book, storage, viewer_user_id=user_id)
 
 
 @router.delete("/{book_id}", response_model=DeleteBookResponse)
@@ -593,7 +600,7 @@ async def render_book(
                 select(Book).where(Book.id == book_id).options(selectinload(Book.chapters))
             )
         ).scalar_one()
-        return _serialize_book(refreshed_running, storage, viewer_user_id=user_id)
+        return await _serialize_book(refreshed_running, storage, viewer_user_id=user_id)
 
     line_count = int(
         (
@@ -653,7 +660,7 @@ async def render_book(
     ).scalar_one_or_none()
     if refreshed is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
-    return _serialize_book(refreshed, storage, viewer_user_id=user_id)
+    return await _serialize_book(refreshed, storage, viewer_user_id=user_id)
 
 
 @router.get("/{book_id}/pronunciation-rules", response_model=list[PronunciationRuleResponse])

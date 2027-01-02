@@ -70,6 +70,11 @@ class Settings(BaseSettings):
     runpod_tts_endpoint_id: str = ""
     # Dedicated VoxCPM Serverless endpoint. Must not reuse the live GPT-SoVITS id.
     runpod_voxcpm_endpoint_id: str = ""
+    # Dedicated VoxCPM LoRA training Serverless endpoint. Must not reuse synthesis ids.
+    runpod_voxcpm_training_endpoint_id: str = ""
+    # serverless (default) queues training without renting a specific on-demand GPU.
+    # ondemand is an explicit fallback that still launches a training pod.
+    runpod_lora_training_backend: Literal["serverless", "ondemand"] = "serverless"
     runpod_training_image: str = ""
     # VoxCPM LoRA pods must not default to the live GPT-SoVITS :latest image.
     runpod_voxcpm_training_image: str = "ghcr.io/kelvinhokahim/logocentrism-tts-worker:voxcpm"

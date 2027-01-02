@@ -12,7 +12,12 @@ from app.services.tts.runpod_voxcpm import launch_ondemand_training_pod
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Launch RunPod On-Demand voice training pod.")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Launch RunPod On-Demand voice training pod. "
+            "The API uses this path only when RUNPOD_LORA_TRAINING_BACKEND=ondemand."
+        )
+    )
     parser.add_argument("--voice-id", required=True, help="Voice UUID to fine-tune")
     parser.add_argument(
         "--job-id",
