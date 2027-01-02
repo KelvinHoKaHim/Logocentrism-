@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import threading
 import warnings
 from pathlib import Path
 from typing import Any, Literal
@@ -13,6 +14,11 @@ import chardet
 from bs4 import BeautifulSoup, Tag, XMLParsedAsHTMLWarning
 from ebooklib import ITEM_COVER, ITEM_DOCUMENT, ITEM_IMAGE, epub
 
+from app.services.parsers.control import (
+    ProgressCallback,
+    emit_progress,
+    raise_if_cancelled,
+)
 from app.services.parsers.models import ParsedBook, ParsedChapter
 
 warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
@@ -220,6 +226,8 @@ def parse_epub(
     source: bytes | Path,
     *,
     footnote_mode: Literal["skip", "inline"] = "skip",
+    on_progress: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> ParsedBook:
     """Parse an EPUB file or raw bytes into structured chapters and metadata."""
     temp_path: str | None = None
@@ -259,13 +267,32 @@ def parse_epub(
                     seen_ids.add(item_id)
 
         chapters: list[ParsedChapter] = []
+        items_total = len(ordered_items)
+        emit_progress(
+            on_progress,
+            {
+                "phase": "reading_source",
+                "items_done": 0,
+                "items_total": items_total,
+            },
+        )
         for idx_hint, item in enumerate(ordered_items):
+            raise_if_cancelled(cancel_event)
             item_name = (item.get_name() or "").lstrip("/")
             fallback_title = toc_titles.get(item_name) or f"Chapter {idx_hint + 1}"
             chapter_title, paragraphs = _extract_chapter_text(
                 bytes(item.get_content()),
                 fallback_title=fallback_title,
                 footnote_mode=footnote_mode,
+            )
+            emit_progress(
+                on_progress,
+                {
+                    "phase": "reading_source",
+                    "items_done": idx_hint + 1,
+                    "items_total": items_total,
+                    "chapters_done": len(chapters),
+                },
             )
             # Skip empty nav/cover shell documents with zero prose paragraphs
             if not paragraphs:
@@ -284,7 +311,27 @@ def parse_epub(
                     text="\n\n".join(paragraphs),
                 )
             )
+            emit_progress(
+                on_progress,
+                {
+                    "phase": "splitting_chapters",
+                    "items_done": idx_hint + 1,
+                    "items_total": items_total,
+                    "chapters_done": len(chapters),
+                    "chapters_total": len(chapters),
+                },
+            )
 
+        emit_progress(
+            on_progress,
+            {
+                "phase": "splitting_chapters",
+                "items_done": items_total,
+                "items_total": items_total,
+                "chapters_done": len(chapters),
+                "chapters_total": len(chapters),
+            },
+        )
         return ParsedBook(
             title=title,
             author=author,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -12,6 +13,12 @@ from typing import Any, Literal, Protocol
 import pymupdf
 import pymupdf4llm
 
+from app.services.parsers.control import (
+    ParseCancelled,
+    ProgressCallback,
+    emit_progress,
+    raise_if_cancelled,
+)
 from app.services.parsers.models import ParsedBook, ParsedChapter
 
 _STANDALONE_PAGE_NUM_RE = re.compile(
@@ -334,6 +341,38 @@ def configure_onnx_cpu_runtime(max_threads: int = 8) -> dict[str, Any]:
     return info
 
 
+def _chunk_markdown(chunk: Any) -> str:
+    if isinstance(chunk, dict):
+        return str(chunk.get("text", ""))
+    return str(chunk)
+
+
+def _markdown_for_pages(doc: pymupdf.Document, page_indexes: list[int]) -> list[str]:
+    """Run PyMuPDF4LLM layout parsing for the given pages and return Markdown per page."""
+    if not page_indexes:
+        return []
+    chunks = pymupdf4llm.to_markdown(doc, pages=page_indexes, page_chunks=True)
+    texts: list[str] = []
+    if isinstance(chunks, list):
+        texts = [_chunk_markdown(chunk) for chunk in chunks]
+    elif chunks:
+        texts = [str(chunks)]
+    if len(texts) < len(page_indexes):
+        texts.extend([""] * (len(page_indexes) - len(texts)))
+    return texts[: len(page_indexes)]
+
+
+def _markdown_for_page(doc: pymupdf.Document, page_index: int) -> str:
+    """Run PyMuPDF4LLM layout parsing for one page and return its Markdown."""
+    chunks = pymupdf4llm.to_markdown(doc, pages=[page_index], page_chunks=True)
+    if isinstance(chunks, list) and chunks:
+        first = chunks[0]
+        if isinstance(first, dict):
+            return str(first.get("text", ""))
+        return str(first)
+    return str(chunks or "")
+
+
 def parse_pdf(
     source: bytes | Path,
     *,
@@ -342,6 +381,8 @@ def parse_pdf(
     min_chars_per_page: int = 35,
     page_batch_size: int | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
+    on_progress: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> ParsedBook:
     """Parse a PDF file or raw bytes via PyMuPDF4LLM with optional complex/scanned fallback."""
     if page_batch_size is not None and page_batch_size <= 0:
@@ -350,6 +391,16 @@ def parse_pdf(
     pdf_bytes = Path(source).read_bytes() if isinstance(source, Path) else source
     doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     try:
+        raise_if_cancelled(cancel_event)
+        pages_total = len(doc)
+        emit_progress(
+            on_progress,
+            {
+                "phase": "reading_source",
+                "pages_done": 0,
+                "pages_total": pages_total,
+            },
+        )
         low_density, is_empty = _should_use_fallback(doc, min_chars_per_page=min_chars_per_page)
         if low_density:
             if fallback_parser is not None:
@@ -358,6 +409,16 @@ def parse_pdf(
                     cover_bytes, cover_mime_type = _extract_pdf_cover(doc)
                     parsed_fallback.cover_bytes = cover_bytes
                     parsed_fallback.cover_mime_type = cover_mime_type
+                emit_progress(
+                    on_progress,
+                    {
+                        "phase": "splitting_chapters",
+                        "pages_done": pages_total,
+                        "pages_total": pages_total,
+                        "chapters_done": len(parsed_fallback.chapters),
+                        "chapters_total": len(parsed_fallback.chapters),
+                    },
+                )
                 return parsed_fallback
             if is_empty:
                 raise LowTextPDFError(
@@ -373,32 +434,16 @@ def parse_pdf(
         cover_bytes, cover_mime_type = _extract_pdf_cover(doc)
 
         repeating_edges = _detect_repeating_headers_footers(doc)
-        total_pages = len(doc)
-        if page_batch_size is None:
-            chunks = pymupdf4llm.to_markdown(doc, page_chunks=True)
-            if progress_callback is not None:
-                progress_callback(total_pages, total_pages)
-        else:
-            chunks = []
-            for start in range(0, total_pages, page_batch_size):
-                end = min(total_pages, start + page_batch_size)
-                batch_pages = list(range(start, end))
-                batch_chunks = pymupdf4llm.to_markdown(
-                    doc,
-                    pages=batch_pages,
-                    page_chunks=True,
-                )
-                if isinstance(batch_chunks, list):
-                    chunks.extend(batch_chunks)
-                else:
-                    chunks.append(batch_chunks)
-                if progress_callback is not None:
-                    progress_callback(end, total_pages)
-
         cleaned_pages: list[list[str]] = []
-        if isinstance(chunks, list):
-            for chunk in chunks:
-                raw_md = chunk.get("text", "") if isinstance(chunk, dict) else str(chunk)
+        batch_size = page_batch_size or 1
+        for start in range(0, pages_total, batch_size):
+            raise_if_cancelled(cancel_event)
+            end = min(pages_total, start + batch_size)
+            if batch_size == 1:
+                raw_pages = [_markdown_for_page(doc, start)]
+            else:
+                raw_pages = _markdown_for_pages(doc, list(range(start, end)))
+            for raw_md in raw_pages:
                 cleaned_pages.append(
                     _clean_page_markdown(
                         raw_md,
@@ -406,15 +451,26 @@ def parse_pdf(
                         footnote_mode=footnote_mode,
                     )
                 )
-        else:
-            cleaned_pages.append(
-                _clean_page_markdown(
-                    str(chunks),
-                    repeating_edges=repeating_edges,
-                    footnote_mode=footnote_mode,
-                )
+            emit_progress(
+                on_progress,
+                {
+                    "phase": "reading_source",
+                    "pages_done": end,
+                    "pages_total": pages_total,
+                },
             )
+            if progress_callback is not None:
+                progress_callback(end, pages_total)
 
+        raise_if_cancelled(cancel_event)
+        emit_progress(
+            on_progress,
+            {
+                "phase": "splitting_chapters",
+                "pages_done": pages_total,
+                "pages_total": pages_total,
+            },
+        )
         items = _merge_page_paragraphs(cleaned_pages)
         chapters = _build_chapters(items, default_title=title)
         if not chapters and fallback_parser is not None:
@@ -426,6 +482,16 @@ def parse_pdf(
                 parsed_fallback.description = description
             return parsed_fallback
 
+        emit_progress(
+            on_progress,
+            {
+                "phase": "splitting_chapters",
+                "pages_done": pages_total,
+                "pages_total": pages_total,
+                "chapters_done": len(chapters),
+                "chapters_total": len(chapters),
+            },
+        )
         return ParsedBook(
             title=title,
             author=author,
@@ -435,5 +501,7 @@ def parse_pdf(
             cover_mime_type=cover_mime_type,
             chapters=chapters,
         )
+    except ParseCancelled:
+        raise
     finally:
         doc.close()

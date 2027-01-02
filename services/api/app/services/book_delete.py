@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.models import Book, Job, ScriptLine
+from app.services.book_processing import cancel_book_tasks, mark_book_cancelled
 from app.services.storage import StorageBackend
 
 PROTECTED_SAMPLE_TITLES = frozenset(
@@ -87,6 +88,9 @@ async def delete_owned_book(
         return None
     if not can_delete_book(book, user_id):
         raise PermissionError("This book cannot be deleted.")
+
+    mark_book_cancelled(book.id)
+    cancel_book_tasks(book.id)
 
     chapter_ids = [chapter.id for chapter in book.chapters]
     line_ids: list[uuid.UUID] = []

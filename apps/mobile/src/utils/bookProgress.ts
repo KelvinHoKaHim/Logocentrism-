@@ -140,6 +140,114 @@ function etaTextFor(
   return formatRemainingTime(remaining);
 }
 
+function completedUnitsRatio(done: number, total: number): number {
+  if (total <= 0) return 0;
+  return Math.min(1, Math.max(0, done / total));
+}
+
+function parseRawRatio(progress: Record<string, unknown>): number {
+  const pagesTotal = asNumber(progress.pages_total);
+  const pagesDone = asNumber(progress.pages_done);
+  const itemsTotal = asNumber(progress.items_total);
+  const itemsDone = asNumber(progress.items_done);
+  const chaptersTotal = asNumber(progress.chapters_total);
+  const chaptersDone = asNumber(progress.chapters_done);
+  const phase = asText(progress.phase);
+  const readTotal = pagesTotal > 0 ? pagesTotal : itemsTotal;
+  const readDone = pagesTotal > 0 ? pagesDone : itemsDone;
+
+  if (phase === 'splitting_sentences' && chaptersTotal > 0) {
+    const unitsTotal = readTotal + chaptersTotal;
+    const unitsDone = readTotal + chaptersDone;
+    return completedUnitsRatio(unitsDone, unitsTotal > 0 ? unitsTotal : chaptersTotal);
+  }
+  if ((phase === 'metadata' || phase === 'splitting_chapters') && readTotal > 0) {
+    if (chaptersTotal > 0) {
+      return completedUnitsRatio(readTotal, readTotal + chaptersTotal);
+    }
+    return completedUnitsRatio(readDone, readTotal);
+  }
+  if (readTotal > 0) {
+    return completedUnitsRatio(readDone, readTotal);
+  }
+  if (chaptersTotal > 0) {
+    return completedUnitsRatio(chaptersDone, chaptersTotal);
+  }
+  return 0;
+}
+
+function parsePositionText(progress: Record<string, unknown>): string {
+  const phase = asText(progress.phase);
+  const pagesTotal = asNumber(progress.pages_total);
+  const pagesDone = asNumber(progress.pages_done);
+  const itemsTotal = asNumber(progress.items_total);
+  const itemsDone = asNumber(progress.items_done);
+  const chaptersTotal = asNumber(progress.chapters_total);
+  const chaptersDone = asNumber(progress.chapters_done);
+  const chapterTitle = asText(progress.current_chapter_title);
+
+  if (phase === 'splitting_sentences' && chaptersTotal > 0) {
+    const chapterNo = Math.min(chaptersTotal, Math.max(1, chaptersDone + (chaptersDone >= chaptersTotal ? 0 : 1)));
+    const titlePart = chapterTitle ? ` · ${chapterTitle}` : '';
+    return `Parsing · Splitting chapter ${chapterNo} of ${chaptersTotal} into sentences${titlePart}`;
+  }
+  if (phase === 'metadata') {
+    if (chaptersTotal > 0) {
+      return `Parsing · Filling description and cover · ${chaptersTotal} chapters found`;
+    }
+    return 'Parsing · Filling description and cover';
+  }
+  if (phase === 'splitting_chapters') {
+    if (chaptersTotal > 0) {
+      return `Parsing · ${chaptersDone} of ${chaptersTotal} chapters`;
+    }
+    if (pagesTotal > 0) {
+      return `Parsing · Splitting chapters · ${pagesDone} of ${pagesTotal} pages`;
+    }
+    if (itemsTotal > 0) {
+      return `Parsing · Splitting chapters · ${itemsDone} of ${itemsTotal} sections`;
+    }
+    return 'Parsing · Splitting chapters';
+  }
+  if (pagesTotal > 0) {
+    return `Parsing · ${Math.min(pagesTotal, Math.max(pagesDone, 0))} of ${pagesTotal} pages`;
+  }
+  if (itemsTotal > 0) {
+    return `Parsing · ${Math.min(itemsTotal, Math.max(itemsDone, 0))} of ${itemsTotal} sections`;
+  }
+  return 'Parsing book';
+}
+
+function directingStageRatio(
+  progress: Record<string, unknown>,
+  chaptersDone: number,
+  chaptersTotal: number,
+): number {
+  const phase = asText(progress.phase);
+  const bookLinesTotal = asNumber(progress.book_lines_total);
+  const bookLinesDone = asNumber(progress.book_lines_done);
+  const charactersTotal = asNumber(progress.characters_total);
+  const charactersDone = asNumber(progress.characters_done);
+  const castTotal = asNumber(progress.cast_total);
+  const castDone = asNumber(progress.cast_done);
+
+  if (phase === 'reconciling' || phase === 'bios' || phase === 'casting') {
+    const biosTotal = Math.max(charactersTotal, 0);
+    const biosDone =
+      phase === 'casting' || phase === 'bios'
+        ? Math.min(Math.max(charactersDone, 0), biosTotal || charactersDone)
+        : 0;
+    const voicesTotal = phase === 'casting' ? Math.max(castTotal, biosTotal) : biosTotal;
+    const voicesDone = phase === 'casting' ? Math.max(castDone, 0) : 0;
+    const unitsTotal = bookLinesTotal + biosTotal + voicesTotal;
+    const unitsDone = bookLinesDone + biosDone + voicesDone;
+    if (unitsTotal > 0) {
+      return completedUnitsRatio(unitsDone, unitsTotal);
+    }
+  }
+  return rawProgressRatio(progress, chaptersDone, chaptersTotal);
+}
+
 function directingPositionText(
   progress: Record<string, unknown>,
   chaptersDone: number,
@@ -147,7 +255,27 @@ function directingPositionText(
 ): string {
   const phase = asText(progress.phase);
   if (phase === 'reconciling') {
-    return 'Directing · Reconciling character names across the book';
+    const charactersTotal = asNumber(progress.characters_total);
+    if (charactersTotal > 0) {
+      return `Bios · Reconciling ${charactersTotal} characters across the book`;
+    }
+    return 'Bios · Reconciling character names across the book';
+  }
+  if (phase === 'bios') {
+    const charactersTotal = asNumber(progress.characters_total);
+    const charactersDone = asNumber(progress.characters_done);
+    if (charactersTotal > 0) {
+      return `Bios · ${charactersDone} of ${charactersTotal} characters`;
+    }
+    return 'Bios · Writing character bios';
+  }
+  if (phase === 'casting') {
+    const castTotal = asNumber(progress.cast_total) || asNumber(progress.characters_total);
+    const castDone = asNumber(progress.cast_done);
+    if (castTotal > 0) {
+      return `Auto-Casting · ${castDone} of ${castTotal} characters`;
+    }
+    return 'Auto-Casting · Matching voices to characters';
   }
   const chapterTitle = asText(progress.current_chapter_title);
   const hasChapter =
@@ -183,7 +311,14 @@ export function formatBookProgress(
   const stageLabel = book.status.replace(/_/g, ' ');
   const chapterTitle = asText(progress.current_chapter_title);
   const phase = asText(progress.phase);
-  const rawRatio = rawProgressRatio(progress, chaptersDone, chaptersTotal);
+  const parseRatio = parseRawRatio(progress);
+  const directingRatio = directingStageRatio(progress, chaptersDone, chaptersTotal);
+  const rawRatio =
+    book.status === 'parsing' || book.status === 'uploaded'
+      ? parseRatio
+      : book.status === 'directing'
+        ? directingRatio
+        : rawProgressRatio(progress, chaptersDone, chaptersTotal);
   const indeterminate =
     (book.status === 'directing' ||
       book.status === 'rendering' ||
@@ -241,17 +376,48 @@ export function formatBookProgress(
   }
 
   if (book.status === 'parsing' || book.status === 'uploaded') {
-    const pipelineText = 'Parsing book → Directing → Bios → Auto-Casting';
+    const pipelineText = parsePositionText(progress);
+    const ratio = rawRatio > 0 ? clampRatio(rawRatio) : 0.04;
+    return {
+      pipelineText,
+      positionText: pipelineText,
+      stageLabel: book.status === 'uploaded' ? 'parsing' : stageLabel,
+      stageNumber: 1,
+      stageCount,
+      ratio,
+      percentLabel: indeterminate ? 'Working' : `${Math.round(rawRatio * 100)}%`,
+      etaText: etaTextFor(progress, rawRatio, nowMs, false),
+      indeterminate,
+    };
+  }
+
+  if (book.status === 'awaiting_cast_review') {
+    const pipelineText = 'Cast review · Directing, bios, and auto-casting complete';
     return {
       pipelineText,
       positionText: pipelineText,
       stageLabel,
-      stageNumber: book.status === 'uploaded' ? 1 : stageNumber,
+      stageNumber,
       stageCount,
-      ratio: 0.12,
-      percentLabel: 'Working',
+      ratio: 1,
+      percentLabel: '100%',
       etaText: 'Time remaining unknown',
-      indeterminate: true,
+      indeterminate: false,
+    };
+  }
+
+  if (book.status === 'ready') {
+    const pipelineText = 'Ready';
+    return {
+      pipelineText,
+      positionText: pipelineText,
+      stageLabel,
+      stageNumber,
+      stageCount,
+      ratio: 1,
+      percentLabel: '100%',
+      etaText: 'Time remaining unknown',
+      indeterminate: false,
     };
   }
 

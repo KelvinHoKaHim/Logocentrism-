@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.db import Base, create_db_engine, seed_starter_voices
 from app.db.models import Book, Job
+from app.services.parsers.control import ParseCancelled
 from app.services.parsers.models import ParsedBook, ParsedChapter
 from app.services.parsers.pdf_parser import (
     LowTextPDFError,
@@ -344,6 +345,8 @@ def test_run_book_direct_job_offloads_pdf_without_downloading_source(
 
     expected = _sample_parsed_book()
     seen_progress: list[tuple[int, int]] = []
+    seen_progress_json: list[dict[str, Any]] = []
+    session_holder: dict[str, AsyncSession] = {}
 
     async def _fake_parse_from_storage(
         self: RunPodPDFParserClient,
@@ -353,12 +356,18 @@ def test_run_book_direct_job_offloads_pdf_without_downloading_source(
         footnote_mode: str = "skip",
         min_chars_per_page: int = 35,
         on_progress: Any = None,
+        should_stop: Any = None,
     ) -> ParsedBook:
-        del self, book_id, footnote_mode, min_chars_per_page
+        del self, footnote_mode, min_chars_per_page, should_stop
         assert source_r2_key == source_key
         if on_progress is not None:
             await on_progress(10, 20)
             seen_progress.append((10, 20))
+        live_session = session_holder["session"]
+        live = await live_session.get(Book, book_id)
+        if live is not None:
+            await live_session.refresh(live)
+            seen_progress_json.append(dict(live.progress_json or {}))
         return expected
 
     monkeypatch.setattr(
@@ -400,6 +409,7 @@ def test_run_book_direct_job_offloads_pdf_without_downloading_source(
             job = Job(user_id=user_id, job_type="book_direct", target_id=book_id, status="queued")
             session.add_all([book, job])
             await session.commit()
+            session_holder["session"] = session
 
             updated = await run_book_direct_job(
                 session,
@@ -416,5 +426,80 @@ def test_run_book_direct_job_offloads_pdf_without_downloading_source(
         updated_book = asyncio.run(_run())
         assert updated_book.status == "awaiting_cast_review"
         assert seen_progress == [(10, 20)]
+        assert seen_progress_json, "Remote parse never published stage-1 progress."
+        remote_progress = seen_progress_json[0]
+        assert remote_progress.get("phase") == "reading_source"
+        assert remote_progress.get("pages_done") == 10
+        assert remote_progress.get("pages_total") == 20
+        assert remote_progress.get("stage") == "parsing"
     finally:
         asyncio.run(engine.dispose())
+
+
+def test_client_cancels_job_and_deletes_result_when_stop_requested(tmp_path: Path) -> None:
+    storage = LocalDiskStorageBackend(tmp_path / "store")
+    book_id = uuid.uuid4()
+    result_key = parsed_pdf_result_key(book_id)
+    cancel_calls: list[str] = []
+    stop_requested = False
+    cancelled = False
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal cancelled
+        if request.method == "POST" and request.url.path.endswith("/run"):
+            return httpx.Response(200, json={"id": "job-cancel", "status": "IN_QUEUE"})
+        if request.method == "POST" and "/cancel/" in request.url.path:
+            cancel_calls.append(str(request.url))
+            cancelled = True
+            storage.put_bytes(
+                result_key,
+                serialize_parsed_book_gz(_sample_parsed_book()),
+                content_type="application/gzip",
+            )
+            return httpx.Response(200, json={"id": "job-cancel", "status": "CANCELLED"})
+        if request.method == "GET" and request.url.path.endswith("/status/job-cancel"):
+            if cancelled:
+                return httpx.Response(200, json={"id": "job-cancel", "status": "CANCELLED"})
+            return httpx.Response(
+                200,
+                json={
+                    "id": "job-cancel",
+                    "status": "IN_PROGRESS",
+                    "output": {
+                        "stage": "parsing",
+                        "phase": "reading_source",
+                        "pages_done": 4,
+                        "pages_total": 12,
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    async def _on_progress(done: int, total: int) -> None:
+        nonlocal stop_requested
+        del done, total
+        stop_requested = True
+
+    async def _should_stop() -> bool:
+        return stop_requested
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http:
+            client = RunPodPDFParserClient(
+                api_key="rp_test",
+                endpoint_id="ep_pdf",
+                storage=storage,
+                poll_interval_seconds=0.0,
+                http_client=http,
+            )
+            await client.parse_pdf_from_storage(
+                book_id=book_id,
+                source_r2_key="uploads/u1/b1/source.pdf",
+                on_progress=_on_progress,
+                should_stop=_should_stop,
+            )
+
+    with pytest.raises(ParseCancelled):
+        asyncio.run(_run())
+    assert cancel_calls, "Remote parse stop did not call Runpod /cancel."
+    assert storage.object_exists(result_key) is False

@@ -16,6 +16,7 @@ import httpx
 
 from app.config import Settings, get_settings
 from app.services.offload import run_blocking
+from app.services.parsers.control import ParseCancelled
 from app.services.parsers.models import ParsedBook
 from app.services.parsers.pdf_parser import LowTextPDFError
 from app.services.storage import StorageBackend, parsed_pdf_result_key
@@ -38,6 +39,8 @@ DEFAULT_CPU_CONFIGS: list[dict[str, Any]] = [
 ]
 
 ProgressCallback = Callable[[int, int], Awaitable[None] | None]
+StopCallback = Callable[[], Awaitable[bool] | bool]
+_RESULT_REAP_TIMEOUT_SECONDS = 30.0
 
 
 def serialize_parsed_book_gz(parsed: ParsedBook) -> bytes:
@@ -166,11 +169,33 @@ class RunPodPDFParserClient:
             if owns:
                 await active.aclose()
 
+    async def cancel_job(
+        self,
+        job_id: str,
+        *,
+        client: httpx.AsyncClient | None = None,
+    ) -> dict[str, Any] | None:
+        """Best-effort cancel of a queued or in-progress Serverless job."""
+        owns = client is None and self._http_client is None
+        active = client or self._http_client or httpx.AsyncClient(timeout=60.0)
+        try:
+            return await self._request_json_with_retry(
+                active,
+                "POST",
+                f"{RUNPOD_API_BASE}/{self.endpoint_id}/cancel/{job_id}",
+            )
+        except Exception:
+            return None
+        finally:
+            if owns:
+                await active.aclose()
+
     async def poll_job(
         self,
         job_id: str,
         *,
         on_progress: ProgressCallback | None = None,
+        should_stop: StopCallback | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> dict[str, Any]:
         owns = client is None and self._http_client is None
@@ -179,6 +204,13 @@ class RunPodPDFParserClient:
         last_progress: tuple[int, int] | None = None
         try:
             while True:
+                if should_stop is not None:
+                    stop_now = should_stop()
+                    if inspect.isawaitable(stop_now):
+                        stop_now = await stop_now
+                    if stop_now:
+                        await self.cancel_job(job_id, client=active)
+                        raise ParseCancelled("Book parsing was cancelled.")
                 status_payload = await self._request_json_with_retry(
                     active,
                     "GET",
@@ -198,6 +230,8 @@ class RunPodPDFParserClient:
                                 await maybe_awaitable
                 if status == "COMPLETED":
                     return status_payload
+                if status == "CANCELLED":
+                    raise ParseCancelled(f"Runpod PDF parse job {job_id} was cancelled.")
                 if status in _TERMINAL_FAILURE_STATUSES:
                     err = status_payload.get("error") or status
                     raise RunPodDispatchError(f"Runpod PDF parse job {job_id} {status}: {err}")
@@ -218,6 +252,7 @@ class RunPodPDFParserClient:
         footnote_mode: Literal["skip", "inline"] = "skip",
         min_chars_per_page: int = 35,
         on_progress: ProgressCallback | None = None,
+        should_stop: StopCallback | None = None,
     ) -> ParsedBook:
         if not self.endpoint_id:
             raise RuntimeError(
@@ -229,7 +264,17 @@ class RunPodPDFParserClient:
         result_key = parsed_pdf_result_key(book_id)
         owns_client = self._http_client is None
         client = self._http_client or httpx.AsyncClient(timeout=60.0)
+        job_id: str | None = None
+        finished = False
+        cancelled = False
         try:
+            if should_stop is not None:
+                stop_now = should_stop()
+                if inspect.isawaitable(stop_now):
+                    stop_now = await stop_now
+                if stop_now:
+                    cancelled = True
+                    raise ParseCancelled("Book parsing was cancelled.")
             job_id = await self.submit_job(
                 {
                     "action": "parse",
@@ -242,7 +287,20 @@ class RunPodPDFParserClient:
                 },
                 client=client,
             )
-            status_payload = await self.poll_job(job_id, on_progress=on_progress, client=client)
+            status_payload = await self.poll_job(
+                job_id,
+                on_progress=on_progress,
+                should_stop=should_stop,
+                client=client,
+            )
+            finished = True
+            if should_stop is not None:
+                stop_now = should_stop()
+                if inspect.isawaitable(stop_now):
+                    stop_now = await stop_now
+                if stop_now:
+                    cancelled = True
+                    raise ParseCancelled("Book parsing was cancelled.")
             output = status_payload.get("output")
             if not isinstance(output, dict):
                 raise RunPodDispatchError(
@@ -260,13 +318,56 @@ class RunPodPDFParserClient:
             target_key = str(output.get("result_r2_key") or result_key)
             gz_bytes = await run_blocking(self.storage.get_bytes, target_key)
             return await run_blocking(deserialize_parsed_book_gz, gz_bytes)
+        except ParseCancelled:
+            cancelled = True
+            raise
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        finally:
+            if job_id and not finished:
+                await self.cancel_job(job_id, client=client)
+            try:
+                await run_blocking(self.storage.delete_object, result_key)
+            except Exception:
+                pass
+            if cancelled and job_id:
+                await self._reap_cancelled_result(
+                    job_id,
+                    result_key,
+                    client=client,
+                )
+            if owns_client:
+                await client.aclose()
+
+    async def _reap_cancelled_result(
+        self,
+        job_id: str,
+        result_key: str,
+        *,
+        client: httpx.AsyncClient,
+    ) -> None:
+        """Wait briefly for a cancelled worker to finish, then delete any leftover result."""
+        deadline = time.monotonic() + min(_RESULT_REAP_TIMEOUT_SECONDS, self.timeout_seconds)
+        try:
+            while time.monotonic() < deadline:
+                try:
+                    status_payload = await self._request_json_with_retry(
+                        client,
+                        "GET",
+                        f"{RUNPOD_API_BASE}/{self.endpoint_id}/status/{job_id}",
+                    )
+                except Exception:
+                    break
+                status = str(status_payload.get("status") or "").upper()
+                if status in {"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"}:
+                    break
+                await asyncio.sleep(self.poll_interval_seconds)
         finally:
             try:
                 await run_blocking(self.storage.delete_object, result_key)
             except Exception:
                 pass
-            if owns_client:
-                await client.aclose()
 
 
 async def deploy_pdf_parser_endpoint(

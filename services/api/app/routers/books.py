@@ -39,6 +39,7 @@ from app.schemas.api import (
 )
 from app.services.book_delete import can_delete_book, delete_owned_book
 from app.services.book_metadata import enrich_book_metadata
+from app.services.book_processing import BookProcessingStopped
 from app.services.guardrails import (
     enforce_daily_gpu_limit,
     enforce_daily_token_limit,
@@ -567,21 +568,30 @@ async def render_book(
         await session.commit()
         await enqueue_arq_job(settings, "book_render_task", str(book_id), str(job.id))
     else:
-        await run_book_render_job(
-            session,
-            book_id=book_id,
-            storage=storage,
-            tts_provider=tts_provider,
-            settings=settings,
-            job_id=job.id,
-        )
-        await session.commit()
+        try:
+            await run_book_render_job(
+                session,
+                book_id=book_id,
+                storage=storage,
+                tts_provider=tts_provider,
+                settings=settings,
+                job_id=job.id,
+            )
+            await session.commit()
+        except BookProcessingStopped:
+            await session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Book not found.",
+            ) from None
 
     refreshed = (
         await session.execute(
             select(Book).where(Book.id == book_id).options(selectinload(Book.chapters))
         )
-    ).scalar_one()
+    ).scalar_one_or_none()
+    if refreshed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
     return _serialize_book(refreshed, storage, viewer_user_id=user_id)
 
 

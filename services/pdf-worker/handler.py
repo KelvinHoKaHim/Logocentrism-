@@ -154,6 +154,11 @@ def _report_progress(event: dict[str, Any], pages_done: int, pages_total: int) -
             event,
             {
                 "stage": "parsing",
+                "phase": (
+                    "splitting_chapters"
+                    if pages_total > 0 and pages_done >= pages_total
+                    else "reading_source"
+                ),
                 "pages_done": pages_done,
                 "pages_total": pages_total,
             },
