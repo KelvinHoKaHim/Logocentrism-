@@ -218,31 +218,58 @@ _TRANSCRIBE_SYSTEM_PROMPT = (
 )
 
 
-def extract_clean_reference_clip(
-    audio_bytes: bytes,
-    *,
-    trim_start_ms: int | None = None,
-    trim_end_ms: int | None = None,
-    target_seconds: float = 6.0,
-    max_seconds: float = 8.0,
-) -> tuple[bytes, int]:
-    """Decode any audio format, trim or auto-pick the cleanest 4-8s speech window, and master."""
-    from app.services.audio_master import (
-        CEILING_DBTP,
-        MASTER_SAMPLE_RATE,
-        TARGET_LUFS,
-        normalize_wav_ebu_r128,
-    )
+_DATASET_TARGET_SECONDS = 6.0
+_DATASET_MAX_SECONDS = 8.0
+_DATASET_MIN_SECONDS = 3.0
+_DATASET_KEEP_SECONDS = 1.0
+_MAX_DATASET_CLIPS = 50
+
+
+def _decode_master_mono(audio_bytes: bytes) -> tuple[np.ndarray, int]:
+    from app.services.audio_master import MASTER_SAMPLE_RATE
     from app.services.starter_pack import decode_audio_to_wav_bytes
 
     decoded_wav = decode_audio_to_wav_bytes(audio_bytes, sample_rate=MASTER_SAMPLE_RATE)
     mono, sr = sf.read(io.BytesIO(decoded_wav), dtype="float32", always_2d=False)
     if mono.ndim > 1:
         mono = mono.mean(axis=1)
-    total_samples = int(mono.size)
-    if total_samples == 0:
+    if int(mono.size) == 0:
         raise ValueError("Audio clip contains zero samples.")
+    return mono.astype(np.float32, copy=False), int(sr)
 
+
+def _master_mono_to_wav(sliced: np.ndarray, sr: int) -> tuple[bytes, int]:
+    from app.services.audio_master import (
+        CEILING_DBTP,
+        MASTER_SAMPLE_RATE,
+        TARGET_LUFS,
+        normalize_wav_ebu_r128,
+    )
+
+    raw_buf = io.BytesIO()
+    sf.write(raw_buf, sliced, sr, format="WAV", subtype="PCM_16")
+    mastered = normalize_wav_ebu_r128(
+        raw_buf.getvalue(),
+        target_lufs=TARGET_LUFS,
+        ceiling_dbtp=CEILING_DBTP,
+        sample_rate=MASTER_SAMPLE_RATE,
+    )
+    out_buf = io.BytesIO()
+    sf.write(out_buf, mastered, MASTER_SAMPLE_RATE, format="WAV", subtype="PCM_16")
+    duration_ms = max(1, round(mastered.size * 1000.0 / MASTER_SAMPLE_RATE))
+    return out_buf.getvalue(), duration_ms
+
+
+def _select_reference_bounds(
+    mono: np.ndarray,
+    sr: int,
+    *,
+    trim_start_ms: int | None = None,
+    trim_end_ms: int | None = None,
+    target_seconds: float = 6.0,
+    max_seconds: float = 8.0,
+) -> tuple[int, int]:
+    total_samples = int(mono.size)
     if trim_start_ms is not None or trim_end_ms is not None:
         start_sample = max(0, min(total_samples - 1, round((trim_start_ms or 0) * sr / 1000.0)))
         if trim_end_ms is not None:
@@ -259,8 +286,9 @@ def extract_clean_reference_clip(
             else:
                 start_sample = max(0, total_samples - min_win_samples)
                 end_sample = total_samples
-        sliced = mono[start_sample:end_sample]
-    elif total_samples > round(max_seconds * sr):
+        return start_sample, end_sample
+
+    if total_samples > round(max_seconds * sr):
         window_size = min(total_samples, round(target_seconds * sr))
         step = max(1, sr // 2)
         best_clean_start: int | None = None
@@ -278,22 +306,165 @@ def extract_clean_reference_clip(
                 best_clean_energy = energy
                 best_clean_start = start
         chosen_start = best_clean_start if best_clean_start is not None else best_any_start
-        sliced = mono[chosen_start : chosen_start + window_size]
-    else:
-        sliced = mono
+        return chosen_start, chosen_start + window_size
 
-    raw_buf = io.BytesIO()
-    sf.write(raw_buf, sliced, sr, format="WAV", subtype="PCM_16")
-    mastered = normalize_wav_ebu_r128(
-        raw_buf.getvalue(),
-        target_lufs=TARGET_LUFS,
-        ceiling_dbtp=CEILING_DBTP,
-        sample_rate=MASTER_SAMPLE_RATE,
+    return 0, total_samples
+
+
+def extract_clean_reference_clip(
+    audio_bytes: bytes,
+    *,
+    trim_start_ms: int | None = None,
+    trim_end_ms: int | None = None,
+    target_seconds: float = 6.0,
+    max_seconds: float = 8.0,
+) -> tuple[bytes, int]:
+    """Decode any audio format, trim or auto-pick the cleanest 4-8s speech window, and master."""
+    mono, sr = _decode_master_mono(audio_bytes)
+    start_sample, end_sample = _select_reference_bounds(
+        mono,
+        sr,
+        trim_start_ms=trim_start_ms,
+        trim_end_ms=trim_end_ms,
+        target_seconds=target_seconds,
+        max_seconds=max_seconds,
     )
-    out_buf = io.BytesIO()
-    sf.write(out_buf, mastered, MASTER_SAMPLE_RATE, format="WAV", subtype="PCM_16")
-    duration_ms = max(1, round(mastered.size * 1000.0 / MASTER_SAMPLE_RATE))
-    return out_buf.getvalue(), duration_ms
+    return _master_mono_to_wav(mono[start_sample:end_sample], sr)
+
+
+def wav_duration_seconds(audio_bytes: bytes) -> float:
+    """Return decoded duration in seconds for WAV or other supported uploads."""
+    mono, sr = _decode_master_mono(audio_bytes)
+    return float(mono.size) / float(sr)
+
+
+def _segment_is_silent(segment: np.ndarray) -> bool:
+    return _compute_rms_dbfs(segment) < _SILENCE_RMS_DBFS
+
+
+def _window_bounds_for_segment(
+    segment: np.ndarray,
+    sr: int,
+    *,
+    target_seconds: float,
+    max_seconds: float,
+    min_seconds: float,
+    keep_seconds: float,
+) -> list[tuple[int, int]]:
+    total = int(segment.size)
+    if total <= 0:
+        return []
+    duration = total / float(sr)
+    if duration < keep_seconds or _segment_is_silent(segment):
+        return []
+    if duration <= max_seconds:
+        return [(0, total)]
+
+    target_n = max(1, round(target_seconds * sr))
+    max_n = max(target_n, round(max_seconds * sr))
+    min_n = max(1, round(min_seconds * sr))
+    keep_n = max(1, round(keep_seconds * sr))
+    bounds: list[tuple[int, int]] = []
+    pos = 0
+    while pos < total:
+        remaining = total - pos
+        if remaining <= max_n:
+            if remaining >= min_n or remaining >= keep_n:
+                bounds.append((pos, total))
+            elif bounds:
+                prev_start, _prev_end = bounds[-1]
+                if total - prev_start <= max_n:
+                    bounds[-1] = (prev_start, total)
+            break
+
+        end = min(total, pos + target_n)
+        leftover = total - end
+        if 0 < leftover < min_n:
+            if remaining <= max_n:
+                end = total
+            else:
+                end = min(total, pos + max_n)
+                leftover = total - end
+                if 0 < leftover < min_n:
+                    end = max(pos + min_n, total - min_n)
+        bounds.append((pos, end))
+        pos = end
+    return bounds
+
+
+def split_speech_samples(
+    audio_bytes: bytes,
+    *,
+    exclude_start_sample: int | None = None,
+    exclude_end_sample: int | None = None,
+    target_seconds: float = _DATASET_TARGET_SECONDS,
+    max_seconds: float = _DATASET_MAX_SECONDS,
+    min_seconds: float = _DATASET_MIN_SECONDS,
+    keep_seconds: float = _DATASET_KEEP_SECONDS,
+    max_clips: int = _MAX_DATASET_CLIPS,
+) -> list[tuple[bytes, int]]:
+    """Split usable speech into several mastered training clips.
+
+    When `exclude_start_sample` / `exclude_end_sample` are set, that window is
+    omitted so the short zero-shot reference is not duplicated as a long clip.
+    """
+    mono, sr = _decode_master_mono(audio_bytes)
+    total = int(mono.size)
+    regions: list[np.ndarray] = []
+    if exclude_start_sample is None or exclude_end_sample is None:
+        regions.append(mono)
+    else:
+        start = max(0, min(total, exclude_start_sample))
+        end = max(start, min(total, exclude_end_sample))
+        if start > 0:
+            regions.append(mono[:start])
+        if end < total:
+            regions.append(mono[end:])
+
+    clips: list[tuple[bytes, int]] = []
+    for region in regions:
+        for start, end in _window_bounds_for_segment(
+            region,
+            sr,
+            target_seconds=target_seconds,
+            max_seconds=max_seconds,
+            min_seconds=min_seconds,
+            keep_seconds=keep_seconds,
+        ):
+            window = region[start:end]
+            if _segment_is_silent(window):
+                continue
+            clips.append(_master_mono_to_wav(window, sr))
+            if len(clips) >= max_clips:
+                return clips
+    return clips
+
+
+def build_voice_dataset_clips(
+    audio_bytes: bytes,
+    *,
+    max_clips: int = _MAX_DATASET_CLIPS,
+) -> tuple[bytes, int, list[tuple[bytes, int]]]:
+    """Keep a short zero-shot reference and split leftover speech into dataset clips.
+
+    Returns `(reference_wav, reference_duration_ms, dataset_clips)` where clip 0 is
+    the same short reference used for zero-shot cloning.
+    """
+    mono, sr = _decode_master_mono(audio_bytes)
+    start_sample, end_sample = _select_reference_bounds(mono, sr)
+    reference_wav, reference_ms = _master_mono_to_wav(mono[start_sample:end_sample], sr)
+    dataset_clips: list[tuple[bytes, int]] = [(reference_wav, reference_ms)]
+    remaining_slots = max(0, max_clips - 1)
+    if remaining_slots and (end_sample - start_sample) < int(mono.size):
+        dataset_clips.extend(
+            split_speech_samples(
+                audio_bytes,
+                exclude_start_sample=start_sample,
+                exclude_end_sample=end_sample,
+                max_clips=remaining_slots,
+            )
+        )
+    return reference_wav, reference_ms, dataset_clips
 
 
 async def transcribe_reference_clip(

@@ -6,7 +6,7 @@ A cross-platform mobile audiobook creation and playback app that converts PDF an
 ### Core Capabilities
 - **Non-Fiction Mode (`Clean Narration`):** Structured narration with clear section pacing, explicit beat/header pauses, subtle stress on core claims, optional footnote skipping, and optional chapter intro/outro stingers.
 - **Fiction Mode (`Audio Drama` or `Clean Narration`):** Whole-book reading before audio generation, persistent Character Bible and bios, multi-voice acting with natural-language stage directions, automatic voice casting, **Voice Design** for minor characters, user voice overrides, and 3-stem BGM + Ambience + Spot SFX broadcast mixing.
-- **Custom Voice Sandbox & LoRA Training:** Users record or upload 1 clean clip for instant Controllable Cloning, or 5–50 clips to train a lightweight **VoxCPM 2 LoRA** adapter. Uploaded voices are automatically categorized (gender, age, accent, timbre, delivery style) via `Qwen3.8-Omni-Flash`.
+- **Custom Voice Sandbox & LoRA Training:** Users record or upload 1 clean clip for instant Controllable Cloning, or 5–50 clips to train a lightweight **VoxCPM 2 LoRA** adapter. A recording longer than the short zero-shot window keeps one clean ~6s reference clip and splits the remaining usable speech into several dataset samples, each with its own transcript. Uploaded voices are automatically categorized (gender, age, accent, timbre, delivery style) via `Qwen3.8-Omni-Flash`.
 - **Synced Reading Player:** Auto-scrolling bilingual text display synchronized to exact line timestamps, with tap-to-seek, long-press single-line regeneration, and BGM volume/mute controls.
 
 ---
@@ -244,10 +244,10 @@ books/{book_id}/export/book.m4b
 - **Voices:**
   - `GET /v1/voices` (filters: `lang`, `gender`, `age_group`, `model_type`)
   - `POST /v1/voices/presign-upload` → R2 presigned PUT URL
-  - `POST /v1/voices` → registers voice, triggers `Qwen3.8-Omni-Flash` auto-tagging
+  - `POST /v1/voices` → registers voice, triggers `Qwen3.8-Omni-Flash` auto-tagging, stores a short zero-shot `ref.wav`, and writes one dataset clip per usable speech sample split from a long upload
   - `PATCH /v1/voices/{voice_id}` → edit tags/name and the neutral clip `ref_text`
   - Voice responses include `ref_text` from the stored neutral emotion clip so the review sheet can show the auto-transcribed reference text.
-  - `POST /v1/voices/{voice_id}/train-lora` → launches RunPod On-Demand VoxCPM 2 LoRA training job (requires 5–50 uploaded clips)
+  - `POST /v1/voices/{voice_id}/train-lora` → launches RunPod On-Demand VoxCPM 2 LoRA training job (requires 5–50 dataset clips; long leftover uploads are split into samples first)
   - `POST /v1/voices/{voice_id}/preview` → synthesizes 1 test sentence with custom `style_prompt`
 - **Books & Studio:**
   - `POST /v1/books/presign-upload` → R2 presigned PUT URL for PDF/EPUB
@@ -287,7 +287,7 @@ books/{book_id}/export/book.m4b
 - Header with `+ New` pill CTA; horizontal filter chips (`All`, `My Voices`, `LoRA Trained`, `Zero-Shot`, `Cantonese`, `English`, `Mandarin`, `Male`, `Female`, `Young`, `Mature`).
 - Voice cards: avatar waveform ring, name, 1-tap sample play button, status pill (`LoRA Ready`, `Zero-Shot`, `Training 64%...`), and auto-tag pills.
 - **`+ New Voice` Sheet (Streamlined — No Emotion Slicing Required):**
-  1. Record 1 clean 10–30s clip (with multilingual teleprompter + noise meter) or upload 1–50 audio files.
+  1. Record 1 clean 10–30s clip (with multilingual teleprompter + noise meter) or upload 1–50 audio files. A long recording keeps one clean ~6s zero-shot reference and is split into several transcribed training samples when the audio allows it.
   2. Instant editable `Qwen3.8-Omni-Flash` profile chips.
   3. CTA: `Save as Zero-Shot (Ready Now)` or `Train VoxCPM 2 LoRA (~10 min · ~$0.20)` when ≥5 clips are provided.
 - **Voice Detail Sheet:** Editable tags, `"Test Sentence + Style Prompt"` box (e.g., type `whispering nervously` to test Controllable Cloning live), and LoRA training status.

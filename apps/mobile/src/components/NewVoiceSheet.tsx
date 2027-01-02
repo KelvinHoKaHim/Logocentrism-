@@ -239,17 +239,20 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
     if (!created || rest.length === 0) return;
     setBusy(true);
     try {
-      for (let i = 0; i < rest.length; i += 1) {
-        const asset = rest[i];
+      const startIdx = created.dataset_clip_count ?? 1;
+      const extraSlots = Math.max(0, 50 - startIdx);
+      const extras = rest.slice(0, extraSlots);
+      for (let i = 0; i < extras.length; i += 1) {
+        const asset = extras[i];
         await uploadDatasetClip(
           created.id,
-          i + 1,
+          startIdx + i,
           asset.uri,
           asset.name,
           asset.mimeType ?? 'audio/wav',
         );
       }
-      setDatasetClipCount(1 + rest.length);
+      setDatasetClipCount(startIdx + extras.length);
     } catch (err) {
       notify('Extra clips failed', err instanceof Error ? err.message : String(err));
     } finally {
@@ -410,8 +413,9 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
                 >
                   <Text style={[styles.infoText, { color: colors.primaryInk }]}>
                     Upload any voice clip from your library (MP3, M4A, WAV, AAC — voice memos,
-                    podcasts, audiobooks, any topic or length). No script required: we extract the
-                    cleanest 6s speech segment and auto-transcribe it with Qwen3.8-Omni-Flash.
+                    podcasts, audiobooks, any topic or length). No script required: we keep the
+                    cleanest 6s speech segment for zero-shot cloning, split longer recordings into
+                    several training samples, and auto-transcribe each sample with Qwen3.8-Omni-Flash.
                   </Text>
                 </View>
               ) : (
@@ -479,7 +483,7 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
                 <View style={styles.busyBox}>
                   <ActivityIndicator color={colors.brandAccent} />
                   <Text style={[styles.busyText, { color: colors.mutedInk }]}>
-                    Uploading, extracting clean clip & auto-transcribing with Qwen3.8-Omni-Flash…
+                    Uploading, extracting a clean reference, splitting training samples & auto-transcribing…
                   </Text>
                 </View>
               ) : (
@@ -656,8 +660,8 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
               />
 
               <Text style={[styles.helperCaption, { color: colors.mutedInk }]}>
-                {datasetClipCount} dataset clip{datasetClipCount === 1 ? '' : 's'} uploaded.
-                LoRA training unlocks at 5 clips.
+                {datasetClipCount} dataset clip{datasetClipCount === 1 ? '' : 's'} ready.
+                Longer recordings are split into several samples. LoRA training unlocks at 5 clips.
               </Text>
               <View style={styles.actionStack}>
                 <Pressable

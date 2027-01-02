@@ -439,6 +439,11 @@ async def train_voice(
     if not voice.is_starter and voice.user_id != user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
+    if not voice.is_starter:
+        from app.services.lora_dataset import expand_long_dataset_clips
+
+        expand_long_dataset_clips(storage, voice_id)
+
     clip_count = count_voice_dataset_clips(storage, voice_id)
     if clip_count < 5 or clip_count > 50:
         raise HTTPException(
