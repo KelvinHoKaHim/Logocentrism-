@@ -1130,14 +1130,23 @@ async def run_chapter_render_job(
 
     lines_total = len(script_lines)
     lines_done = 0
+
+    def _display_line_index() -> int | None:
+        """Show the earliest unfinished line so concurrent progress never jumps backward."""
+        for sl in script_lines:
+            if not sl.clip_r2_key:
+                return int(sl.line_index)
+        if script_lines:
+            return int(script_lines[-1].line_index)
+        return None
+
     if book is not None:
         book.status = "rendering"
-        first_line_index = script_lines[0].line_index if script_lines else None
         await publish_book_render_progress(
             session,
             book,
             chapter=chapter,
-            current_line_index=first_line_index,
+            current_line_index=_display_line_index(),
             lines_done=0,
             lines_total=lines_total,
             phase="synthesizing",
@@ -1176,7 +1185,7 @@ async def run_chapter_render_job(
                 session,
                 book,
                 chapter=chapter,
-                current_line_index=prepared.line_index,
+                current_line_index=_display_line_index(),
                 lines_done=lines_done,
                 lines_total=lines_total,
                 phase="synthesizing",
@@ -1185,16 +1194,6 @@ async def run_chapter_render_job(
             await _persist_progress(session)
 
     for prepared in prepared_lines:
-        if book is not None:
-            await publish_book_render_progress(
-                session,
-                book,
-                chapter=chapter,
-                current_line_index=prepared.line_index,
-                lines_done=lines_done,
-                lines_total=lines_total,
-                phase="synthesizing",
-            )
         if await _existing_line_clip_reusable(prepared, storage):
             await _record_finished_clip(prepared)
             continue

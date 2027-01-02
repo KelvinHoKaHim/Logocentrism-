@@ -21,6 +21,7 @@ from app.main import create_app
 from app.services.storage import LocalDiskStorageBackend
 from app.services.tts.base import VoiceConfig
 from app.services.tts.mock_provider import MockTTSProvider
+from app.tasks import pipeline
 from app.tasks.pipeline import (
     get_storage_dep,
     get_tts_provider_dep,
@@ -320,6 +321,125 @@ async def test_concurrency_limit_is_capped(tmp_path: Path) -> None:
             await session.commit()
         assert probe.max_in_flight == 2
         rows = await _chapter_rows(session_factory, chapter_id)
+        assert all(row.clip_r2_key for row in rows)
+    finally:
+        await engine.dispose()
+
+
+class _LaterLinesFinishFirstTTS(_ProbeTTSProvider):
+    """Make later chapter lines finish first so progress cannot follow completion order."""
+
+    def __init__(self) -> None:
+        super().__init__(delay_s=0.05)
+        self._started = 0
+
+    async def synthesize_line(
+        self,
+        text: str,
+        lang: str,
+        voice_config: VoiceConfig,
+        style_prompt: str,
+        emotion_slot: str | None = None,
+        speed_factor: float = 1.0,
+    ) -> bytes:
+        async with self._lock:
+            order = self._started
+            self._started += 1
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            self.started_texts.append(text)
+            self.calls.append((text, lang, style_prompt, emotion_slot, float(speed_factor)))
+        try:
+            await asyncio.sleep(0.18 - (0.03 * order))
+            return await MockTTSProvider.synthesize_line(
+                self,
+                text,
+                lang,
+                voice_config,
+                style_prompt,
+                emotion_slot=emotion_slot,
+                speed_factor=speed_factor,
+            )
+        finally:
+            async with self._lock:
+                self.in_flight -= 1
+                self.finished_texts.append(text)
+
+
+@pytest.mark.asyncio
+async def test_render_progress_line_does_not_jump_ahead_or_backward(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lines = [
+        "First line stays in front of the concurrent queue.",
+        "Second line can finish after later work starts.",
+        "Third line is still early in the chapter.",
+        "Fourth line should not become the displayed position yet.",
+        "Fifth line should not become the displayed position yet.",
+        "Last line must not appear before earlier lines finish.",
+    ]
+    db_path = tmp_path / "progress-order.db"
+    engine = create_db_engine(f"sqlite+aiosqlite:///{db_path}")
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    storage = LocalDiskStorageBackend(tmp_path / "r2")
+    settings = Settings(
+        tts_provider="mock",
+        storage_mode="local",
+        llm_mode="mock",
+        render_line_concurrency=3,
+    )
+    snapshots: list[dict[str, object]] = []
+    original_publish = pipeline.publish_book_render_progress
+
+    async def _capture_progress(*args: object, **kwargs: object) -> dict[str, object]:
+        payload = await original_publish(*args, **kwargs)
+        snapshots.append(dict(payload))
+        return payload
+
+    monkeypatch.setattr(pipeline, "publish_book_render_progress", _capture_progress)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        _book_id, chapter_id = await _seed_chapter(session_factory, lines)
+        probe = _LaterLinesFinishFirstTTS()
+        async with session_factory() as session:
+            await run_chapter_render_job(
+                session,
+                chapter_id=chapter_id,
+                storage=storage,
+                tts_provider=probe,
+                settings=settings,
+            )
+            await session.commit()
+
+        synthesizing = [
+            snap
+            for snap in snapshots
+            if snap.get("phase") == "synthesizing" and "current_line_index" in snap
+        ]
+        assert synthesizing, "Render never published synthesizing progress."
+        indexes = [int(snap["current_line_index"]) for snap in synthesizing]
+        last_index = len(lines) - 1
+        assert indexes[0] == 0
+        assert all(later >= earlier for earlier, later in zip(indexes, indexes[1:], strict=False))
+        for snap in synthesizing:
+            current = int(snap["current_line_index"])
+            done = int(snap.get("lines_done") or 0)
+            if done == 0:
+                assert current == 0, (
+                    "Displayed current line jumped ahead before any clip finished: "
+                    f"{current} with lines_done={done}."
+                )
+            if current == last_index:
+                assert done >= last_index, (
+                    "Displayed current line reached the last line before earlier work finished: "
+                    f"lines_done={done}."
+                )
+        assert probe.max_in_flight >= 2
+        assert probe.finished_texts[0] != lines[0]
+        rows = await _chapter_rows(session_factory, chapter_id)
+        assert [row.line_index for row in rows] == list(range(len(lines)))
         assert all(row.clip_r2_key for row in rows)
     finally:
         await engine.dispose()
