@@ -8,7 +8,7 @@ import math
 import subprocess
 import tempfile
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -28,6 +28,8 @@ from app.services.storage import (
     book_m4b_key,
     chapter_audio_key,
     chapter_bgm_key,
+    chapter_mix_batch_key,
+    chapter_mix_batch_prefix,
     chapter_sync_key,
 )
 
@@ -393,135 +395,78 @@ def mix_chapter_pcm(
     lines: Sequence[StitchLineInput],
     sample_rate: int = MASTER_SAMPLE_RATE,
     soundscape_mode: str = "clean",
+    batch_line_count: int | None = None,
 ) -> tuple[np.ndarray, ChapterSyncManifest, np.ndarray | None]:
     """Concatenate normalized PCM lines + room tone; mix drama stems when enabled.
 
+    Mixes in line batches so a long chapter never keeps every finished block in RAM.
     Returns mixed PCM, the zero-drift sync manifest, and the BGM/ambience stem (or None).
     """
-    voice_segments: list[np.ndarray] = []
-    sfx_timeline: list[tuple[int, np.ndarray, float]] = []
-    bgm_regions: list[_BedRegion] = []
-    manifest_lines: list[SyncManifestLine] = []
-    cursor_samples = 0
-    voice_mask: list[np.ndarray] = []
-    wav_cache: dict[bytes, np.ndarray] = {}
+    from app.services.chapter_mix import MIX_BATCH_LINE_COUNT, mix_chapter_pcm_batched
 
-    for line in sorted(lines, key=lambda ln: ln.line_index):
-        normalized = normalize_wav_ebu_r128(line.wav_bytes, sample_rate=sample_rate)
-        pause_ms = line.pause_after_ms
-        sfx_pcm: np.ndarray | None = None
-        sfx_timing = "after"
-        if soundscape_mode == "audio_drama" and line.sfx_wav_bytes:
-            sfx_pcm = _decode_wav_to_sr(line.sfx_wav_bytes, sample_rate)
-            cue = line.sfx_cue or {}
-            sfx_timing = str(cue.get("timing") or "after")
-            if sfx_timing in {"before", "after"}:
-                sfx_ms = round(sfx_pcm.size * 1000 / sample_rate)
-                pause_ms = max(pause_ms, sfx_ms)
-
-        start_ms = round(cursor_samples * 1000 / sample_rate)
-        clip_samples = int(normalized.size)
-        end_ms = round((cursor_samples + clip_samples) * 1000 / sample_rate)
-
-        voice_segments.append(normalized)
-        voice_mask.append(np.ones(clip_samples, dtype=np.float32))
-        cursor_samples += clip_samples
-        voice_start = cursor_samples - clip_samples
-
-        if pause_ms > 0:
-            room_tone = generate_room_tone_samples(
-                pause_ms,
-                sample_rate=sample_rate,
-                seed=line.line_index,
-            )
-            voice_segments.append(room_tone)
-            voice_mask.append(np.zeros(int(room_tone.size), dtype=np.float32))
-            cursor_samples += int(room_tone.size)
-
-        if sfx_pcm is not None:
-            gain = 10.0 ** (SFX_UNDER_DB / 20.0) if sfx_timing == "under" else 0.35
-            if sfx_timing == "before":
-                sfx_at = voice_start - int(sfx_pcm.size)
-            elif sfx_timing == "under":
-                sfx_at = voice_start
-            else:
-                sfx_at = voice_start + clip_samples
-            sfx_timeline.append((max(0, sfx_at), sfx_pcm, gain))
-
-        bgm_src: np.ndarray | None = None
-        amb_src: np.ndarray | None = None
-        bgm_key: bytes | None = None
-        amb_key: bytes | None = None
-        if soundscape_mode == "audio_drama":
-            bgm_src, bgm_key = _decode_wav_cached(wav_cache, line.bgm_wav_bytes, sample_rate)
-            amb_src, amb_key = _decode_wav_cached(wav_cache, line.ambience_wav_bytes, sample_rate)
-        bgm_regions.append(
-            _BedRegion(
-                start=voice_start,
-                end=cursor_samples,
-                bgm=bgm_src,
-                amb=amb_src,
-                bgm_key=bgm_key,
-                amb_key=amb_key,
-            )
-        )
-
-        manifest_lines.append(
-            SyncManifestLine(
-                line_id=line.line_id,
-                line_index=line.line_index,
-                character_id=line.character_id,
-                speaker_name=line.speaker_name,
-                is_narrator=line.is_narrator,
-                accent_color_idx=line.accent_color_idx,
-                style_prompt=line.style_prompt,
-                display_text=line.display_text,
-                start_ms=start_ms,
-                end_ms=end_ms,
-                sfx_cue=line.sfx_cue,
-            )
-        )
-
-    if voice_segments:
-        voice_pcm = np.concatenate(voice_segments)
-        speaking = np.concatenate(voice_mask)
-    else:
-        voice_pcm = generate_room_tone_samples(250, sample_rate=sample_rate, seed=0)
-        speaking = np.zeros(int(voice_pcm.size), dtype=np.float32)
-        cursor_samples = int(voice_pcm.size)
-    voice_segments.clear()
-    voice_mask.clear()
-
-    mixed = voice_pcm
-    bgm_stem: np.ndarray | None = None
-    if soundscape_mode == "audio_drama":
-        bgm_stem = _build_continuous_bed(bgm_regions, mixed.size, sample_rate)
-        bgm_stem = _underscore_presence(bgm_stem, sample_rate)
-        bgm_stem = _match_bed_under_voice(bgm_stem, voice_pcm, speaking)
-        swell = 10.0 ** (BGM_PAUSE_SWELL_DB / 20.0)
-        envelope = np.where(speaking > 0.5, 1.0, swell).astype(np.float32)
-        bgm_stem *= _smooth_gain_envelope(envelope, sample_rate)
-        mixed += bgm_stem
-        for at, sfx_pcm, gain in sfx_timeline:
-            end = min(mixed.size, at + sfx_pcm.size)
-            sl = sfx_pcm[: end - at] * gain
-            mixed[at:end] += sl
-
-        peak = float(np.max(np.abs(mixed))) if mixed.size else 0.0
-        ceiling = 10.0 ** (CEILING_DBTP / 20.0)
-        if peak > ceiling:
-            mixed *= ceiling / peak
-            bgm_stem *= ceiling / peak
-
-    duration_ms = round(cursor_samples * 1000 / sample_rate)
-    manifest = ChapterSyncManifest(
+    return mix_chapter_pcm_batched(
         chapter_id=chapter_id,
         chapter_index=chapter_index,
-        duration_ms=duration_ms,
+        lines=lines,
+        sample_rate=sample_rate,
         soundscape_mode=soundscape_mode,
-        lines=manifest_lines,
+        batch_line_count=batch_line_count or MIX_BATCH_LINE_COUNT,
     )
-    return mixed, manifest, bgm_stem
+
+
+def _encode_wav_files_to_m4a(
+    wav_paths: Sequence[Path],
+    *,
+    sample_rate: int = MASTER_SAMPLE_RATE,
+    bitrate: str = AAC_BITRATE,
+) -> bytes:
+    """Concatenate saved batch WAVs on disk and encode once to AAC without a full PCM buffer."""
+    if not wav_paths:
+        return _encode_pcm_to_m4a(
+            generate_room_tone_samples(250, sample_rate=sample_rate, seed=0),
+            sample_rate=sample_rate,
+            bitrate=bitrate,
+        )
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        concat_file = tmp / "concat.txt"
+        concat_file.write_text(
+            "".join(f"file '{path.as_posix()}'\n" for path in wav_paths),
+            encoding="utf-8",
+        )
+        m4a_path = tmp / "master.m4a"
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(concat_file),
+                "-c:a",
+                "aac",
+                "-b:a",
+                bitrate,
+                "-ac",
+                "1",
+                "-ar",
+                str(sample_rate),
+                "-movflags",
+                "+faststart",
+                str(m4a_path),
+            ],
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0 or not m4a_path.is_file():
+            stderr = proc.stderr.decode("utf-8", errors="replace")
+            raise RuntimeError(f"ffmpeg AAC encoding failed: {stderr}")
+        return m4a_path.read_bytes()
 
 
 def master_chapter_audio(
@@ -531,19 +476,33 @@ def master_chapter_audio(
     lines: Sequence[StitchLineInput],
     sample_rate: int = MASTER_SAMPLE_RATE,
     soundscape_mode: str = "clean",
+    batch_line_count: int | None = None,
+    on_batch_saved: Callable[[int, int], None] | None = None,
+    persist_batch: Callable[[int, str, bytes], None] | None = None,
+    line_wav_loader: Callable[[StitchLineInput], bytes] | None = None,
+    keep_line_wavs: bool = True,
 ) -> tuple[bytes, ChapterSyncManifest, bytes | None]:
-    """Concatenate normalized PCM lines + room tone; mix drama stems when enabled."""
-    mixed, manifest, bgm_stem = mix_chapter_pcm(
-        chapter_id=chapter_id,
-        chapter_index=chapter_index,
-        lines=lines,
-        sample_rate=sample_rate,
-        soundscape_mode=soundscape_mode,
-    )
-    m4a_bytes = _encode_pcm_to_m4a(mixed, sample_rate=sample_rate)
-    bgm_m4a: bytes | None = None
-    if bgm_stem is not None:
-        bgm_m4a = _encode_pcm_to_m4a(bgm_stem, sample_rate=sample_rate)
+    """Mix a chapter in line batches, saving each finished block before the next."""
+    from app.services.chapter_mix import MIX_BATCH_LINE_COUNT, mix_chapter_to_batch_wavs
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        mixed_paths, bgm_paths, manifest = mix_chapter_to_batch_wavs(
+            chapter_id=chapter_id,
+            chapter_index=chapter_index,
+            lines=lines,
+            output_dir=Path(tmpdir),
+            sample_rate=sample_rate,
+            soundscape_mode=soundscape_mode,
+            batch_line_count=batch_line_count or MIX_BATCH_LINE_COUNT,
+            on_batch_saved=on_batch_saved,
+            persist_batch=persist_batch,
+            line_wav_loader=line_wav_loader,
+            keep_line_wavs=keep_line_wavs,
+        )
+        m4a_bytes = _encode_wav_files_to_m4a(mixed_paths, sample_rate=sample_rate)
+        bgm_m4a: bytes | None = None
+        if bgm_paths:
+            bgm_m4a = _encode_wav_files_to_m4a(bgm_paths, sample_rate=sample_rate)
     return m4a_bytes, manifest, bgm_m4a
 
 
@@ -586,7 +545,6 @@ async def re_stitch_chapter(
                 next_idx += 1
             color_idx = accent_map[char.id]
 
-        wav_bytes = await run_blocking(storage.get_bytes, sl.clip_r2_key)
         stitch_inputs.append(
             StitchLineInput(
                 line_id=sl.id,
@@ -598,7 +556,7 @@ async def re_stitch_chapter(
                 style_prompt=sl.style_prompt,
                 display_text=sl.display_text,
                 pause_after_ms=sl.pause_after_ms,
-                wav_bytes=wav_bytes,
+                wav_bytes=b"",
                 scene_bgm_mood=sl.scene_bgm_mood,
                 scene_ambience=sl.scene_ambience,
                 sfx_cue=sl.sfx_cue_json,
@@ -645,13 +603,42 @@ async def re_stitch_chapter(
             if sfx_asset is not None:
                 item.sfx_wav_bytes = await _cached_wav(sfx_asset.r2_wav_key)
 
-    m4a_bytes, manifest, bgm_m4a = await run_blocking(
-        master_chapter_audio,
-        chapter_id=chapter.id,
-        chapter_index=chapter.chapter_index,
-        lines=stitch_inputs,
-        soundscape_mode=soundscape_mode,
-    )
+    clip_key_by_line_id = {sl.id: sl.clip_r2_key for sl in script_lines if sl.clip_r2_key}
+
+    def _load_line_wav(item: StitchLineInput) -> bytes:
+        key = clip_key_by_line_id.get(item.line_id)
+        if not key:
+            raise ValueError(f"Line {item.line_index} in chapter {chapter_id} has no clip_r2_key.")
+        return storage.get_bytes(key)
+
+    mix_prefix = chapter_mix_batch_prefix(chapter.book_id, chapter.chapter_index)
+
+    def _persist_batch(batch_index: int, stem: str, data: bytes) -> None:
+        storage.put_bytes(
+            chapter_mix_batch_key(
+                chapter.book_id,
+                chapter.chapter_index,
+                batch_index,
+                stem=stem,
+            ),
+            data,
+            content_type="audio/wav",
+        )
+
+    try:
+        m4a_bytes, manifest, bgm_m4a = await run_blocking(
+            master_chapter_audio,
+            chapter_id=chapter.id,
+            chapter_index=chapter.chapter_index,
+            lines=stitch_inputs,
+            soundscape_mode=soundscape_mode,
+            persist_batch=_persist_batch,
+            line_wav_loader=_load_line_wav,
+            keep_line_wavs=False,
+        )
+    finally:
+        for key in storage.list_keys_with_prefix(mix_prefix):
+            storage.delete_object(key)
 
     audio_key = chapter_audio_key(chapter.book_id, chapter.chapter_index)
     sync_key = chapter_sync_key(chapter.book_id, chapter.chapter_index)

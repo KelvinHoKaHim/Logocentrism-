@@ -129,6 +129,28 @@ def chapter_sync_key(book_id: uuid.UUID | str, chapter_index: int) -> str:
     return _validate_key(f"books/{book_id}/chapters/ch_{chapter_index:03d}_sync.json")
 
 
+def chapter_mix_batch_prefix(book_id: uuid.UUID | str, chapter_index: int) -> str:
+    """Scratch prefix for in-progress chapter mix batches. Deleted after assembly."""
+    if chapter_index < 0:
+        raise ValueError("chapter_index must be >= 0.")
+    return _validate_key(f"books/{book_id}/chapters/ch_{chapter_index:03d}_mix")
+
+
+def chapter_mix_batch_key(
+    book_id: uuid.UUID | str,
+    chapter_index: int,
+    batch_index: int,
+    *,
+    stem: str = "mix",
+) -> str:
+    if batch_index < 0:
+        raise ValueError("batch_index must be >= 0.")
+    if stem not in {"mix", "bgm", "voice"}:
+        raise ValueError(f"Unsupported mix batch stem: {stem!r}")
+    prefix = chapter_mix_batch_prefix(book_id, chapter_index)
+    return _validate_key(f"{prefix}/{stem}_{batch_index:03d}.wav")
+
+
 def book_m4b_key(book_id: uuid.UUID | str) -> str:
     return _validate_key(f"books/{book_id}/export/book.m4b")
 

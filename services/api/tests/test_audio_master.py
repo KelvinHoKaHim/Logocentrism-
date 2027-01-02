@@ -29,8 +29,9 @@ from app.services.audio_master import (
     normalize_wav_ebu_r128,
     re_stitch_chapter,
 )
+from app.services.chapter_mix import MIX_BATCH_LINE_COUNT
 from app.services.sound_vault import generate_placeholder_wav
-from app.services.storage import LocalDiskStorageBackend
+from app.services.storage import LocalDiskStorageBackend, chapter_mix_batch_prefix
 from app.services.tts import MockTTSProvider, VoiceConfig
 from app.tasks.pipeline import run_chapter_render_job
 
@@ -574,5 +575,171 @@ async def test_chapter_render_commits_clips_before_restitch(
             assert len(rows) == 3
             assert all(row.clip_r2_key for row in rows)
             assert all(storage.object_exists(row.clip_r2_key or "") for row in rows)
+    finally:
+        await engine.dispose()
+
+
+def test_batched_mix_keeps_bgm_and_timestamps_continuous_across_batches() -> None:
+    bgm_bytes, bgm_src = _unique_bed_wav(seconds=10.0, seed=11)
+    lines = [
+        StitchLineInput(
+            line_id=uuid.uuid4(),
+            line_index=idx,
+            display_text=f"Batch line {idx}",
+            pause_after_ms=220,
+            wav_bytes=_tone_wav(seconds=0.55, hz=200.0 + idx * 12.0, amp=0.4),
+            scene_bgm_mood="noir_tension",
+            bgm_wav_bytes=bgm_bytes,
+        )
+        for idx in range(8)
+    ]
+    mixed_small, manifest_small, bgm_small = mix_chapter_pcm(
+        chapter_id=uuid.uuid4(),
+        chapter_index=0,
+        lines=lines,
+        soundscape_mode="audio_drama",
+        batch_line_count=2,
+    )
+    mixed_large, manifest_large, bgm_large = mix_chapter_pcm(
+        chapter_id=manifest_small.chapter_id,
+        chapter_index=0,
+        lines=lines,
+        soundscape_mode="audio_drama",
+        batch_line_count=MIX_BATCH_LINE_COUNT,
+    )
+    assert bgm_small is not None and bgm_large is not None
+    assert mixed_small.size == mixed_large.size
+    assert [line.start_ms for line in manifest_small.lines] == [
+        line.start_ms for line in manifest_large.lines
+    ]
+    assert [line.end_ms for line in manifest_small.lines] == [
+        line.end_ms for line in manifest_large.lines
+    ]
+    assert float(np.max(np.abs(mixed_small - mixed_large))) < 1e-5
+    assert float(np.max(np.abs(bgm_small - bgm_large))) < 1e-5
+
+    sr = MASTER_SAMPLE_RATE
+    # Line 2 starts the second 2-line batch; music must continue rather than restart.
+    boundary = round(manifest_small.lines[2].start_ms * sr / 1000)
+    window = 2048
+    interior = boundary + int(0.15 * sr)
+    bed_win = bgm_small[interior : interior + window]
+    continued = bgm_src[interior : interior + window]
+    restarted = bgm_src[:window]
+    assert _corr(bed_win, continued) > 0.95
+    assert _corr(bed_win, restarted) < 0.35
+
+
+def test_master_chapter_audio_saves_each_batch_before_the_next() -> None:
+    saved: list[tuple[int, int]] = []
+    persisted: list[tuple[int, str]] = []
+
+    def _on_saved(batch_index: int, batch_total: int) -> None:
+        saved.append((batch_index, batch_total))
+        assert persisted[-1][0] == batch_index
+
+    def _persist(batch_index: int, stem: str, data: bytes) -> None:
+        assert data[:4] == b"RIFF"
+        if batch_index > 0:
+            assert (batch_index - 1, "mix") in persisted
+        persisted.append((batch_index, stem))
+
+    voice = _pcm_wav_bytes(0.3)
+    bgm = generate_placeholder_wav(duration_ms=8000, seed=4)
+    lines = [
+        StitchLineInput(
+            line_id=uuid.uuid4(),
+            line_index=idx,
+            display_text=f"Save line {idx}",
+            wav_bytes=voice,
+            pause_after_ms=80,
+            scene_bgm_mood="noir_tension",
+            bgm_wav_bytes=bgm,
+        )
+        for idx in range(7)
+    ]
+    m4a, manifest, bgm_m4a = master_chapter_audio(
+        chapter_id=uuid.uuid4(),
+        chapter_index=0,
+        lines=lines,
+        soundscape_mode="audio_drama",
+        batch_line_count=3,
+        on_batch_saved=_on_saved,
+        persist_batch=_persist,
+    )
+    assert saved == [(0, 3), (1, 3), (2, 3)]
+    assert persisted[:2] == [(0, "mix"), (0, "bgm")]
+    assert (2, "mix") in persisted
+    assert len(manifest.lines) == 7
+    assert manifest.lines[3].start_ms > manifest.lines[2].end_ms
+    assert len(m4a) > 500
+    assert bgm_m4a is not None and len(bgm_m4a) > 500
+
+
+async def test_re_stitch_releases_line_wavs_and_clears_mix_batches(tmp_path: Path) -> None:
+    storage = LocalDiskStorageBackend(tmp_path / "r2")
+    tts = MockTTSProvider()
+    voice = VoiceConfig(voice_id=uuid.uuid4(), name="Test Narrator")
+    engine = create_db_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            book = Book(
+                user_id=uuid.uuid4(),
+                title="Batched Mix",
+                source_r2_key="uploads/u/b/source.epub",
+                source_format="epub",
+                mode="fiction",
+                soundscape_mode="audio_drama",
+                primary_lang="en",
+            )
+            session.add(book)
+            await session.flush()
+            narrator = Character(
+                book_id=book.id,
+                canonical_name="Narrator",
+                is_narrator=True,
+                line_count=6,
+            )
+            chapter = Chapter(book_id=book.id, chapter_index=0, title="Chapter 1")
+            session.add_all([narrator, chapter])
+            await session.flush()
+            for idx in range(6):
+                text = f"Release line {idx}."
+                clip = await tts.synthesize_cached(
+                    text, "en", voice, "(calm, measured, natural)", storage
+                )
+                session.add(
+                    ScriptLine(
+                        chapter_id=chapter.id,
+                        line_index=idx,
+                        display_text=text,
+                        spoken_text=text,
+                        lang_hint="en",
+                        character_id=narrator.id,
+                        style_prompt="(calm, measured, natural)",
+                        pause_after_ms=160,
+                        scene_bgm_mood="noir_tension",
+                        clip_hash=clip.clip_hash,
+                        clip_r2_key=clip.r2_key,
+                    )
+                )
+            await session.commit()
+            storage.put_bytes(
+                "sound_vault/bgm/noir_tension.wav",
+                generate_placeholder_wav(duration_ms=8000, seed=1, asset_type="bgm"),
+                content_type="audio/wav",
+            )
+            manifest = await re_stitch_chapter(session, chapter.id, storage)
+            await session.commit()
+            assert len(manifest.lines) == 6
+            leftover = storage.list_keys_with_prefix(
+                chapter_mix_batch_prefix(book.id, chapter.chapter_index)
+            )
+            assert leftover == []
+            assert chapter.audio_r2_key
+            assert storage.object_exists(chapter.audio_r2_key)
     finally:
         await engine.dispose()
