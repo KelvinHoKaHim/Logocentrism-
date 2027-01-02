@@ -45,6 +45,7 @@ from app.services.guardrails import (
     estimate_book_cost,
     get_daily_user_usage,
 )
+from app.services.offload import run_blocking
 from app.services.storage import StorageBackend, upload_source_key
 from app.services.tts import TTSProvider
 from app.tasks.arq_client import enqueue_arq_job
@@ -146,13 +147,13 @@ async def create_book(
     storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> BookResponse:
-    if not storage.object_exists(body.source_r2_key):
+    if not await run_blocking(storage.object_exists, body.source_r2_key):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Source document not found at key: {body.source_r2_key}",
         )
 
-    source_bytes = storage.get_bytes(body.source_r2_key)
+    source_bytes = await run_blocking(storage.get_bytes, body.source_r2_key)
     approx_tokens = max(200, len(source_bytes) // 4)
     await enforce_daily_token_limit(
         session,
@@ -303,11 +304,20 @@ async def get_book(
             )
         if book.user_id != user_id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
-    lookup_done = bool((book.settings_json or {}).get("catalog_lookup_done"))
+    settings_json = book.settings_json or {}
+    lookup_done = bool(settings_json.get("catalog_lookup_done"))
+    embedded_checked = bool(settings_json.get("embedded_metadata_checked"))
+    directing_in_flight = book.status in {"uploaded", "parsing", "directing"}
     needs_metadata = (not book.description) or not (
-        book.cover_r2_key and storage.object_exists(book.cover_r2_key)
+        book.cover_r2_key and await run_blocking(storage.object_exists, book.cover_r2_key)
     )
-    if needs_metadata and not lookup_done:
+    catalog_pending = settings.catalog_lookup_enabled and not lookup_done
+    # Directing already extracts metadata; polling GET must not re-parse the source.
+    if (
+        needs_metadata
+        and not directing_in_flight
+        and (not embedded_checked or catalog_pending)
+    ):
         await enrich_book_metadata(book, storage=storage, settings=settings)
         await session.commit()
         await session.refresh(book)

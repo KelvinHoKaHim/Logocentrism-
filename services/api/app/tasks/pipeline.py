@@ -32,6 +32,7 @@ from app.services.director.soundscape import (
     persisted_audio_drama_scene_tags,
 )
 from app.services.guardrails import estimate_book_cost
+from app.services.offload import run_blocking
 from app.services.parsers.epub_parser import parse_epub
 from app.services.parsers.pdf_parser import parse_pdf
 from app.services.qwen_client import QwenClient
@@ -543,14 +544,14 @@ async def run_book_direct_job(
         book.progress_json = {"stage": "parsing", "chapters_done": 0, "chapters_total": 0}
         await _persist_progress(session)
 
-        source_bytes = storage.get_bytes(book.source_r2_key)
+        source_bytes = await run_blocking(storage.get_bytes, book.source_r2_key)
         footnote_mode: Literal["skip", "inline"] = (
             "inline" if book.settings_json.get("footnote_mode") == "inline" else "skip"
         )
         if book.source_format == "epub":
-            parsed = parse_epub(source_bytes, footnote_mode=footnote_mode)
+            parsed = await run_blocking(parse_epub, source_bytes, footnote_mode=footnote_mode)
         else:
-            parsed = parse_pdf(source_bytes, footnote_mode=footnote_mode)
+            parsed = await run_blocking(parse_pdf, source_bytes, footnote_mode=footnote_mode)
 
         await enrich_book_metadata(
             book,
@@ -598,7 +599,8 @@ async def run_book_direct_job(
             session.add(ch)
             await session.flush()
             chapters_by_idx[parsed_ch.chapter_index] = ch
-            presplit_by_idx[parsed_ch.chapter_index] = split_chapter_into_lines(
+            presplit_by_idx[parsed_ch.chapter_index] = await run_blocking(
+                split_chapter_into_lines,
                 parsed_ch.paragraphs or parsed_ch.text,
                 primary_lang=primary_lang,
                 pronunciation_rules=rule_items,
@@ -688,6 +690,9 @@ async def run_book_direct_job(
                     )
                     kept_index += 1
                     total_lines += 1
+                    if kept_index % 100 == 0:
+                        await session.flush()
+                        await _persist_progress(session)
                 ch.status = "directed"
                 directed_lines_done += len(lines)
                 await publish_book_direct_progress(
@@ -711,7 +716,7 @@ async def run_book_direct_job(
                 (idx, chapters_by_idx[idx].title, presplit_by_idx[idx])
                 for idx in sorted(chapters_by_idx)
             ]
-            live_ambience = available_ambience_tags(storage)
+            live_ambience = await run_blocking(available_ambience_tags, storage)
 
             async def _on_fiction_progress(update: dict[str, Any]) -> None:
                 await publish_book_direct_progress(session, book, update)
@@ -775,6 +780,9 @@ async def run_book_direct_job(
                             ),
                         )
                     )
+                    if d.line_index > 0 and d.line_index % 100 == 0:
+                        await session.flush()
+                        await _persist_progress(session)
                 co_seq_list.append(ch_char_seq)
                 ch.status = "directed"
 
