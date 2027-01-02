@@ -67,12 +67,18 @@ def create_app() -> FastAPI:
             1,
         )
 
+        legal_aliases = {
+            "privacy": "privacy.html",
+            "terms": "terms.html",
+        }
+
         @application.get("/{full_path:path}", include_in_schema=False)
         async def serve_spa(full_path: str) -> Response:
             if full_path == "v1" or full_path.startswith("v1/"):
                 raise HTTPException(status_code=404, detail="Not Found")
             if full_path:
-                candidate = (dist_dir / full_path).resolve()
+                relative = legal_aliases.get(full_path, full_path)
+                candidate = (dist_dir / relative).resolve()
                 if candidate.is_relative_to(dist_dir) and candidate.is_file():
                     return FileResponse(candidate)
             return HTMLResponse(index_html)
