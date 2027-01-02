@@ -37,7 +37,7 @@ from app.schemas.api import (
     ScriptLineResponse,
     UpdateCharacterVoiceRequest,
 )
-from app.services.book_delete import can_delete_book, delete_owned_book
+from app.services.book_delete import can_delete_book, delete_owned_book, is_protected_sample_book
 from app.services.book_metadata import enrich_book_metadata
 from app.services.book_processing import BookProcessingStopped
 from app.services.guardrails import (
@@ -45,6 +45,7 @@ from app.services.guardrails import (
     enforce_daily_token_limit,
     estimate_book_cost,
     get_daily_user_usage,
+    record_user_usage,
 )
 from app.services.offload import run_blocking
 from app.services.storage import StorageBackend, upload_source_key
@@ -52,9 +53,11 @@ from app.services.tts import TTSProvider
 from app.tasks.arq_client import enqueue_arq_job
 from app.tasks.inline_jobs import schedule_inline_book_direct
 from app.tasks.pipeline import (
+    character_has_rendered_audio,
     get_storage_dep,
     get_tts_provider_dep,
     run_book_render_job,
+    run_character_recast_job,
 )
 
 router = APIRouter(prefix="/v1/books", tags=["books"])
@@ -423,17 +426,27 @@ async def update_character_voice(
     body: UpdateCharacterVoiceRequest,
     user_id: uuid.UUID = Depends(get_current_user_id),  # noqa: B008
     session: AsyncSession = Depends(get_db_session),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_dep),  # noqa: B008
+    tts_provider: TTSProvider = Depends(get_tts_provider_dep),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> CharacterCastItemResponse:
     book = await session.get(Book, book_id)
     if book is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
     if book.user_id != user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
+    if is_protected_sample_book(book):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Shared sample books cannot be recast.",
+        )
 
     char = await session.get(Character, char_id)
     if char is None or char.book_id != book_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Character not found.")
 
+    previous_voice_id = char.assigned_voice_id
+    previous_design = char.voice_design_prompt
     voice_name = None
     if body.assigned_voice_id is not None:
         voice = await session.get(Voice, body.assigned_voice_id)
@@ -447,8 +460,37 @@ async def update_character_voice(
         if body.assigned_voice_id is None:
             char.assigned_voice_id = None
             char.match_reason = body.match_reason or "Auto Voice Design."
+
+    assignment_changed = (
+        char.assigned_voice_id != previous_voice_id
+        or char.voice_design_prompt != previous_design
+    )
+    await session.flush()
+    if assignment_changed and await character_has_rendered_audio(session, character_id=char.id):
+        line_count = int(char.line_count or 0)
+        est_gpu_s = max(1.0, line_count * 3.5 / 15.0)
+        await enforce_daily_gpu_limit(session, user_id, settings, requested_gpu_seconds=est_gpu_s)
+        try:
+            await run_character_recast_job(
+                session,
+                character_id=char.id,
+                storage=storage,
+                tts_provider=tts_provider,
+                settings=settings,
+            )
+        except BookProcessingStopped:
+            await session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Book not found.",
+            ) from None
+        record_user_usage(user_id, gpu_seconds=est_gpu_s)
+
     await session.commit()
     await session.refresh(char)
+    if voice_name is None and char.assigned_voice_id is not None:
+        assigned = await session.get(Voice, char.assigned_voice_id)
+        voice_name = assigned.name if assigned is not None else None
 
     return CharacterCastItemResponse(
         id=char.id,

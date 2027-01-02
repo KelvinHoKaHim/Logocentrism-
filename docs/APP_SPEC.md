@@ -6,7 +6,7 @@ A cross-platform mobile audiobook creation and playback app that converts PDF an
 ### Core Capabilities
 - **Non-Fiction Mode (`Clean Narration`):** Structured narration with clear section pacing, explicit beat/header pauses, subtle stress on core claims, optional footnote skipping, and optional chapter intro/outro stingers.
 - **Fiction Mode (`Audio Drama` or `Clean Narration`):** Whole-book reading before audio generation, persistent Character Bible and bios, multi-voice acting with natural-language stage directions, automatic voice casting, **Voice Design** for minor characters, user voice overrides, and 3-stem BGM + Ambience + Spot SFX broadcast mixing.
-- **Custom Voice Sandbox & LoRA Training:** Users record or upload 1 clean clip for instant Controllable Cloning, or 5–50 clips to train a lightweight **VoxCPM 2 LoRA** adapter. Uploaded voices are automatically categorized (gender, age, accent, timbre, delivery style) via `Qwen3.8-Omni-Flash`.
+- **Custom Voice Sandbox & LoRA Training:** Users record or upload 1 clean clip for instant Controllable Cloning, or 5–50 clips to train a lightweight **VoxCPM 2 LoRA** adapter. A recording longer than the short zero-shot window keeps one clean ~6s reference clip and splits the remaining usable speech into several dataset samples, each with its own transcript. Uploaded voices are automatically categorized (gender, age, accent, timbre, delivery style) via `Qwen3.8-Omni-Flash`.
 - **Synced Reading Player:** Auto-scrolling bilingual text display synchronized to exact line timestamps, with tap-to-seek, long-press single-line regeneration, and BGM volume/mute controls.
 
 ---
@@ -245,10 +245,14 @@ books/{book_id}/export/book.m4b
 - **Voices:**
   - `GET /v1/voices` (filters: `lang`, `gender`, `age_group`, `model_type`)
   - `POST /v1/voices/presign-upload` → R2 presigned PUT URL
-  - `POST /v1/voices` → registers voice, triggers `Qwen3.8-Omni-Flash` auto-tagging
-  - `PATCH /v1/voices/{voice_id}` → edit tags/name and the neutral clip `ref_text`
+  - `POST /v1/voices` → registers voice, triggers `Qwen3.8-Omni-Flash` auto-tagging, stores a short zero-shot `ref.wav`, and writes one dataset clip per usable speech sample split from a long upload
+  - `PATCH /v1/voices/{voice_id}` → edit tags/name and the neutral clip `ref_text` on a user-created voice. Starter voices cannot be edited.
+  - `DELETE /v1/voices/{voice_id}` → owner-only delete of a user-created voice, its samples, and stored files. Starter voices, books, and other users' voices stay unchanged.
+  - `GET /v1/voices/{voice_id}/samples` → list dataset samples for a user-created voice
+  - `POST /v1/voices/{voice_id}/samples` → add an uploaded sample; long audio is split into several transcribed clips when the audio allows it
+  - `DELETE /v1/voices/{voice_id}/samples/{clip_idx}` → remove one dataset sample and compact the remaining clip indexes
   - Voice responses include `ref_text` from the stored neutral emotion clip so the review sheet can show the auto-transcribed reference text.
-  - `POST /v1/voices/{voice_id}/train-lora` → launches RunPod On-Demand VoxCPM 2 LoRA training job (requires 5–50 uploaded clips)
+  - `POST /v1/voices/{voice_id}/train-lora` → launches RunPod On-Demand VoxCPM 2 LoRA training job (requires 5–50 dataset clips; long leftover uploads are split into samples first). After samples are added or removed, the owner can retrain that voice.
   - `POST /v1/voices/{voice_id}/preview` → synthesizes 1 test sentence with custom `style_prompt`
 - **Books & Studio:**
   - `POST /v1/books/presign-upload` → R2 presigned PUT URL for PDF/EPUB
@@ -256,7 +260,7 @@ books/{book_id}/export/book.m4b
   - `GET /v1/books/{book_id}` → status, chapters, progress
   - `DELETE /v1/books/{book_id}` → owner-only delete of a non-sample book, its related records, and stored files
   - `GET /v1/books/{book_id}/cast` → narrator + sorted Character Bios + auto-assigned voices (including Voice Design assignments)
-  - `PATCH /v1/books/{book_id}/characters/{char_id}` → swap assigned voice or edit `voice_design_prompt`
+  - `PATCH /v1/books/{book_id}/characters/{char_id}` → swap assigned voice or edit `voice_design_prompt`. When chapter audio already exists, regenerate only that character's lines and re-stitch the chapters those lines belong to. Other characters keep their clips. Selecting the same assignment again does not resynthesize. Shared listening samples cannot be recast. Starter voice records and reference audio stay unchanged.
   - `GET /v1/books/{book_id}/chapters/{chapter_id}/script` → script preview lines (including BGM/SFX cues)
   - `POST /v1/books/{book_id}/render` → starts RunPod synthesis + 3-stem mixing (Chapter 1 priority queue)
 - **Player & Line Fixing:**
@@ -289,23 +293,24 @@ books/{book_id}/export/book.m4b
 
 ### 9.3 Tab 1 — `Voices` (Sandbox & LoRA Trainer)
 - Header with `+ New` pill CTA; horizontal filter chips (`All`, `My Voices`, `LoRA Trained`, `Zero-Shot`, `Cantonese`, `English`, `Mandarin`, `Male`, `Female`, `Young`, `Mature`).
-- Voice cards: avatar waveform ring, name, 1-tap sample play button, status pill (`LoRA Ready`, `Zero-Shot`, `Training 64%...`), and auto-tag pills.
+- Voice cards: avatar waveform ring, name, 1-tap sample play button, status pill (`LoRA Ready`, `Zero-Shot`, `Training 64%...`), and auto-tag pills. User-created voices also show **Edit** and **Delete**. Starter voices do not.
 - **`+ New Voice` Sheet (Streamlined — No Emotion Slicing Required):**
-  1. Record 1 clean 10–30s clip (with multilingual teleprompter + noise meter) or upload 1–50 audio files.
+  1. Record 1 clean 10–30s clip (with multilingual teleprompter + noise meter) or upload 1–50 audio files. A long recording keeps one clean ~6s zero-shot reference and is split into several transcribed training samples when the audio allows it.
   2. Instant editable `Qwen3.8-Omni-Flash` profile chips.
   3. CTA: `Save as Zero-Shot (Ready Now)` or `Train VoxCPM 2 LoRA (~10 min · ~$0.20)` when ≥5 clips are provided.
-- **Voice Detail Sheet:** Editable tags, `"Test Sentence + Style Prompt"` box (e.g., type `whispering nervously` to test Controllable Cloning live), and LoRA training status.
+- **Voice Detail Sheet:** Editable tags, `"Test Sentence + Style Prompt"` box (e.g., type `whispering nervously` to test Controllable Cloning live), and LoRA training status. Starter voices stay read-only.
+- **Edit Voice Sheet:** For a user-created voice, rename it, add samples, remove samples, and retrain after the sample set changes.
 
 ### 9.4 Tab 2 — `Studio` (Import, Directing & Casting)
 - Top dashed dropzone (`Import PDF or EPUB`), pinned `Needs Casting` cards, and live `In-Progress Queue` (`Parsing → Directing (14/22) → Bios & Soundscape → Auto-Casting`). While a book is `rendering`, the queue shows the current chapter number, chapter title, and line within that chapter (`Rendering · Chapter 2 of 4 · Kowloon Pier · Line 14 of 48`) instead of the directing pipeline text.
 - **`progress_json` while rendering:** `stage`, `chapters_done`, `chapters_total`, `current_chapter_index`, `current_chapter_title`, `current_chapter_id`, `current_line_index`, `lines_done`, `lines_total`, `book_lines_done`, `book_lines_total`, `phase` (`synthesizing` | `mixing`), `stage_started_at`, and `estimated_render_seconds` when a prior cost estimate exists. These fields are committed as each line clip finishes so polling clients can see the live position before the book is ready.
 - **`progress_json` while directing:** `stage`, `chapters_done`, `chapters_total`, `current_chapter_index`, `current_chapter_title`, `current_line_index`, `lines_done`, `lines_total`, `book_lines_done`, `book_lines_total`, `phase` (`directing` | `reconciling`), and `stage_started_at`. Fiction directing commits after each 25-line chunk; non-fiction directing commits after each chapter. The In-Progress Queue shows a loading bar, percent complete, and remaining-time estimate from live pace when enough progress exists, otherwise `Time remaining unknown`.
 - **Import Settings Sheet:** Editable title/author, Mode (`Fiction` | `Non-Fiction`), **Soundscape Mode** (`Audio Drama: BGM + SFX` | `Clean Narration`), Cantonese Register (`Adapted Cantonese` | `Literary Written`), optional **Engine Selector** (`VoxCPM 2 Standard` | `Doubao Studio Pro`), transparent cost/time estimate, CTA `Analyze & Direct Book`.
-- **Cast & Script Sheet:** Toggle `Cast` | `Script Preview`. Narrator card pinned at top; Character Bio cards sorted by line count (aliases, Qwen bio, auto-matched Tab 1 voice OR `Auto Voice Design` badge + match reason + preview + 1-tap `Change` sheet with `"Use My Voice"` shortcut); Minor Characters accordion; `Script Preview` shows speaker badges, `style_prompt`, and `[BGM: noir_tension]` / `[SFX: door creak]` pills; sticky footer CTA `Generate Audiobook`.
+- **Cast & Script Sheet:** Toggle `Cast` | `Script Preview`. Narrator card pinned at top; Character Bio cards sorted by line count (aliases, Qwen bio, auto-matched Tab 1 voice OR `Auto Voice Design` badge + match reason + preview + 1-tap `Change` sheet with `"Use My Voice"` shortcut); Minor Characters accordion; `Script Preview` shows speaker badges, `style_prompt`, and `[BGM: noir_tension]` / `[SFX: door creak]` pills; sticky footer CTA `Generate Audiobook`. After a book is ready, the owner can reopen this sheet to recast one character. Preview still does not change the assignment. Choosing a different voice regenerates only that character.
 
 ### 9.5 Tab 3 — `Library` & Synced Player
 - `Library` Shelf: filter pills, `Continue Listening` hero card, 2-column book grid with progress bar, offline badge, and background rendering ring. Cards for books that are still directing or rendering show the same live position text as Studio. The Continue Listening **Resume** button restores the last book, chapter, and position. If that chapter was fully read, playback starts at the beginning of the chapter.
-- **Book Detail:** Selecting a book opens a detail page first, showing title, author, cover (when available), description, and a chapter selector. Chapters with `status == ready` can be opened in the player. Chapters that are not yet rendered stay gray and cannot be selected. Each chapter card shows an `XX% Read` indicator from the furthest listened point. A fully read chapter also shows a check mark inside a circle. Opening a chapter starts playback from the last position in that chapter, or from the beginning when the chapter was fully read. The chapter list scrolls to the last listened chapter, or to the first chapter when the book was never read. Description and cover come from the uploaded file when present; otherwise the backend looks up a matching public catalog record by title/author and leaves the field empty when none is found. Catalog descriptions are labeled as catalog copy, never as the book's own text. Existing covers are never replaced. The signed-in owner can delete a non-sample book from this page. Deletion requires two separate confirmations; cancel at either step leaves the book unchanged. Shared samples stay protected. Guests keep the same listening positions in local device storage.
+- **Book Detail:** Selecting a book opens a detail page first, showing title, author, cover (when available), description, and a chapter selector. Chapters with `status == ready` can be opened in the player. Chapters that are not yet rendered stay gray and cannot be selected. Each chapter card shows an `XX% Read` indicator from the furthest listened point. A fully read chapter also shows a check mark inside a circle. Opening a chapter starts playback from the last position in that chapter, or from the beginning when the chapter was fully read. The chapter list scrolls to the last listened chapter, or to the first chapter when the book was never read. Description and cover come from the uploaded file when present; otherwise the backend looks up a matching public catalog record by title/author and leaves the field empty when none is found. Catalog descriptions are labeled as catalog copy, never as the book's own text. Existing covers are never replaced. The signed-in owner can delete a non-sample book from this page. Deletion requires two separate confirmations; cancel at either step leaves the book unchanged. Shared samples stay protected. Guests keep the same listening positions in local device storage. The owner of a non-sample book that is ready or waiting for cast review can open **Recast voices** and change one character's assignment. Already rendered audio regenerates only that character's lines.
 - **Full-Screen Player Modal:**
   - Top bar: dismiss chevron, tappable Chapter dropdown (TOC sheet), `Cover` | `Text` segmented pill, `Aa` typography & **Audio Mix** popover (BGM Volume slider / Mute BGM toggle).
   - `Text` Canvas: Virtualized `FlashList`. Fiction shows subtle uppercase speaker label + 3 px accent bar only on speaker turns; active line gets `Active Line Fill` and scrolls smoothly to `viewPosition: 0.35` via `useProgress(0.2)` binary search.

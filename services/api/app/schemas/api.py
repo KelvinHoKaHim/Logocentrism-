@@ -110,6 +110,27 @@ class UpdateVoiceRequest(BaseModel):
     ref_text: str | None = None
 
 
+class DeleteVoiceResponse(BaseModel):
+    id: uuid.UUID
+    deleted: bool
+
+
+class VoiceSampleResponse(BaseModel):
+    clip_idx: int
+    duration_ms: int
+    ref_text: str = ""
+    audio_url: str | None = None
+
+
+class VoiceSamplesResponse(BaseModel):
+    voice: VoiceResponse
+    samples: list[VoiceSampleResponse] = Field(default_factory=list)
+
+
+class AddVoiceSampleRequest(BaseModel):
+    raw_r2_key: str
+
+
 class UpsertEmotionClipRequest(BaseModel):
     r2_wav_key: str
     ref_text: str = ""

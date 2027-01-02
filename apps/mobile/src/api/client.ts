@@ -6,7 +6,9 @@ import type {
   ChapterScriptResponse,
   CharacterCastItemResponse,
   CreateBookRequest,
+  AddVoiceSampleRequest,
   CreateVoiceRequest,
+  DeleteVoiceResponse,
   ExportM4bResponse,
   ListeningProgressResponse,
   ListeningProgressUpdateRequest,
@@ -20,6 +22,7 @@ import type {
   UpdateVoiceRequest,
   VoicePresignRequest,
   VoiceResponse,
+  VoiceSamplesResponse,
 } from './generated';
 import { supabase } from './supabase';
 
@@ -184,6 +187,51 @@ export const apiClient = {
     return normalizeVoice(res);
   },
 
+  async deleteVoice(voiceId: string): Promise<DeleteVoiceResponse> {
+    return requestJson<DeleteVoiceResponse>(`/v1/voices/${voiceId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async listVoiceSamples(voiceId: string): Promise<VoiceSamplesResponse> {
+    const res = await requestJson<VoiceSamplesResponse>(`/v1/voices/${voiceId}/samples`);
+    return {
+      voice: normalizeVoice(res.voice),
+      samples: (res.samples ?? []).map((sample) => ({
+        ...sample,
+        audio_url: normalizeMediaUrl(sample.audio_url) ?? sample.audio_url,
+      })),
+    };
+  },
+
+  async addVoiceSample(voiceId: string, body: AddVoiceSampleRequest): Promise<VoiceSamplesResponse> {
+    const res = await requestJson<VoiceSamplesResponse>(`/v1/voices/${voiceId}/samples`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    return {
+      voice: normalizeVoice(res.voice),
+      samples: (res.samples ?? []).map((sample) => ({
+        ...sample,
+        audio_url: normalizeMediaUrl(sample.audio_url) ?? sample.audio_url,
+      })),
+    };
+  },
+
+  async deleteVoiceSample(voiceId: string, clipIdx: number): Promise<VoiceSamplesResponse> {
+    const res = await requestJson<VoiceSamplesResponse>(
+      `/v1/voices/${voiceId}/samples/${clipIdx}`,
+      { method: 'DELETE' },
+    );
+    return {
+      voice: normalizeVoice(res.voice),
+      samples: (res.samples ?? []).map((sample) => ({
+        ...sample,
+        audio_url: normalizeMediaUrl(sample.audio_url) ?? sample.audio_url,
+      })),
+    };
+  },
+
   async previewVoice(voiceId: string, body: PreviewVoiceRequest): Promise<PreviewVoiceResponse> {
     const res = await requestJson<PreviewVoiceResponse>(`/v1/voices/${voiceId}/preview`, {
       method: 'POST',
@@ -250,10 +298,14 @@ export const apiClient = {
     charId: string,
     body: UpdateCharacterVoiceRequest,
   ): Promise<CharacterCastItemResponse> {
-    return requestJson<CharacterCastItemResponse>(`/v1/books/${bookId}/characters/${charId}`, {
-      method: 'PATCH',
-      body: JSON.stringify(body),
-    });
+    return requestJson<CharacterCastItemResponse>(
+      `/v1/books/${bookId}/characters/${charId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      },
+      120000,
+    );
   },
 
   getChapterScript(bookId: string, chapterId: string): Promise<ChapterScriptResponse> {

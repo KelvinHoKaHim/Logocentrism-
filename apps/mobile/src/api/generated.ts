@@ -3,6 +3,10 @@
  * Do not edit manually; run `npm run generate:api` after backend schema changes.
  */
 
+export interface AddVoiceSampleRequest {
+  raw_r2_key: string;
+}
+
 export interface BookCastResponse {
   book_id: string;
   status: "uploaded" | "parsing" | "directing" | "awaiting_cast_review" | "rendering" | "ready" | "failed";
@@ -148,6 +152,11 @@ export interface DailyUsageResponse {
 export interface DeleteBookResponse {
   id: string;
   deleted?: boolean;
+}
+
+export interface DeleteVoiceResponse {
+  id: string;
+  deleted: boolean;
 }
 
 export interface EmotionClipResponse {
@@ -373,4 +382,16 @@ export interface VoiceResponse {
   dataset_clip_count?: number;
   ref_text?: string;
   created_at: string;
+}
+
+export interface VoiceSampleResponse {
+  clip_idx: number;
+  duration_ms: number;
+  ref_text?: string;
+  audio_url?: string | null;
+}
+
+export interface VoiceSamplesResponse {
+  voice: VoiceResponse;
+  samples?: Array<VoiceSampleResponse>;
 }

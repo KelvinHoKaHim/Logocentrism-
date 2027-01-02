@@ -807,7 +807,9 @@ async def run_voice_tag_job(
         )
         voice.profile_json = profile.model_dump()
 
+        from app.services.lora_dataset import replace_voice_dataset_clips
         from app.services.voice_tagger import (
+            build_voice_dataset_clips,
             extract_clean_reference_clip,
             transcribe_reference_clip,
         )
@@ -817,10 +819,11 @@ async def run_voice_tag_job(
         )
         duration_ms = 5000
         extracted_wav: bytes | None = None
+        dataset_clips: list[tuple[bytes, int]] = []
         ref_key = voice_ref_wav_key(voice.id)
         clip_key = raw_r2_key
         try:
-            extracted_wav, duration_ms = extract_clean_reference_clip(audio_bytes)
+            extracted_wav, duration_ms, dataset_clips = build_voice_dataset_clips(audio_bytes)
             storage.put_bytes(ref_key, extracted_wav, content_type="audio/wav")
             voice.ref_wav_r2_key = ref_key
             clip_key = ref_key
@@ -828,8 +831,18 @@ async def run_voice_tag_job(
             storage.put_bytes(emotion_key, extracted_wav, content_type="audio/wav")
             clip_key = emotion_key
         except Exception:
-            voice.ref_wav_r2_key = voice.ref_wav_r2_key or raw_r2_key
-            clip_key = voice.ref_wav_r2_key or raw_r2_key
+            try:
+                extracted_wav, duration_ms = extract_clean_reference_clip(audio_bytes)
+                dataset_clips = [(extracted_wav, duration_ms)]
+                storage.put_bytes(ref_key, extracted_wav, content_type="audio/wav")
+                voice.ref_wav_r2_key = ref_key
+                clip_key = ref_key
+                emotion_key = voice_emotion_key(voice.id, "neutral")
+                storage.put_bytes(emotion_key, extracted_wav, content_type="audio/wav")
+                clip_key = emotion_key
+            except Exception:
+                voice.ref_wav_r2_key = voice.ref_wav_r2_key or raw_r2_key
+                clip_key = voice.ref_wav_r2_key or raw_r2_key
 
         if ref_text.strip():
             final_text = ref_text.strip()
@@ -872,13 +885,30 @@ async def run_voice_tag_job(
             existing_clip.ref_lang = final_lang
             existing_clip.duration_ms = duration_ms
 
-        clip0 = voice_dataset_clip_key(voice.id, 0)
-        if storage.object_exists(clip0) and final_text.strip():
-            storage.put_bytes(
-                voice_dataset_transcript_key(voice.id, 0),
-                final_text.strip().encode("utf-8"),
-                content_type="text/plain",
+        if dataset_clips:
+            transcripts = [final_text.strip()]
+            for sample_wav, _sample_ms in dataset_clips[1:]:
+                tx, _tx_lang = await transcribe_reference_clip(
+                    sample_wav,
+                    lang_hint=final_lang,
+                    qwen_client=qwen_client,
+                    llm_mode=settings.llm_mode,
+                )
+                transcripts.append(tx.strip() or "Training voice sample.")
+            replace_voice_dataset_clips(
+                storage,
+                voice.id,
+                [wav for wav, _ms in dataset_clips],
+                transcripts,
             )
+        else:
+            clip0 = voice_dataset_clip_key(voice.id, 0)
+            if storage.object_exists(clip0) and final_text.strip():
+                storage.put_bytes(
+                    voice_dataset_transcript_key(voice.id, 0),
+                    final_text.strip().encode("utf-8"),
+                    content_type="text/plain",
+                )
 
         if job is not None:
             job.status = "succeeded"
@@ -905,7 +935,10 @@ async def run_voice_train_job(
         raise ValueError(f"Voice not found: {voice_id}")
     job = await session.get(Job, job_id) if job_id else None
     backend = storage or get_storage_backend(settings)
-    from app.services.lora_dataset import ensure_dataset_clip_transcripts
+    from app.services.lora_dataset import (
+        ensure_dataset_clip_transcripts,
+        expand_long_dataset_clips,
+    )
     from app.services.voice_tagger import transcribe_reference_clip
 
     lang_hint: Literal["en", "zh", "yue"] = "en"
@@ -922,6 +955,9 @@ async def run_voice_train_job(
             qwen_client=qwen_client,
             llm_mode=settings.llm_mode,
         )
+
+    if not voice.is_starter:
+        expand_long_dataset_clips(backend, voice.id)
 
     await ensure_dataset_clip_transcripts(
         backend,
@@ -1880,6 +1916,136 @@ async def run_line_regen_job(
     manifest = await re_stitch_chapter(session, sl.chapter_id, storage)
     await session.refresh(sl)
     return sl, manifest
+
+
+async def character_has_rendered_audio(
+    session: AsyncSession,
+    *,
+    character_id: uuid.UUID,
+) -> bool:
+    """Return True when any of this character's lines already have a stored clip."""
+    clip_count = (
+        await session.execute(
+            select(func.count(ScriptLine.id)).where(
+                ScriptLine.character_id == character_id,
+                ScriptLine.clip_r2_key.is_not(None),
+            )
+        )
+    ).scalar_one()
+    return int(clip_count or 0) > 0
+
+
+async def run_character_recast_job(
+    session: AsyncSession,
+    *,
+    character_id: uuid.UUID,
+    storage: StorageBackend,
+    tts_provider: TTSProvider,
+    settings: Settings,
+) -> list[uuid.UUID]:
+    """Re-synthesize one character's rendered lines and re-stitch only those chapters.
+
+    Other characters keep their existing clips. Chapters without audio are left alone
+    so a later full render still uses the updated assignment.
+    """
+    character = (
+        await session.execute(
+            select(Character)
+            .where(Character.id == character_id)
+            .options(
+                selectinload(Character.assigned_voice).selectinload(Voice.emotion_clips)
+            )
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if character is None:
+        raise ValueError(f"Character not found: {character_id}")
+
+    book = await session.get(Book, character.book_id)
+    if book is None:
+        raise BookProcessingStopped(f"Book for character {character_id} was deleted.")
+
+    tts_provider = provider_for_book(
+        settings,
+        book.tts_engine,
+        tts_provider,
+    )
+
+    stmt = (
+        select(ScriptLine)
+        .where(ScriptLine.character_id == character_id)
+        .options(
+            selectinload(ScriptLine.character)
+            .selectinload(Character.assigned_voice)
+            .selectinload(Voice.emotion_clips)
+        )
+        .order_by(ScriptLine.chapter_id.asc(), ScriptLine.line_index.asc())
+        .execution_options(populate_existing=True)
+    )
+    character_lines = list((await session.execute(stmt)).scalars())
+    rendered_lines = [sl for sl in character_lines if sl.clip_r2_key]
+    if not rendered_lines:
+        return []
+
+    fallback_voice = (
+        await session.execute(
+            select(Voice)
+            .where(Voice.training_status == "ready")
+            .options(selectinload(Voice.emotion_clips))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if fallback_voice is None:
+        raise ValueError("No ready voices available to synthesize audio.")
+
+    lines_by_chapter: dict[uuid.UUID, list[ScriptLine]] = {}
+    for sl in rendered_lines:
+        lines_by_chapter.setdefault(sl.chapter_id, []).append(sl)
+
+    restitched: list[uuid.UUID] = []
+    for chapter_id, chapter_lines in lines_by_chapter.items():
+        chapter = await session.get(Chapter, chapter_id)
+        if chapter is None or not chapter.audio_r2_key:
+            continue
+        await _stop_if_book_deleted(session, book, storage)
+        prepared_lines = [
+            _prepare_line_synth(
+                sl,
+                book=book,
+                fallback_voice=fallback_voice,
+                settings=settings,
+            )
+            for sl in chapter_lines
+        ]
+        lines_by_id = {sl.id: sl for sl in chapter_lines}
+        pending_synth: list[_PreparedLineSynth] = []
+        for prepared in prepared_lines:
+            if await _existing_line_clip_reusable(prepared, storage):
+                continue
+            pending_synth.append(prepared)
+
+        if pending_synth:
+            async for group, result in _synthesize_prepared_lines(
+                prepared_lines=pending_synth,
+                tts_provider=tts_provider,
+                storage=storage,
+                concurrency=render_line_concurrency_limit(settings),
+            ):
+                for prepared in group:
+                    sl = lines_by_id[prepared.line_id]
+                    sl.clip_hash = result.clip_hash
+                    sl.clip_r2_key = result.r2_key
+            await session.flush()
+
+        missing_indexes = [sl.line_index for sl in chapter_lines if not sl.clip_r2_key]
+        if missing_indexes:
+            raise RuntimeError(
+                f"Character {character_id} is missing recast clips for lines {missing_indexes}."
+            )
+        await re_stitch_chapter(session, chapter_id, storage)
+        restitched.append(chapter_id)
+
+    return restitched
 
 
 async def run_m4b_export_job(
