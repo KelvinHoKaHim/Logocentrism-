@@ -36,6 +36,8 @@ interface AudioPlayerContextValue {
   durationMs: number;
   playbackRate: number;
   sleepTimerMinutes: SleepTimerMinutes;
+  chapterLoading: boolean;
+  playbackError: string | null;
   loadChapter: (book: BookResponse, chapterIndex: number) => Promise<void>;
   refreshManifest: (manifest: ChapterSyncManifest, audioUrl?: string) => Promise<void>;
   togglePlayPause: () => Promise<void>;
@@ -66,6 +68,8 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
   const [bgmVolume, setBgmVolumeState] = useState<number>(0.35);
   const [bgmMuted, setBgmMutedState] = useState<boolean>(false);
   const [hasBgmStem, setHasBgmStem] = useState<boolean>(false);
+  const [chapterLoading, setChapterLoading] = useState<boolean>(false);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
   const nativeActiveRef = useRef<boolean>(false);
 
   const durationMs = manifest.duration_ms || 60000;
@@ -96,20 +100,12 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
           setPositionMs(Math.round(p.position * 1000));
           return;
         } catch {
-          // Fall through to simulated clock when running without native audio
+          // Keep the last known position if the player cannot report progress.
         }
       }
-      setPositionMs((prev) => {
-        const next = prev + Math.round(200 * playbackRate);
-        if (next >= durationMs) {
-          setIsPlaying(false);
-          return durationMs;
-        }
-        return next;
-      });
     }, 200);
     return () => clearInterval(interval);
-  }, [isPlaying, playbackRate, durationMs]);
+  }, [isPlaying]);
 
   // Sleep timer
   useEffect(() => {
@@ -133,33 +129,46 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
     setActiveChapterIndex(ch?.chapter_index ?? chapterIndex);
     setActiveChapterId(ch?.id ?? null);
     setPositionMs(0);
+    setPlaybackError(null);
+    nativeActiveRef.current = false;
 
-    if (!ch) return;
-    const pb = await apiClient.getChapterPlayback(book.id, ch.id);
-    if (pb.sync_manifest) {
-      setManifest(pb.sync_manifest);
+    if (!ch) {
+      setPlaybackError('This book has no playable chapter.');
+      return;
     }
-    const bgmUrl = pb.bgm_audio_url ?? null;
-    setHasBgmStem(Boolean(bgmUrl));
-    await loadBgmStem(bgmUrl);
-    const ready = pb.audio_url ? await ensurePlayerReady() : false;
-    const TP = getTrackPlayer();
-    if (ready && TP && pb.audio_url) {
-      try {
-        await TP.reset();
-        await TP.add({
-          id: ch.id,
-          url: pb.audio_url,
-          title: ch.title,
-          artist: book.author ?? 'Audiobook Studio',
-          album: book.title,
-        });
-        nativeActiveRef.current = true;
-      } catch {
-        nativeActiveRef.current = false;
+
+    setChapterLoading(true);
+    try {
+      const pb = await apiClient.getChapterPlayback(book.id, ch.id);
+      if (pb.sync_manifest) {
+        setManifest(pb.sync_manifest);
       }
-    } else {
+      const bgmUrl = pb.bgm_audio_url ?? null;
+      setHasBgmStem(Boolean(bgmUrl));
+      await loadBgmStem(bgmUrl);
+      if (!pb.audio_url) {
+        throw new Error('Chapter audio is not available.');
+      }
+      const ready = await ensurePlayerReady();
+      const TP = getTrackPlayer();
+      if (!ready || !TP) {
+        throw new Error('Audio player is not ready.');
+      }
+      await TP.reset();
+      await TP.add({
+        id: ch.id,
+        url: pb.audio_url,
+        title: ch.title,
+        artist: book.author ?? 'Audiobook Studio',
+        album: book.title,
+      });
+      nativeActiveRef.current = true;
+    } catch (err) {
       nativeActiveRef.current = false;
+      setHasBgmStem(false);
+      setPlaybackError(err instanceof Error ? err.message : 'Could not load chapter audio.');
+    } finally {
+      setChapterLoading(false);
     }
   }, []);
 
@@ -195,16 +204,13 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
     if (nextPlaying && TP && !nativeActiveRef.current && activeBook) {
       // Prime iOS Safari audio element synchronously during tap gesture before awaiting fetch.
       (TP as { unlock?: () => void }).unlock?.();
-      setIsPlaying(true);
-      try {
-        await loadChapter(activeBook, activeChapterIndex);
-      } catch {
-        // Fall back to the mock timer
+      await loadChapter(activeBook, activeChapterIndex);
+      if (!nativeActiveRef.current) {
+        setIsPlaying(false);
+        return;
       }
-      setIsPlaying(true);
-    } else {
-      setIsPlaying(nextPlaying);
     }
+    setIsPlaying(nextPlaying);
     if (TP && nativeActiveRef.current) {
       try {
         if (nextPlaying) {
@@ -215,10 +221,13 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       } catch {
         if (nextPlaying) {
           setIsPlaying(false);
+          setPlaybackError('Could not start audio playback.');
         }
       }
+    } else if (nextPlaying) {
+      setIsPlaying(false);
     }
-    if (nextPlaying) {
+    if (nextPlaying && nativeActiveRef.current) {
       await playBgmStem();
       await seekBgmStem(positionMs);
     } else {
@@ -298,6 +307,8 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       durationMs,
       playbackRate,
       sleepTimerMinutes,
+      chapterLoading,
+      playbackError,
       loadChapter,
       refreshManifest,
       togglePlayPause,
@@ -322,6 +333,8 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       durationMs,
       playbackRate,
       sleepTimerMinutes,
+      chapterLoading,
+      playbackError,
       loadChapter,
       refreshManifest,
       togglePlayPause,

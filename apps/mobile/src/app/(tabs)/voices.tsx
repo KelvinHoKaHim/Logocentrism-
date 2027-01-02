@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { apiClient } from '@/api/client';
@@ -47,14 +47,19 @@ export default function VoicesScreen() {
   const { colors } = useTheme();
   const { session } = useAuth();
   const [voices, setVoices] = useState<VoiceResponse[]>([]);
+  const [voicesLoaded, setVoicesLoaded] = useState<boolean>(false);
   const [filter, setFilter] = useState<VoiceFilterKey>('all');
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
   const [newVoiceVisible, setNewVoiceVisible] = useState<boolean>(false);
   const [selectedVoice, setSelectedVoice] = useState<VoiceResponse | null>(null);
 
   const loadVoices = useCallback(async () => {
-    const list = await apiClient.listVoices();
-    setVoices(list);
+    try {
+      const list = await apiClient.listVoices();
+      setVoices(list);
+    } finally {
+      setVoicesLoaded(true);
+    }
   }, []);
 
   useEffect(() => {
@@ -203,7 +208,15 @@ export default function VoicesScreen() {
       </ScrollView>
 
       <ScrollView contentContainerStyle={styles.listContent} showsVerticalScrollIndicator={false}>
-        {filteredVoices.length === 0 ? (
+        {!voicesLoaded ? (
+          <View style={[styles.emptyCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <ActivityIndicator size="large" color={colors.brandAccent} />
+            <Text style={[styles.emptyTitle, { color: colors.primaryInk }]}>Loading voices</Text>
+            <Text style={[styles.emptySub, { color: colors.mutedInk }]}>
+              Fetching the voice catalog…
+            </Text>
+          </View>
+        ) : filteredVoices.length === 0 ? (
           <View style={[styles.emptyCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
             <Ionicons name="mic-outline" size={28} color={colors.mutedInk} />
             <Text style={[styles.emptyTitle, { color: colors.primaryInk }]}>No voices match</Text>
