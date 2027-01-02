@@ -13,6 +13,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { apiClient } from '@/api/client';
+import { isRetiredHarborLightsBook } from '@/api/demoData';
 import type { BookResponse } from '@/api/generated';
 import { useAuth } from '@/auth/AuthProvider';
 import { useAudioPlayer } from '@/audio/AudioPlayerContext';
@@ -45,7 +46,7 @@ export default function LibraryScreen() {
 
   const refreshBooks = useCallback(async () => {
     const list = await apiClient.listBooks();
-    setBooks(list);
+    setBooks(list.filter((book) => !isRetiredHarborLightsBook(book)));
     const map: Record<string, boolean> = {};
     for (const book of list) {
       map[book.id] = isBookAvailableOffline(book.id);
@@ -194,6 +195,10 @@ export default function LibraryScreen() {
                 <Pressable
                   onPress={(e) => {
                     e.stopPropagation();
+                    if (!activeBook) {
+                      void handleOpenBook(heroBook);
+                      return;
+                    }
                     void togglePlayPause();
                   }}
                   style={[styles.heroPlayBtn, { backgroundColor: colors.brandAccent }]}

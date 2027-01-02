@@ -12,7 +12,6 @@ import {
 } from 'react-native';
 
 import { apiClient } from '@/api/client';
-import { DEMO_SYNC_MANIFEST } from '@/api/demoData';
 import type {
   BookCastResponse,
   BookResponse,
@@ -64,25 +63,7 @@ export function CastAndScriptSheet({
         .getChapterScript(book.id, ch0.id)
         .then((res) => setScriptLines(res.lines ?? []))
         .catch(() => {
-          setScriptLines(
-            DEMO_SYNC_MANIFEST.lines.map((ln) => ({
-              id: ln.line_id,
-              chapter_id: ch0.id,
-              line_index: ln.line_index,
-              display_text: ln.display_text,
-              spoken_text: ln.display_text,
-              lang_hint: 'mixed',
-              character_id: ln.character_id,
-              speaker_name: ln.speaker_name,
-              is_narrator: ln.is_narrator,
-              style_prompt: ln.style_prompt,
-              pause_after_ms: 450,
-              pronunciation_override: null,
-              clip_hash: null,
-              start_ms: ln.start_ms,
-              end_ms: ln.end_ms,
-            })),
-          );
+          setScriptLines([]);
         });
     }
   }, [visible, book]);

@@ -9,7 +9,7 @@ import React, {
 } from 'react';
 
 import { apiClient } from '@/api/client';
-import { DEMO_BOOKS, DEMO_SYNC_MANIFEST } from '@/api/demoData';
+import { EMPTY_SYNC_MANIFEST } from '@/api/demoData';
 import type { BookResponse, ChapterSyncManifest } from '@/api/generated';
 import {
   loadBgmStem,
@@ -55,12 +55,10 @@ interface AudioPlayerContextValue {
 const AudioPlayerContext = createContext<AudioPlayerContextValue | null>(null);
 
 export function AudioPlayerProvider({ children }: { children: React.ReactNode }) {
-  const [activeBook, setActiveBook] = useState<BookResponse | null>(DEMO_BOOKS[0]);
+  const [activeBook, setActiveBook] = useState<BookResponse | null>(null);
   const [activeChapterIndex, setActiveChapterIndex] = useState<number>(0);
-  const [activeChapterId, setActiveChapterId] = useState<string | null>(
-    DEMO_BOOKS[0]?.chapters?.[0]?.id ?? null,
-  );
-  const [manifest, setManifest] = useState<ChapterSyncManifest>(DEMO_SYNC_MANIFEST);
+  const [activeChapterId, setActiveChapterId] = useState<string | null>(null);
+  const [manifest, setManifest] = useState<ChapterSyncManifest>(EMPTY_SYNC_MANIFEST);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [positionMs, setPositionMs] = useState<number>(0);
   const [playbackRate, setPlaybackRateState] = useState<number>(1.0);
@@ -72,7 +70,7 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const nativeActiveRef = useRef<boolean>(false);
 
-  const durationMs = manifest.duration_ms || 60000;
+  const durationMs = manifest.duration_ms || 0;
   const activeLineIndex = useMemo(
     () => findActiveLineIndex(manifest.lines, positionMs),
     [manifest.lines, positionMs],
@@ -287,13 +285,6 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       }
     }
   }, []);
-
-  useEffect(() => {
-    const demo = DEMO_BOOKS[0];
-    if (demo) {
-      void loadChapter(demo, 0).catch(() => undefined);
-    }
-  }, [loadChapter]);
 
   const value = useMemo<AudioPlayerContextValue>(
     () => ({

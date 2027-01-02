@@ -9,9 +9,12 @@ const NOW_ISO = '2026-12-27T04:00:00Z';
 
 export const DEMO_BOOK_ID = '00000000-0000-4000-8000-00000000d001';
 export const DEMO_CHAPTER_ID = '00000000-0000-4000-8000-00000000c001';
-export const DEMO_CHAR_NARRATOR_ID = '00000000-0000-4000-8000-00000000a001';
-export const DEMO_CHAR_JULIAN_ID = '00000000-0000-4000-8000-00000000a002';
-export const DEMO_CHAR_MEI_ID = '00000000-0000-4000-8000-00000000a003';
+export const RETIRED_DEMO_BOOK_ID = DEMO_BOOK_ID;
+export const RETIRED_DEMO_BOOK_TITLE = 'Harbor Lights / 維港燈影';
+
+export function isRetiredHarborLightsBook(book: { id: string; title: string }): boolean {
+  return book.id === RETIRED_DEMO_BOOK_ID || book.title === RETIRED_DEMO_BOOK_TITLE;
+}
 
 export const DEMO_STARTER_VOICES: VoiceResponse[] = [
   {
@@ -148,225 +151,20 @@ export const DEMO_STARTER_VOICES: VoiceResponse[] = [
   },
 ];
 
-export const DEMO_SYNC_MANIFEST: ChapterSyncManifest = {
-  chapter_id: DEMO_CHAPTER_ID,
+export const EMPTY_SYNC_MANIFEST: ChapterSyncManifest = {
+  chapter_id: '',
   chapter_index: 0,
-  duration_ms: 60480,
-  soundscape_mode: 'audio_drama',
-  lines: [
-    {
-      line_id: '00000000-0000-4000-8000-00000000e001',
-      line_index: 0,
-      character_id: DEMO_CHAR_NARRATOR_ID,
-      speaker_name: 'Narrator',
-      is_narrator: true,
-      accent_color_idx: 0,
-      style_prompt: '(calm, atmospheric, measured pace)',
-      display_text:
-        'Rain drummed against the Tsim Sha Tsui ferry terminal glass as the midnight horn echoed.',
-      start_ms: 0,
-      end_ms: 5100,
-      sfx_cue: { sound: 'distant thunder', timing: 'after', intensity: 'subtle' },
-    },
-    {
-      line_id: '00000000-0000-4000-8000-00000000e002',
-      line_index: 1,
-      character_id: DEMO_CHAR_NARRATOR_ID,
-      speaker_name: 'Narrator',
-      is_narrator: true,
-      accent_color_idx: 0,
-      style_prompt: '(calm, atmospheric, measured pace)',
-      display_text: '遠處維港嘅霓虹燈光倒映喺漆黑海面，隨著夜雨慢慢散開。',
-      start_ms: 5650,
-      end_ms: 11170,
-    },
-    {
-      line_id: '00000000-0000-4000-8000-00000000e003',
-      line_index: 2,
-      character_id: DEMO_CHAR_JULIAN_ID,
-      speaker_name: 'Julian Vance',
-      is_narrator: false,
-      accent_color_idx: 1,
-      style_prompt: '(tense, restrained, slightly faster)',
-      display_text: '「你唔使再講，件事比我想像中更加複雜，我自己會處理。」',
-      start_ms: 11720,
-      end_ms: 17220,
-    },
-    {
-      line_id: '00000000-0000-4000-8000-00000000e004',
-      line_index: 3,
-      character_id: DEMO_CHAR_MEI_ID,
-      speaker_name: 'Mei',
-      is_narrator: false,
-      accent_color_idx: 2,
-      style_prompt: '(warm, intimate, gentle)',
-      display_text: '「唔緊要呀，我同你一齊睇一次份 draft，實會趕得切個 deadline。」',
-      start_ms: 17820,
-      end_ms: 23300,
-    },
-    {
-      line_id: '00000000-0000-4000-8000-00000000e005',
-      line_index: 4,
-      character_id: DEMO_CHAR_NARRATOR_ID,
-      speaker_name: 'Narrator',
-      is_narrator: true,
-      accent_color_idx: 0,
-      style_prompt: '(calm, atmospheric, measured pace)',
-      display_text:
-        'Julian checked his watch and slid the sealed archive envelope across the damp wooden bench.',
-      start_ms: 23850,
-      end_ms: 28950,
-    },
-    {
-      line_id: '00000000-0000-4000-8000-00000000e006',
-      line_index: 5,
-      character_id: DEMO_CHAR_JULIAN_ID,
-      speaker_name: 'Julian Vance',
-      is_narrator: false,
-      accent_color_idx: 1,
-      style_prompt: '(sad, low, measured)',
-      display_text:
-        '"If the morning boat leaves without that ledger, neither of us gets a second chance."',
-      start_ms: 29450,
-      end_ms: 34820,
-    },
-    {
-      line_id: '00000000-0000-4000-8000-00000000e007',
-      line_index: 6,
-      character_id: DEMO_CHAR_MEI_ID,
-      speaker_name: 'Mei',
-      is_narrator: false,
-      accent_color_idx: 2,
-      style_prompt: '(excited, bright, quicker cadence)',
-      display_text: '「等陣先！你睇下個 harbor schedule，最後一班船仲有十分鐘開。」',
-      start_ms: 35420,
-      end_ms: 40500,
-    },
-    {
-      line_id: '00000000-0000-4000-8000-00000000e008',
-      line_index: 7,
-      character_id: DEMO_CHAR_JULIAN_ID,
-      speaker_name: 'Julian Vance',
-      is_narrator: false,
-      accent_color_idx: 1,
-      style_prompt: '(warm, intimate, gentle)',
-      display_text: '「多謝你一直陪住我，如果冇你幫手我真係唔知點算好。」',
-      start_ms: 41050,
-      end_ms: 46570,
-    },
-    {
-      line_id: '00000000-0000-4000-8000-00000000e009',
-      line_index: 8,
-      character_id: DEMO_CHAR_MEI_ID,
-      speaker_name: 'Mei',
-      is_narrator: false,
-      accent_color_idx: 2,
-      style_prompt: '(calm, atmospheric, measured pace)',
-      display_text:
-        '"Keep your coat closed and follow me toward Pier Four before the boarding gate shuts."',
-      start_ms: 47120,
-      end_ms: 52220,
-    },
-    {
-      line_id: '00000000-0000-4000-8000-00000000e010',
-      line_index: 9,
-      character_id: DEMO_CHAR_NARRATOR_ID,
-      speaker_name: 'Narrator',
-      is_narrator: true,
-      accent_color_idx: 0,
-      style_prompt: '(warm, intimate, gentle)',
-      display_text:
-        'Above the pier, the harbor fog parted to reveal a steady amber beacon crossing the water.',
-      start_ms: 52770,
-      end_ms: 59880,
-    },
-  ],
+  duration_ms: 0,
+  lines: [],
 };
 
-export const DEMO_BOOKS: BookResponse[] = [
-  {
-    id: DEMO_BOOK_ID,
-    user_id: '00000000-0000-4000-8000-000000000001',
-    title: 'Harbor Lights / 維港燈影',
-    author: 'Mei-Ling Ho',
-    cover_r2_key: null,
-    cover_url: null,
-    source_r2_key: 'demo/source.epub',
-    source_format: 'epub',
-    mode: 'fiction',
-    soundscape_mode: 'audio_drama',
-    tts_engine: 'voxcpm2',
-    primary_lang: 'yue',
-    cantonese_register: 'adapted_yue',
-    settings_json: { is_demo: true, footnote_mode: 'skip' },
-    status: 'ready',
-    progress_json: { stage: 'ready', chapters_done: 1, chapters_total: 1 },
-    m4b_r2_key: null,
-    m4b_url: null,
-    chapters: [
-      {
-        id: DEMO_CHAPTER_ID,
-        book_id: DEMO_BOOK_ID,
-        chapter_index: 0,
-        title: 'Chapter 1: Kowloon Pier (Demo)',
-        heading_path: 'Chapter 1: Kowloon Pier',
-        rolling_summary: 'Julian Vance and Mei meet at Tsim Sha Tsui pier during a midnight rainstorm.',
-        status: 'ready',
-        audio_r2_key: 'books/00000000-0000-4000-8000-00000000d001/chapters/ch_000.m4a',
-        bgm_stem_r2_key: 'books/00000000-0000-4000-8000-00000000d001/chapters/ch_000_bgm.m4a',
-        sync_json_r2_key: 'books/00000000-0000-4000-8000-00000000d001/chapters/ch_000_sync.json',
-        duration_ms: 60480,
-      },
-    ],
-    created_at: NOW_ISO,
-  },
-];
+export const DEMO_SYNC_MANIFEST: ChapterSyncManifest = EMPTY_SYNC_MANIFEST;
+
+export const DEMO_BOOKS: BookResponse[] = [];
 
 export const DEMO_CAST: BookCastResponse = {
-  book_id: DEMO_BOOK_ID,
+  book_id: '',
   status: 'ready',
-  narrator: {
-    id: DEMO_CHAR_NARRATOR_ID,
-    book_id: DEMO_BOOK_ID,
-    canonical_name: 'Narrator',
-    aliases: [],
-    line_count: 4,
-    is_narrator: true,
-    bio_text: 'Atmospheric bilingual narrator guiding the listener through Victoria Harbour.',
-    vocal_traits_json: { delivery_style: 'editorial_narrator' },
-    assigned_voice_id: '00000000-0000-4000-8000-000000000101',
-    assigned_voice_name: 'Arthur Pendelton',
-    match_reason: 'Matched Arthur Pendelton: fine-tuned v2Pro quality, suited for narration.',
-    accent_color_idx: 0,
-  },
-  characters: [
-    {
-      id: DEMO_CHAR_JULIAN_ID,
-      book_id: DEMO_BOOK_ID,
-      canonical_name: 'Julian Vance',
-      aliases: ['the stranger'],
-      line_count: 3,
-      is_narrator: false,
-      bio_text: 'Mid-40s weary harbor investigator carrying a sealed archive ledger.',
-      vocal_traits_json: { gender: 'male', age_group: 'middle_aged', timbre_tags: ['deep', 'warm'] },
-      assigned_voice_id: '00000000-0000-4000-8000-000000000103',
-      assigned_voice_name: 'Chi-Yuen Chan (陳志遠)',
-      match_reason: 'Matched Chi-Yuen Chan: native/fluent in yue, male register match, deep warm timbre.',
-      accent_color_idx: 1,
-    },
-    {
-      id: DEMO_CHAR_MEI_ID,
-      book_id: DEMO_BOOK_ID,
-      canonical_name: 'Mei',
-      aliases: [],
-      line_count: 3,
-      is_narrator: false,
-      bio_text: 'Quick-witted Hong Kong reporter fluent in Cantonese-English code-switching.',
-      vocal_traits_json: { gender: 'female', age_group: 'young', timbre_tags: ['clear', 'warm'] },
-      assigned_voice_id: '00000000-0000-4000-8000-000000000104',
-      assigned_voice_name: 'Hiu-Tung Lam (林曉彤)',
-      match_reason: 'Matched Hiu-Tung Lam: native/fluent in yue, female register match, clear agile tone.',
-      accent_color_idx: 2,
-    },
-  ],
+  narrator: null,
+  characters: [],
 };

@@ -96,7 +96,8 @@ def test_signed_in_book_survives_reload_and_stays_hidden_from_guests(tmp_path: P
             guest_before = client.get("/v1/books")
             assert guest_before.status_code == 200
             guest_ids_before = {book["id"] for book in guest_before.json()}
-            assert str(DEMO_BOOK_ID) in guest_ids_before
+            assert str(DEMO_BOOK_ID) not in guest_ids_before
+            assert all(book["title"] != "Harbor Lights / 維港燈影" for book in guest_before.json())
 
             unauth = client.post("/v1/books/presign-upload", json={"source_format": "epub"})
             assert unauth.status_code == 401
@@ -144,6 +145,7 @@ def test_signed_in_book_survives_reload_and_stays_hidden_from_guests(tmp_path: P
             assert guest_after.status_code == 200
             guest_ids_after = {book["id"] for book in guest_after.json()}
             assert book_id not in guest_ids_after
-            assert str(DEMO_BOOK_ID) in guest_ids_after
+            assert str(DEMO_BOOK_ID) not in guest_ids_after
+            assert all(book["title"] != "Harbor Lights / 維港燈影" for book in guest_after.json())
     finally:
         asyncio.run(engine.dispose())
