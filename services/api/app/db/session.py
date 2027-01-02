@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import (
 from app.config import get_settings
 
 DEFAULT_MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
+_METADATA_COLUMNS_READY = False
 
 
 def _enable_sqlite_foreign_keys(dbapi_connection: Any, _connection_record: Any) -> None:
@@ -50,6 +51,9 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
 
 async def ensure_book_metadata_columns(session: AsyncSession) -> None:
     """Add description columns on existing databases that predate migration 005."""
+    global _METADATA_COLUMNS_READY
+    if _METADATA_COLUMNS_READY:
+        return
     bind = session.get_bind()
     dialect = bind.dialect.name if bind is not None else ""
     if dialect == "sqlite":
@@ -59,11 +63,13 @@ async def ensure_book_metadata_columns(session: AsyncSession) -> None:
             await session.execute(text("ALTER TABLE books ADD COLUMN description TEXT"))
         if "description_source" not in columns:
             await session.execute(text("ALTER TABLE books ADD COLUMN description_source TEXT"))
+        _METADATA_COLUMNS_READY = True
         return
     await session.execute(text("ALTER TABLE books ADD COLUMN IF NOT EXISTS description TEXT NULL"))
     await session.execute(
         text("ALTER TABLE books ADD COLUMN IF NOT EXISTS description_source TEXT NULL")
     )
+    _METADATA_COLUMNS_READY = True
 
 
 async def get_db_session() -> AsyncIterator[AsyncSession]:

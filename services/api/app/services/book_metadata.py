@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup
 
 from app.config import Settings
 from app.db.models import Book
+from app.services.offload import run_blocking
 from app.services.parsers.epub_parser import parse_epub
 from app.services.parsers.models import ParsedBook
 from app.services.parsers.pdf_parser import parse_pdf
@@ -263,14 +264,15 @@ async def download_cover_bytes(
             await client.aclose()
 
 
-def _store_cover(
+async def _store_cover(
     book: Book,
     storage: StorageBackend,
     cover_bytes: bytes,
     mime_type: str | None,
 ) -> None:
     cover_key = upload_cover_key(book.user_id, book.id)
-    storage.put_bytes(
+    await run_blocking(
+        storage.put_bytes,
         cover_key,
         cover_bytes,
         content_type=mime_type or "image/jpeg",
@@ -306,8 +308,9 @@ async def enrich_book_metadata(
         catalog_lookup_allowed(settings) if allow_catalog_lookup is None else allow_catalog_lookup
     )
 
-    if parsed is None and storage.object_exists(book.source_r2_key):
-        parsed = parse_source_metadata(storage.get_bytes(book.source_r2_key), book.source_format)
+    if parsed is None and await run_blocking(storage.object_exists, book.source_r2_key):
+        source_bytes = await run_blocking(storage.get_bytes, book.source_r2_key)
+        parsed = await run_blocking(parse_source_metadata, source_bytes, book.source_format)
 
     if parsed is not None:
         if parsed.author and not book.author:
@@ -319,14 +322,17 @@ async def enrich_book_metadata(
                 book.description = embedded_description
                 book.description_source = "embedded"
                 changed = True
-        if parsed.cover_bytes and not (
-            book.cover_r2_key and storage.object_exists(book.cover_r2_key)
-        ):
-            _store_cover(book, storage, parsed.cover_bytes, parsed.cover_mime_type)
+        cover_present = bool(
+            book.cover_r2_key and await run_blocking(storage.object_exists, book.cover_r2_key)
+        )
+        if parsed.cover_bytes and not cover_present:
+            await _store_cover(book, storage, parsed.cover_bytes, parsed.cover_mime_type)
             changed = True
 
     needs_description = not (book.description and book.description.strip())
-    needs_cover = not (book.cover_r2_key and storage.object_exists(book.cover_r2_key))
+    needs_cover = not (
+        book.cover_r2_key and await run_blocking(storage.object_exists, book.cover_r2_key)
+    )
     if lookup_enabled and (needs_description or needs_cover):
         catalog = await lookup_catalog_metadata(
             book.title,
@@ -341,10 +347,14 @@ async def enrich_book_metadata(
             downloaded = await download_cover_bytes(catalog.cover_url, http_client=http_client)
             if downloaded is not None:
                 cover_bytes, mime_type = downloaded
-                _store_cover(book, storage, cover_bytes, mime_type)
+                await _store_cover(book, storage, cover_bytes, mime_type)
                 changed = True
 
     settings_json = dict(book.settings_json or {})
+    if not settings_json.get("embedded_metadata_checked"):
+        settings_json["embedded_metadata_checked"] = True
+        book.settings_json = settings_json
+        changed = True
     if lookup_enabled and not settings_json.get("catalog_lookup_done"):
         settings_json["catalog_lookup_done"] = True
         book.settings_json = settings_json
