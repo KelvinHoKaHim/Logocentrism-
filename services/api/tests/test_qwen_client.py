@@ -284,6 +284,27 @@ def test_strip_json_wrappers_keeps_valid_array_intact() -> None:
     assert cleaned.rstrip().endswith("]")
 
 
+def test_strip_json_wrappers_does_not_promote_nested_scene_state_from_truncated_chunk() -> None:
+    raw = """{
+  "scene_state": {
+    "location": "Unknown",
+    "pov_character": "Narrator",
+    "characters_present": ["Narrator"],
+    "scene_tension": "low",
+    "bgm_mood": null,
+    "ambience": null
+  },
+  "new_characters": [],
+  "lines": [
+    {"line_index": 50, "speaker": "Narrator"
+"""
+    cleaned = strip_json_wrappers(raw)
+    assert cleaned.lstrip().startswith("{")
+    assert '"lines"' in cleaned
+    with pytest.raises(ValueError):
+        FictionChunkOutput.model_validate_json(cleaned)
+
+
 def test_strip_json_wrappers_keeps_valid_object_and_strips_wrappers() -> None:
     raw = (
         "<think>plan the chunk</think>\n"

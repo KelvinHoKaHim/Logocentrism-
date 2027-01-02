@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import httpx
@@ -321,6 +322,169 @@ async def test_fiction_mandarin_title_locks_普通话_without_rewriting_text() -
     assert "普通话" in directed[0].style_prompt
     assert "广东话" not in directed[0].style_prompt
     assert lines[0].display_text == "夜班電車"
+
+
+def _synthetic_fiction_lines(count: int) -> list[PreSplitLine]:
+    return [
+        PreSplitLine(
+            line_index=i,
+            display_text=f"Synthetic narration beat {i}.",
+            spoken_text=f"Synthetic narration beat {i}.",
+            lang_hint="zh",
+        )
+        for i in range(count)
+    ]
+
+
+def _fiction_line_payload(indices: list[int]) -> list[dict[str, Any]]:
+    return [
+        {
+            "line_index": idx,
+            "speaker": "Narrator",
+            "style_prompt": "(calm, atmospheric, measured pace)",
+            "sfx_cue": None,
+            "pause_after_ms": 450,
+            "spoken_text_override": None,
+            "scene_bgm_mood": "calm_reflection",
+            "scene_ambience": None,
+        }
+        for idx in indices
+    ]
+
+
+def _chunk_output_payload(indices: list[int]) -> dict[str, Any]:
+    return {
+        "scene_state": {
+            "location": "Study",
+            "pov_character": "Narrator",
+            "characters_present": ["Narrator"],
+            "scene_tension": "low",
+            "bgm_mood": "calm_reflection",
+            "ambience": None,
+        },
+        "new_characters": [],
+        "lines": _fiction_line_payload(indices),
+    }
+
+
+def _target_indices_from_prompt(prompt: str) -> list[int]:
+    target_block = prompt.split("TARGET LINES", 1)[1]
+    return [int(match) for match in re.findall(r"^\[(\d+)\]", target_block, flags=re.MULTILINE)]
+
+
+def _chat_response(payload: dict[str, Any], call_id: str) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "id": call_id,
+            "object": "chat.completion",
+            "created": 1735000000,
+            "model": "qwen4-max",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": json.dumps(payload)},
+                    "finish_reason": "stop",
+                }
+            ],
+        },
+    )
+
+
+def _user_prompt_text(body: dict[str, Any]) -> str:
+    content = body["messages"][1]["content"]
+    if isinstance(content, list):
+        return str(content[0]["text"])
+    return str(content)
+
+
+def _reconciliation_payload() -> dict[str, Any]:
+    return {
+        "characters": [
+            {
+                "canonical_name": "Narrator",
+                "aliases": [],
+                "is_narrator": True,
+                "bio_text": "Primary story narrator.",
+                "vocal_traits_json": {},
+            }
+        ],
+        "alias_to_canonical": {},
+    }
+
+
+async def test_fiction_director_retries_when_model_omits_whole_chunk() -> None:
+    lines = _synthetic_fiction_lines(80)
+    omitted_chunk = list(range(50, 75))
+    captured_prompts: list[str] = []
+    omitted_once = False
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal omitted_once
+        body = json.loads(request.content.decode("utf-8"))
+        prompt = _user_prompt_text(body)
+        captured_prompts.append(prompt)
+        if body.get("enable_thinking") is True:
+            return _chat_response(_reconciliation_payload(), f"rec-{len(captured_prompts)}")
+
+        target_indices = _target_indices_from_prompt(prompt)
+        if target_indices == omitted_chunk and not omitted_once:
+            omitted_once = True
+            return _chat_response(_chunk_output_payload([]), f"omit-{len(captured_prompts)}")
+        return _chat_response(
+            _chunk_output_payload(target_indices),
+            f"ok-{len(captured_prompts)}",
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
+        client = QwenClient(api_key="test-key", http_client=http_client)
+        result = await direct_fiction_book(
+            [(5, "第五節", lines)],
+            primary_lang="zh",
+            qwen_client=client,
+            llm_mode="qwen",
+            chunk_size=25,
+        )
+
+    directed = result.chapter_lines[5]
+    assert [line.line_index for line in directed] == list(range(80))
+    assert omitted_once is True
+    retry_prompts = [prompt for prompt in captured_prompts if "PREVIOUS RESPONSE OMITTED" in prompt]
+    assert retry_prompts
+    assert "50, 51, 52" in retry_prompts[0]
+    assert "[50] Synthetic narration beat 50." in retry_prompts[0]
+    assert "[74] Synthetic narration beat 74." in retry_prompts[0]
+
+
+async def test_fiction_director_directs_every_line_when_chunk_stays_omitted() -> None:
+    lines = _synthetic_fiction_lines(80)
+    omitted_chunk = set(range(50, 75))
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        prompt = _user_prompt_text(body)
+        if body.get("enable_thinking") is True:
+            return _chat_response(_reconciliation_payload(), "rec")
+        target_indices = _target_indices_from_prompt(prompt)
+        if set(target_indices) <= omitted_chunk:
+            return _chat_response(_chunk_output_payload([]), "omit")
+        return _chat_response(_chunk_output_payload(target_indices), "ok")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
+        client = QwenClient(api_key="test-key", http_client=http_client)
+        result = await direct_fiction_book(
+            [(5, "第五節", lines)],
+            primary_lang="zh",
+            qwen_client=client,
+            llm_mode="qwen",
+            chunk_size=25,
+        )
+
+    directed = result.chapter_lines[5]
+    assert [line.line_index for line in directed] == list(range(80))
+    assert all(line.speaker for line in directed)
+    assert directed[50].style_prompt.startswith("(")
+    assert directed[74].style_prompt.startswith("(")
 
 
 async def test_fiction_sfx_budget_caps_cues_per_50_lines() -> None:
