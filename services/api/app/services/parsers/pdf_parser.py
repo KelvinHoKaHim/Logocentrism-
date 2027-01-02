@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import re
 import threading
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 import pymupdf
 import pymupdf4llm
@@ -226,6 +228,140 @@ def _extract_pdf_cover(doc: pymupdf.Document) -> tuple[bytes | None, str | None]
     return pixmap.tobytes("jpeg"), "image/jpeg"
 
 
+def detect_effective_cpu_limit(
+    max_threads: int = 8,
+    *,
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+) -> tuple[int, str]:
+    """Detect effective container CPU limit from env, cgroup v2/v1, affinity, or host count."""
+    raw_env = (os.environ.get("PDF_LAYOUT_THREADS") or "").strip()
+    if raw_env:
+        try:
+            env_threads = int(raw_env)
+            if env_threads > 0:
+                return min(env_threads, max(1, max_threads)), "env:PDF_LAYOUT_THREADS"
+        except ValueError:
+            pass
+
+    candidates: list[tuple[int, str]] = []
+    cpu_max_path = cgroup_root / "cpu.max"
+    if cpu_max_path.is_file():
+        try:
+            parts = cpu_max_path.read_text(encoding="utf-8", errors="ignore").strip().split()
+            if len(parts) == 2 and parts[0] != "max":
+                quota = int(parts[0])
+                period = int(parts[1])
+                if quota > 0 and period > 0:
+                    candidates.append((max(1, quota // period), "cgroup_v2:cpu.max"))
+        except (OSError, ValueError):
+            pass
+
+    v1_quota_path = cgroup_root / "cpu" / "cpu.cfs_quota_us"
+    v1_period_path = cgroup_root / "cpu" / "cpu.cfs_period_us"
+    if v1_quota_path.is_file() and v1_period_path.is_file():
+        try:
+            quota = int(v1_quota_path.read_text(encoding="utf-8", errors="ignore").strip())
+            period = int(v1_period_path.read_text(encoding="utf-8", errors="ignore").strip())
+            if quota > 0 and period > 0:
+                candidates.append((max(1, quota // period), "cgroup_v1:cfs_quota"))
+        except (OSError, ValueError):
+            pass
+
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            affinity_count = len(os.sched_getaffinity(0))
+            if affinity_count > 0:
+                candidates.append((affinity_count, "sched_getaffinity"))
+        except OSError:
+            pass
+
+    host_cpus = os.cpu_count() or 1
+    candidates.append((max(1, host_cpus), "os.cpu_count"))
+    best_count, best_source = min(candidates, key=lambda item: item[0])
+    if best_count > max_threads:
+        return max(1, max_threads), f"cap:{best_source}"
+    return max(1, best_count), best_source
+
+
+def configure_onnx_cpu_runtime(max_threads: int = 8) -> dict[str, Any]:
+    """Idempotently cap ONNX Runtime & BLAS threads to the container's effective CPU quota.
+
+    Prevents upstream pymupdf-layout (which leaves intra_op_num_threads=0 and spinning on)
+    from spawning 128+ threads inside a 2-4 vCPU cgroup and thrashing CFS quota.
+    """
+    effective_cpus, source_desc = detect_effective_cpu_limit(max_threads=max_threads)
+    os.environ.setdefault("OMP_NUM_THREADS", str(effective_cpus))
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", str(effective_cpus))
+    os.environ.setdefault("MKL_NUM_THREADS", str(effective_cpus))
+
+    info: dict[str, Any] = {
+        "effective_cpus": effective_cpus,
+        "cpu_limit_source": source_desc,
+        "os_cpu_count": os.cpu_count(),
+    }
+    try:
+        import onnxruntime as ort
+    except ImportError:
+        return info
+
+    current_cls = ort.InferenceSession
+    if not getattr(current_cls, "_audiobook_patched", False):
+        orig_cls = current_cls
+
+        class _CgroupCappedInferenceSession(orig_cls):  # type: ignore[valid-type, misc]
+            _audiobook_patched = True
+
+            def __init__(
+                self,
+                path_or_bytes: Any,
+                sess_options: Any = None,
+                providers: Any = None,
+                provider_options: Any = None,
+                **kwargs: Any,
+            ) -> None:
+                so = sess_options if sess_options is not None else ort.SessionOptions()
+                if so.intra_op_num_threads == 0:
+                    so.intra_op_num_threads = effective_cpus
+                if so.inter_op_num_threads == 0:
+                    so.inter_op_num_threads = 1
+                so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+                try:
+                    so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+                except (RuntimeError, ValueError):
+                    pass
+                super().__init__(
+                    path_or_bytes,
+                    sess_options=so,
+                    providers=providers,
+                    provider_options=provider_options,
+                    **kwargs,
+                )
+
+        ort.InferenceSession = _CgroupCappedInferenceSession  # type: ignore[misc]
+    return info
+
+
+def _chunk_markdown(chunk: Any) -> str:
+    if isinstance(chunk, dict):
+        return str(chunk.get("text", ""))
+    return str(chunk)
+
+
+def _markdown_for_pages(doc: pymupdf.Document, page_indexes: list[int]) -> list[str]:
+    """Run PyMuPDF4LLM layout parsing for the given pages and return Markdown per page."""
+    if not page_indexes:
+        return []
+    chunks = pymupdf4llm.to_markdown(doc, pages=page_indexes, page_chunks=True)
+    texts: list[str] = []
+    if isinstance(chunks, list):
+        texts = [_chunk_markdown(chunk) for chunk in chunks]
+    elif chunks:
+        texts = [str(chunks)]
+    if len(texts) < len(page_indexes):
+        texts.extend([""] * (len(page_indexes) - len(texts)))
+    return texts[: len(page_indexes)]
+
+
 def _markdown_for_page(doc: pymupdf.Document, page_index: int) -> str:
     """Run PyMuPDF4LLM layout parsing for one page and return its Markdown."""
     chunks = pymupdf4llm.to_markdown(doc, pages=[page_index], page_chunks=True)
@@ -243,10 +379,15 @@ def parse_pdf(
     footnote_mode: Literal["skip", "inline"] = "skip",
     fallback_parser: ComplexPDFFallbackParser | None = None,
     min_chars_per_page: int = 35,
+    page_batch_size: int | None = None,
+    progress_callback: Callable[[int, int], None] | None = None,
     on_progress: ProgressCallback | None = None,
     cancel_event: threading.Event | None = None,
 ) -> ParsedBook:
     """Parse a PDF file or raw bytes via PyMuPDF4LLM with optional complex/scanned fallback."""
+    if page_batch_size is not None and page_batch_size <= 0:
+        raise ValueError("page_batch_size must be a positive integer.")
+    configure_onnx_cpu_runtime()
     pdf_bytes = Path(source).read_bytes() if isinstance(source, Path) else source
     doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     try:
@@ -294,24 +435,32 @@ def parse_pdf(
 
         repeating_edges = _detect_repeating_headers_footers(doc)
         cleaned_pages: list[list[str]] = []
-        for page_index in range(pages_total):
+        batch_size = page_batch_size or 1
+        for start in range(0, pages_total, batch_size):
             raise_if_cancelled(cancel_event)
-            raw_md = _markdown_for_page(doc, page_index)
-            cleaned_pages.append(
-                _clean_page_markdown(
-                    raw_md,
-                    repeating_edges=repeating_edges,
-                    footnote_mode=footnote_mode,
+            end = min(pages_total, start + batch_size)
+            if batch_size == 1:
+                raw_pages = [_markdown_for_page(doc, start)]
+            else:
+                raw_pages = _markdown_for_pages(doc, list(range(start, end)))
+            for raw_md in raw_pages:
+                cleaned_pages.append(
+                    _clean_page_markdown(
+                        raw_md,
+                        repeating_edges=repeating_edges,
+                        footnote_mode=footnote_mode,
+                    )
                 )
-            )
             emit_progress(
                 on_progress,
                 {
                     "phase": "reading_source",
-                    "pages_done": page_index + 1,
+                    "pages_done": end,
                     "pages_total": pages_total,
                 },
             )
+            if progress_callback is not None:
+                progress_callback(end, pages_total)
 
         raise_if_cancelled(cancel_event)
         emit_progress(

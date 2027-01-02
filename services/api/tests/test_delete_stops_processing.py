@@ -21,7 +21,10 @@ from app.db.models import Book, Chapter, Job
 from app.db.session import get_db_session
 from app.main import create_app
 from app.services.parsers import pdf_parser
-from app.services.storage import LocalDiskStorageBackend
+from app.services.parsers.control import ParseCancelled
+from app.services.parsers.models import ParsedBook
+from app.services.parsers.runpod_pdf_client import RunPodPDFParserClient
+from app.services.storage import LocalDiskStorageBackend, parsed_pdf_result_key
 from app.services.tts.mock_provider import MockTTSProvider
 from app.tasks.pipeline import get_storage_dep, get_tts_provider_dep
 from tests.test_api_e2e import _build_fiction_epub
@@ -267,5 +270,148 @@ async def test_delete_during_rendering_stops_work_and_does_not_restore_files(
             )
             assert book is None
             assert chapters == []
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_delete_during_remote_pdf_parse_stops_work_and_cancels_job(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage_dir = tmp_path / "storage"
+    storage = LocalDiskStorageBackend(storage_dir, public_base_url="http://testserver")
+    settings = Settings(
+        app_env="test",
+        storage_mode="local",
+        local_storage_path=str(storage_dir),
+        llm_mode="mock",
+        tts_provider="mock",
+        auto_seed_demo=False,
+        job_execution_mode="inline",
+        catalog_lookup_enabled=False,
+        pdf_parser_mode="runpod",
+        runpod_api_key="rp_test",
+        runpod_pdf_parser_endpoint_id="ep_pdf",
+    )
+    app, engine, factory = await _make_client(tmp_path, settings, storage)
+
+    parse_started = asyncio.Event()
+    parse_stopped = asyncio.Event()
+    progress_writes_after_delete = 0
+    deleted = False
+
+    async def _fake_parse_from_storage(
+        self: RunPodPDFParserClient,
+        *,
+        book_id: object,
+        source_r2_key: str,
+        footnote_mode: str = "skip",
+        min_chars_per_page: int = 35,
+        on_progress: object = None,
+        should_stop: object = None,
+    ) -> ParsedBook:
+        del self, source_r2_key, footnote_mode, min_chars_per_page
+        result_key = parsed_pdf_result_key(str(book_id))
+        storage.put_bytes(result_key, b"partial-remote-result", content_type="application/gzip")
+        if callable(on_progress):
+            maybe = on_progress(2, 6)
+            if asyncio.iscoroutine(maybe):
+                await maybe
+        parse_started.set()
+        nonlocal progress_writes_after_delete
+        try:
+            while True:
+                if deleted:
+                    progress_writes_after_delete += 1
+                if callable(should_stop):
+                    stop_now = should_stop()
+                    if asyncio.iscoroutine(stop_now):
+                        stop_now = await stop_now
+                    if stop_now:
+                        raise ParseCancelled("Book parsing was cancelled.")
+                await asyncio.sleep(0.05)
+        finally:
+            parse_stopped.set()
+            if storage.object_exists(result_key):
+                storage.delete_object(result_key)
+
+    monkeypatch.setattr(
+        RunPodPDFParserClient,
+        "parse_pdf_from_storage",
+        _fake_parse_from_storage,
+    )
+
+    headers = {"X-User-Id": str(uuid.uuid4())}
+    transport = ASGITransport(app=app)
+    try:
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            presign = await client.post(
+                "/v1/books/presign-upload",
+                json={"source_format": "pdf"},
+                headers=headers,
+            )
+            source_key = presign.json()["r2_key"]
+            put_resp = await client.put(
+                urlparse(presign.json()["upload_url"]).path,
+                content=_build_multipage_pdf(),
+                headers={"Content-Type": "application/pdf"},
+            )
+            assert put_resp.status_code == 200
+            created = await client.post(
+                "/v1/books",
+                json={
+                    "id": presign.json()["resource_id"],
+                    "title": "Delete During Remote Parse",
+                    "source_r2_key": source_key,
+                    "source_format": "pdf",
+                    "mode": "nonfiction",
+                    "primary_lang": "en",
+                },
+                headers=headers,
+            )
+            assert created.status_code == 201, created.text
+            book_id = uuid.UUID(created.json()["id"])
+
+            await asyncio.wait_for(parse_started.wait(), timeout=3.0)
+            progress = {}
+            for _ in range(40):
+                poll = await client.get(f"/v1/books/{book_id}", headers=headers)
+                assert poll.status_code == 200
+                progress = poll.json()["progress_json"]
+                if int(progress.get("pages_done") or 0) == 2:
+                    break
+                await asyncio.sleep(0.05)
+            assert progress.get("phase") == "reading_source"
+            assert int(progress.get("pages_done") or 0) == 2
+            assert int(progress.get("pages_total") or 0) == 6
+
+            deleted_resp = await client.delete(f"/v1/books/{book_id}", headers=headers)
+            assert deleted_resp.status_code == 200, deleted_resp.text
+            deleted = True
+
+            await asyncio.wait_for(parse_stopped.wait(), timeout=3.0)
+            await asyncio.sleep(0.3)
+            assert progress_writes_after_delete <= 2
+
+            missing = await client.get(f"/v1/books/{book_id}", headers=headers)
+            assert missing.status_code == 404
+            leftover = storage.list_keys_with_prefix(f"books/{book_id}")
+            assert leftover == []
+            assert storage.object_exists(parsed_pdf_result_key(book_id)) is False
+
+        async with factory() as session:
+            book = await session.get(Book, book_id)
+            chapters = (
+                (await session.execute(select(Chapter).where(Chapter.book_id == book_id)))
+                .scalars()
+                .all()
+            )
+            jobs = (
+                (await session.execute(select(Job).where(Job.target_id == book_id))).scalars().all()
+            )
+            assert book is None
+            assert chapters == []
+            assert jobs == []
     finally:
         await engine.dispose()

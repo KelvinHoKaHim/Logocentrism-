@@ -133,6 +133,10 @@ def book_m4b_key(book_id: uuid.UUID | str) -> str:
     return _validate_key(f"books/{book_id}/export/book.m4b")
 
 
+def parsed_pdf_result_key(book_id: uuid.UUID | str) -> str:
+    return _validate_key(f"books/{book_id}/parsed_pdf.json.gz")
+
+
 # ---------------------------------------------------------------------------
 # Storage backend abstraction
 # ---------------------------------------------------------------------------
@@ -153,6 +157,10 @@ class StorageBackend(ABC):
     @abstractmethod
     def get_bytes(self, key: str) -> bytes:
         """Download raw bytes for key, raising StorageNotFoundError if absent."""
+
+    def get_object_size(self, key: str) -> int:
+        """Return object size in bytes without downloading full body when supported."""
+        return len(self.get_bytes(key))
 
     @abstractmethod
     def object_exists(self, key: str) -> bool:
@@ -220,6 +228,9 @@ class LocalDiskStorageBackend(StorageBackend):
 
     def get_bytes(self, key: str) -> bytes:
         return self.resolve_local_path(key).read_bytes()
+
+    def get_object_size(self, key: str) -> int:
+        return int(self.resolve_local_path(key).stat().st_size)
 
     def resolve_local_path(self, key: str) -> Path:
         target = self._resolve_key(key)
@@ -319,6 +330,17 @@ class R2StorageBackend(StorageBackend):
         try:
             response = self._client.get_object(Bucket=self.bucket_name, Key=clean_key)
             return bytes(response["Body"].read())
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code in _NOT_FOUND_CODES:
+                raise StorageNotFoundError(f"Object not found in R2: {clean_key}") from exc
+            raise
+
+    def get_object_size(self, key: str) -> int:
+        clean_key = _validate_key(key)
+        try:
+            response = self._client.head_object(Bucket=self.bucket_name, Key=clean_key)
+            return int(response["ContentLength"])
         except ClientError as exc:
             code = str(exc.response.get("Error", {}).get("Code", ""))
             if code in _NOT_FOUND_CODES:

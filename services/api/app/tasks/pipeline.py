@@ -361,6 +361,90 @@ async def _run_parser_with_live_progress(
         cancel_event.set()
 
 
+async def _run_remote_pdf_parse_with_live_progress(
+    session: AsyncSession,
+    *,
+    book: Book,
+    storage: StorageBackend,
+    settings: Settings,
+    footnote_mode: Literal["skip", "inline"],
+) -> Any:
+    """Offload PDF parsing to Runpod while publishing page progress and honoring delete."""
+    if not settings.runpod_pdf_parser_endpoint_id.strip():
+        raise RuntimeError("PDF_PARSER_MODE=runpod requires RUNPOD_PDF_PARSER_ENDPOINT_ID.")
+    from app.services.parsers.runpod_pdf_client import RunPodPDFParserClient
+
+    cancel_event = threading.Event()
+    bind = session.bind
+    if bind is None:
+        raise RuntimeError("Database engine unavailable.")
+    factory = async_sessionmaker(bind, expire_on_commit=False)
+    book_id = book.id
+    register_cancel_event(book_id, cancel_event)
+
+    async def _book_gone() -> bool:
+        if cancel_event.is_set() or is_book_cancelled(book_id):
+            cancel_event.set()
+            return True
+        async with factory() as progress_session:
+            live_book = await progress_session.get(Book, book_id)
+            if live_book is None:
+                mark_book_cancelled(book_id)
+                cancel_event.set()
+                return True
+        return False
+
+    async def _on_parse_progress(pages_done: int, pages_total: int) -> None:
+        if await _book_gone():
+            raise ParseCancelled("Book parsing was cancelled.")
+        phase = (
+            "splitting_chapters"
+            if pages_total > 0 and pages_done >= pages_total
+            else "reading_source"
+        )
+        async with factory() as progress_session:
+            if is_book_cancelled(book_id):
+                cancel_event.set()
+                raise ParseCancelled("Book parsing was cancelled.")
+            live_book = await progress_session.get(Book, book_id)
+            if live_book is None:
+                mark_book_cancelled(book_id)
+                cancel_event.set()
+                raise ParseCancelled("Book parsing was cancelled.")
+            await publish_book_parse_progress(
+                progress_session,
+                live_book,
+                {
+                    "phase": phase,
+                    "pages_done": pages_done,
+                    "pages_total": pages_total,
+                    "chapters_done": 0,
+                    "chapters_total": 0,
+                },
+            )
+
+    pdf_client = RunPodPDFParserClient(
+        api_key=settings.runpod_api_key,
+        endpoint_id=settings.runpod_pdf_parser_endpoint_id,
+        storage=storage,
+        timeout_seconds=settings.runpod_pdf_parser_timeout_seconds,
+    )
+    try:
+        if await _book_gone():
+            raise ParseCancelled("Book parsing was cancelled.")
+        return await pdf_client.parse_pdf_from_storage(
+            book_id=book.id,
+            source_r2_key=book.source_r2_key,
+            footnote_mode=footnote_mode,
+            on_progress=_on_parse_progress,
+            should_stop=_book_gone,
+        )
+    except ParseCancelled as exc:
+        raise BookProcessingStopped(str(exc)) from exc
+    finally:
+        cancel_event.set()
+
+
 def _doubao_provider(settings: Settings) -> DoubaoTTSProvider:
     return DoubaoTTSProvider(
         api_key=settings.doubao_api_key,
@@ -898,19 +982,28 @@ async def run_book_direct_job(
         }
         await _persist_progress(session)
 
-        source_bytes = await run_blocking(storage.get_bytes, book.source_r2_key)
         footnote_mode: Literal["skip", "inline"] = (
             "inline" if book.settings_json.get("footnote_mode") == "inline" else "skip"
         )
-        parse_fn = parse_epub if book.source_format == "epub" else parse_pdf
-        parsed = await _run_parser_with_live_progress(
-            session,
-            book=book,
-            storage=storage,
-            parse_fn=parse_fn,
-            source_bytes=source_bytes,
-            footnote_mode=footnote_mode,
-        )
+        if book.source_format == "pdf" and settings.pdf_parser_mode == "runpod":
+            parsed = await _run_remote_pdf_parse_with_live_progress(
+                session,
+                book=book,
+                storage=storage,
+                settings=settings,
+                footnote_mode=footnote_mode,
+            )
+        else:
+            source_bytes = await run_blocking(storage.get_bytes, book.source_r2_key)
+            parse_fn = parse_epub if book.source_format == "epub" else parse_pdf
+            parsed = await _run_parser_with_live_progress(
+                session,
+                book=book,
+                storage=storage,
+                parse_fn=parse_fn,
+                source_bytes=source_bytes,
+                footnote_mode=footnote_mode,
+            )
         book = await _stop_if_book_deleted(session, book, storage)
 
         await publish_book_parse_progress(
