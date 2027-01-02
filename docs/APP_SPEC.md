@@ -307,4 +307,4 @@ books/{book_id}/export/book.m4b
   - User manual scroll pauses auto-scroll and shows floating `↓ Sync to audio` pill.
   - **Tap any line:** `TrackPlayer.seekTo(start_ms / 1000)`.
   - **Long-press any line (500 ms + haptic):** Opens `Fix This Line` bottom sheet (`Reassign Speaker`, `Edit Style / Emotion Prompt`, `Override Pronunciation`, `Toggle/Remove SFX`, primary CTA `Re-render Line (~3s)`).
-  - Bottom transport dock: scrubber bar, Speed (`0.75×`–`2.0×`), `-15s`, `Play/Pause`, `+30s`, Sleep Timer.
+  - Bottom transport dock: scrubber bar, Speed (`0.75×`–`2.0×`), Sleep Timer, previous chapter, `-15s`, `Play/Pause`, `+30s`, and next chapter. When a chapter finishes, playback continues with the next chapter in book order. The last chapter stops at the end. Previous chapter is unavailable on the first chapter; next chapter is unavailable on the last chapter. Manual chapter selection from the table of contents or book page still loads the chapter without starting playback.

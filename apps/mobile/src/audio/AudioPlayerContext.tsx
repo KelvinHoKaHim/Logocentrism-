@@ -20,7 +20,18 @@ import {
   setBgmVolume as applyBgmVolume,
   stopBgmStem,
 } from '@/audio/bgmStemPlayer';
+import {
+  advanceAfterChapterEnd,
+  selectChapterWithoutAutoplay,
+  skipToAdjacentChapter,
+  type ChapterLoadResult,
+} from '@/audio/chapterPlayback';
 import { ensurePlayerReady, getTrackPlayer } from '@/audio/trackPlayerService';
+import {
+  canSkipToNextChapter,
+  canSkipToPreviousChapter,
+  UNRENDERED_CHAPTER_ERROR,
+} from '@/utils/chapterSelect';
 import { findActiveLineIndex } from '@/utils/syncSearch';
 
 export type SleepTimerMinutes = null | 15 | 30 | 60;
@@ -38,12 +49,16 @@ interface AudioPlayerContextValue {
   sleepTimerMinutes: SleepTimerMinutes;
   chapterLoading: boolean;
   playbackError: string | null;
+  canSkipPreviousChapter: boolean;
+  canSkipNextChapter: boolean;
   loadChapter: (book: BookResponse, chapterIndex: number) => Promise<void>;
   unloadBook: (bookId?: string) => Promise<void>;
   refreshManifest: (manifest: ChapterSyncManifest, audioUrl?: string) => Promise<void>;
   togglePlayPause: () => Promise<void>;
   seekToMs: (ms: number) => Promise<void>;
   skipByMs: (deltaMs: number) => Promise<void>;
+  skipToPreviousChapter: () => Promise<void>;
+  skipToNextChapter: () => Promise<void>;
   setPlaybackRate: (rate: number) => Promise<void>;
   setSleepTimer: (minutes: SleepTimerMinutes) => void;
   bgmVolume: number;
@@ -70,12 +85,177 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
   const [chapterLoading, setChapterLoading] = useState<boolean>(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const nativeActiveRef = useRef<boolean>(false);
+  const activeBookRef = useRef<BookResponse | null>(null);
+  const activeChapterIndexRef = useRef<number>(0);
+  const isPlayingRef = useRef<boolean>(false);
+  const chapterLoadingRef = useRef<boolean>(false);
+  const sleepPausedRef = useRef<boolean>(false);
+  const handlingChapterEndRef = useRef<boolean>(false);
+  const playbackEpochRef = useRef<number>(0);
+  const positionMsRef = useRef<number>(0);
 
   const durationMs = manifest.duration_ms || 0;
   const activeLineIndex = useMemo(
     () => findActiveLineIndex(manifest.lines, positionMs),
     [manifest.lines, positionMs],
   );
+  const canSkipPreviousChapter = canSkipToPreviousChapter(activeBook?.chapters, activeChapterIndex);
+  const canSkipNextChapter = canSkipToNextChapter(activeBook?.chapters, activeChapterIndex);
+
+  const setPlaying = useCallback((next: boolean) => {
+    isPlayingRef.current = next;
+    setIsPlaying(next);
+  }, []);
+
+  const bumpPlaybackEpoch = useCallback(() => {
+    playbackEpochRef.current += 1;
+    return playbackEpochRef.current;
+  }, []);
+
+  const startPlayback = useCallback(async () => {
+    const TP = getTrackPlayer();
+    if (!TP || !nativeActiveRef.current) {
+      setPlaying(false);
+      return;
+    }
+    sleepPausedRef.current = false;
+    setPlaying(true);
+    try {
+      await TP.play();
+    } catch {
+      setPlaying(false);
+      setPlaybackError('Could not start audio playback.');
+      return;
+    }
+    await playBgmStem();
+    await seekBgmStem(positionMsRef.current);
+  }, [setPlaying]);
+
+  const loadChapterInternal = useCallback(
+    async (book: BookResponse, chapterIndex: number): Promise<ChapterLoadResult> => {
+      const ch =
+        book.chapters?.find((chapter) => chapter.chapter_index === chapterIndex) ??
+        book.chapters?.[0];
+      bumpPlaybackEpoch();
+      setPlaying(false);
+      setActiveBook(book);
+      activeBookRef.current = book;
+      setActiveChapterIndex(ch?.chapter_index ?? chapterIndex);
+      activeChapterIndexRef.current = ch?.chapter_index ?? chapterIndex;
+      setActiveChapterId(ch?.id ?? null);
+      setPositionMs(0);
+      positionMsRef.current = 0;
+      setPlaybackError(null);
+      nativeActiveRef.current = false;
+
+      if (!ch) {
+        const error = 'This book has no playable chapter.';
+        setManifest(EMPTY_SYNC_MANIFEST);
+        setHasBgmStem(false);
+        setPlaybackError(error);
+        await stopBgmStem();
+        return { ok: false, error };
+      }
+      if (ch.status !== 'ready') {
+        setManifest(EMPTY_SYNC_MANIFEST);
+        setHasBgmStem(false);
+        setPlaybackError(UNRENDERED_CHAPTER_ERROR);
+        const TP = getTrackPlayer();
+        if (TP) {
+          try {
+            await TP.reset();
+          } catch {
+            // Player may already be idle.
+          }
+        }
+        await stopBgmStem();
+        return { ok: false, error: UNRENDERED_CHAPTER_ERROR };
+      }
+
+      setChapterLoading(true);
+      chapterLoadingRef.current = true;
+      try {
+        const pb = await apiClient.getChapterPlayback(book.id, ch.id);
+        if (pb.sync_manifest) {
+          setManifest(pb.sync_manifest);
+        }
+        const bgmUrl = pb.bgm_audio_url ?? null;
+        setHasBgmStem(Boolean(bgmUrl));
+        await loadBgmStem(bgmUrl);
+        if (!pb.audio_url) {
+          throw new Error('Chapter audio is not available.');
+        }
+        const ready = await ensurePlayerReady();
+        const TP = getTrackPlayer();
+        if (!ready || !TP) {
+          throw new Error('Audio player is not ready.');
+        }
+        await TP.reset();
+        await TP.add({
+          id: ch.id,
+          url: pb.audio_url,
+          title: ch.title,
+          artist: book.author ?? 'Audiobook Studio',
+          album: book.title,
+        });
+        nativeActiveRef.current = true;
+        return { ok: true };
+      } catch (err) {
+        nativeActiveRef.current = false;
+        setHasBgmStem(false);
+        const error = err instanceof Error ? err.message : 'Could not load chapter audio.';
+        setPlaybackError(error);
+        return { ok: false, error };
+      } finally {
+        setChapterLoading(false);
+        chapterLoadingRef.current = false;
+      }
+    },
+    [bumpPlaybackEpoch, setPlaying],
+  );
+
+  const loadChapter = useCallback(
+    async (book: BookResponse, chapterIndex: number) => {
+      sleepPausedRef.current = false;
+      await selectChapterWithoutAutoplay({
+        chapterIndex,
+        loadChapter: (nextIndex) => loadChapterInternal(book, nextIndex),
+      });
+    },
+    [loadChapterInternal],
+  );
+
+  const handleChapterEnded = useCallback(async () => {
+    if (handlingChapterEndRef.current) return;
+    handlingChapterEndRef.current = true;
+    const book = activeBookRef.current;
+    const chapterIndex = activeChapterIndexRef.current;
+    const stillPlaying = isPlayingRef.current;
+    const sleepPaused = sleepPausedRef.current;
+    setPlaying(false);
+    await pauseBgmStem();
+    try {
+      if (!book) return;
+      await advanceAfterChapterEnd({
+        chapters: book.chapters,
+        currentChapterIndex: chapterIndex,
+        sleepPaused,
+        stillPlaying,
+        loadChapter: (nextIndex) => loadChapterInternal(book, nextIndex),
+        startPlayback: async () => {
+          if (sleepPausedRef.current) return;
+          await startPlayback();
+        },
+      });
+    } finally {
+      handlingChapterEndRef.current = false;
+    }
+  }, [loadChapterInternal, setPlaying, startPlayback]);
+
+  const handleChapterEndedRef = useRef(handleChapterEnded);
+  useEffect(() => {
+    handleChapterEndedRef.current = handleChapterEnded;
+  }, [handleChapterEnded]);
 
   // 200ms progress polling cadence matching useProgress(0.2)
   useEffect(() => {
@@ -92,11 +272,15 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
             paused?: boolean;
           };
           if (p.ended || (p.duration > 0 && p.position >= p.duration - 0.05 && p.paused)) {
-            setPositionMs(Math.round(p.duration * 1000));
-            setIsPlaying(false);
+            const endMs = Math.round(p.duration * 1000);
+            setPositionMs(endMs);
+            positionMsRef.current = endMs;
+            await handleChapterEndedRef.current();
             return;
           }
-          setPositionMs(Math.round(p.position * 1000));
+          const nextMs = Math.round(p.position * 1000);
+          setPositionMs(nextMs);
+          positionMsRef.current = nextMs;
           return;
         } catch {
           // Keep the last known position if the player cannot report progress.
@@ -110,7 +294,9 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
   useEffect(() => {
     if (!sleepTimerMinutes) return;
     const timeout = setTimeout(() => {
-      setIsPlaying(false);
+      sleepPausedRef.current = true;
+      bumpPlaybackEpoch();
+      setPlaying(false);
       const TP = getTrackPlayer();
       if (TP && nativeActiveRef.current) {
         void TP.pause();
@@ -119,72 +305,21 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       setSleepTimerMinutes(null);
     }, sleepTimerMinutes * 60 * 1000);
     return () => clearTimeout(timeout);
-  }, [sleepTimerMinutes]);
-
-  const loadChapter = useCallback(async (book: BookResponse, chapterIndex: number) => {
-    const ch =
-      book.chapters?.find((chapter) => chapter.chapter_index === chapterIndex) ??
-      book.chapters?.[0];
-    setIsPlaying(false);
-    setActiveBook(book);
-    setActiveChapterIndex(ch?.chapter_index ?? chapterIndex);
-    setActiveChapterId(ch?.id ?? null);
-    setPositionMs(0);
-    setPlaybackError(null);
-    nativeActiveRef.current = false;
-
-    if (!ch) {
-      setPlaybackError('This book has no playable chapter.');
-      return;
-    }
-    if (ch.status !== 'ready') {
-      setPlaybackError('This chapter is not rendered yet.');
-      return;
-    }
-
-    setChapterLoading(true);
-    try {
-      const pb = await apiClient.getChapterPlayback(book.id, ch.id);
-      if (pb.sync_manifest) {
-        setManifest(pb.sync_manifest);
-      }
-      const bgmUrl = pb.bgm_audio_url ?? null;
-      setHasBgmStem(Boolean(bgmUrl));
-      await loadBgmStem(bgmUrl);
-      if (!pb.audio_url) {
-        throw new Error('Chapter audio is not available.');
-      }
-      const ready = await ensurePlayerReady();
-      const TP = getTrackPlayer();
-      if (!ready || !TP) {
-        throw new Error('Audio player is not ready.');
-      }
-      await TP.reset();
-      await TP.add({
-        id: ch.id,
-        url: pb.audio_url,
-        title: ch.title,
-        artist: book.author ?? 'Audiobook Studio',
-        album: book.title,
-      });
-      nativeActiveRef.current = true;
-    } catch (err) {
-      nativeActiveRef.current = false;
-      setHasBgmStem(false);
-      setPlaybackError(err instanceof Error ? err.message : 'Could not load chapter audio.');
-    } finally {
-      setChapterLoading(false);
-    }
-  }, []);
+  }, [sleepTimerMinutes, bumpPlaybackEpoch, setPlaying]);
 
   const unloadBook = useCallback(async (bookId?: string) => {
     if (bookId && activeBook?.id !== bookId) return;
-    setIsPlaying(false);
+    bumpPlaybackEpoch();
+    sleepPausedRef.current = false;
+    setPlaying(false);
     setActiveBook(null);
+    activeBookRef.current = null;
     setActiveChapterIndex(0);
+    activeChapterIndexRef.current = 0;
     setActiveChapterId(null);
     setManifest(EMPTY_SYNC_MANIFEST);
     setPositionMs(0);
+    positionMsRef.current = 0;
     setPlaybackError(null);
     setHasBgmStem(false);
     nativeActiveRef.current = false;
@@ -197,7 +332,7 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       }
     }
     await stopBgmStem();
-  }, [activeBook]);
+  }, [activeBook, bumpPlaybackEpoch, setPlaying]);
 
   const refreshManifest = useCallback(
     async (nextManifest: ChapterSyncManifest, audioUrl?: string) => {
@@ -226,18 +361,23 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
   );
 
   const togglePlayPause = useCallback(async () => {
-    const nextPlaying = !isPlaying;
+    const nextPlaying = !isPlayingRef.current;
     const TP = getTrackPlayer();
     if (nextPlaying && TP && !nativeActiveRef.current && activeBook) {
       // Prime iOS Safari audio element synchronously during tap gesture before awaiting fetch.
       (TP as { unlock?: () => void }).unlock?.();
       await loadChapter(activeBook, activeChapterIndex);
       if (!nativeActiveRef.current) {
-        setIsPlaying(false);
+        setPlaying(false);
         return;
       }
     }
-    setIsPlaying(nextPlaying);
+    if (!nextPlaying) {
+      bumpPlaybackEpoch();
+    } else {
+      sleepPausedRef.current = false;
+    }
+    setPlaying(nextPlaying);
     if (TP && nativeActiveRef.current) {
       try {
         if (nextPlaying) {
@@ -247,25 +387,26 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
         }
       } catch {
         if (nextPlaying) {
-          setIsPlaying(false);
+          setPlaying(false);
           setPlaybackError('Could not start audio playback.');
         }
       }
     } else if (nextPlaying) {
-      setIsPlaying(false);
+      setPlaying(false);
     }
     if (nextPlaying && nativeActiveRef.current) {
       await playBgmStem();
-      await seekBgmStem(positionMs);
+      await seekBgmStem(positionMsRef.current);
     } else {
       await pauseBgmStem();
     }
-  }, [isPlaying, activeBook, activeChapterIndex, loadChapter, positionMs]);
+  }, [activeBook, activeChapterIndex, bumpPlaybackEpoch, loadChapter, setPlaying]);
 
   const seekToMs = useCallback(
     async (ms: number) => {
       const clamped = Math.max(0, Math.min(durationMs, Math.round(ms)));
       setPositionMs(clamped);
+      positionMsRef.current = clamped;
       const TP = getTrackPlayer();
       if (TP && nativeActiveRef.current) {
         try {
@@ -285,6 +426,31 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
     },
     [positionMs, seekToMs],
   );
+
+  const skipChapter = useCallback(
+    async (direction: -1 | 1) => {
+      const book = activeBookRef.current;
+      if (!book || chapterLoadingRef.current) return;
+      const resumePlayback = isPlayingRef.current;
+      await skipToAdjacentChapter({
+        chapters: book.chapters,
+        currentChapterIndex: activeChapterIndexRef.current,
+        direction,
+        resumePlayback,
+        loadChapter: (nextIndex) => loadChapterInternal(book, nextIndex),
+        startPlayback,
+      });
+    },
+    [loadChapterInternal, startPlayback],
+  );
+
+  const skipToPreviousChapter = useCallback(async () => {
+    await skipChapter(-1);
+  }, [skipChapter]);
+
+  const skipToNextChapter = useCallback(async () => {
+    await skipChapter(1);
+  }, [skipChapter]);
 
   const setBgmVolume = useCallback((next: number) => {
     setBgmVolumeState(next);
@@ -329,12 +495,16 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       sleepTimerMinutes,
       chapterLoading,
       playbackError,
+      canSkipPreviousChapter,
+      canSkipNextChapter,
       loadChapter,
       unloadBook,
       refreshManifest,
       togglePlayPause,
       seekToMs,
       skipByMs,
+      skipToPreviousChapter,
+      skipToNextChapter,
       setPlaybackRate,
       setSleepTimer: setSleepTimerMinutes,
       bgmVolume,
@@ -356,12 +526,16 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
       sleepTimerMinutes,
       chapterLoading,
       playbackError,
+      canSkipPreviousChapter,
+      canSkipNextChapter,
       loadChapter,
       unloadBook,
       refreshManifest,
       togglePlayPause,
       seekToMs,
       skipByMs,
+      skipToPreviousChapter,
+      skipToNextChapter,
       setPlaybackRate,
       bgmVolume,
       bgmMuted,

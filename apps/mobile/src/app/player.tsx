@@ -47,6 +47,10 @@ export default function PlayerScreen() {
     togglePlayPause,
     seekToMs,
     skipByMs,
+    skipToPreviousChapter,
+    skipToNextChapter,
+    canSkipPreviousChapter,
+    canSkipNextChapter,
     setPlaybackRate,
     setSleepTimer,
     bgmVolume,
@@ -334,11 +338,39 @@ export default function PlayerScreen() {
           </Text>
         </View>
 
-        <View style={styles.transportRow}>
+        <View style={styles.auxRow}>
           <Pressable onPress={handleCycleSpeed} style={styles.auxBtn}>
             <Text style={[styles.auxText, { color: colors.primaryInk }]}>
               {playbackRate.toFixed(2).replace(/\.00$/, '')}×
             </Text>
+          </Pressable>
+          <Pressable onPress={handleCycleSleep} style={styles.auxBtn}>
+            <Ionicons
+              name="moon-outline"
+              size={18}
+              color={sleepTimerMinutes ? colors.brandAccent : colors.primaryInk}
+            />
+            <Text
+              style={[
+                styles.auxSub,
+                { color: sleepTimerMinutes ? colors.brandAccent : colors.mutedInk },
+              ]}
+            >
+              {sleepTimerMinutes ? `${sleepTimerMinutes}m` : 'Off'}
+            </Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.transportRow}>
+          <Pressable
+            onPress={() => void skipToPreviousChapter()}
+            disabled={!canSkipPreviousChapter || chapterLoading}
+            hitSlop={8}
+            style={[styles.skipBtn, (!canSkipPreviousChapter || chapterLoading) && styles.skipDisabled]}
+            accessibilityLabel="Previous chapter"
+            accessibilityState={{ disabled: !canSkipPreviousChapter || chapterLoading }}
+          >
+            <Ionicons name="play-skip-back" size={22} color={colors.primaryInk} />
           </Pressable>
 
           <Pressable onPress={() => void skipByMs(-15000)} hitSlop={8} style={styles.skipBtn}>
@@ -358,20 +390,15 @@ export default function PlayerScreen() {
             <Text style={[styles.skipNum, { color: colors.mutedInk }]}>30s</Text>
           </Pressable>
 
-          <Pressable onPress={handleCycleSleep} style={styles.auxBtn}>
-            <Ionicons
-              name="moon-outline"
-              size={18}
-              color={sleepTimerMinutes ? colors.brandAccent : colors.primaryInk}
-            />
-            <Text
-              style={[
-                styles.auxSub,
-                { color: sleepTimerMinutes ? colors.brandAccent : colors.mutedInk },
-              ]}
-            >
-              {sleepTimerMinutes ? `${sleepTimerMinutes}m` : 'Off'}
-            </Text>
+          <Pressable
+            onPress={() => void skipToNextChapter()}
+            disabled={!canSkipNextChapter || chapterLoading}
+            hitSlop={8}
+            style={[styles.skipBtn, (!canSkipNextChapter || chapterLoading) && styles.skipDisabled]}
+            accessibilityLabel="Next chapter"
+            accessibilityState={{ disabled: !canSkipNextChapter || chapterLoading }}
+          >
+            <Ionicons name="play-skip-forward" size={22} color={colors.primaryInk} />
           </Pressable>
         </View>
       </View>
@@ -589,6 +616,12 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '500',
   },
+  auxRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
   transportRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -609,6 +642,9 @@ const styles = StyleSheet.create({
   },
   skipBtn: {
     alignItems: 'center',
+  },
+  skipDisabled: {
+    opacity: 0.35,
   },
   skipNum: {
     fontSize: 10,
