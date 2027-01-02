@@ -18,6 +18,10 @@ import { apiClient } from '@/api/client';
 import type { VoiceResponse, VoiceSampleResponse } from '@/api/generated';
 import { playPreviewUrl, stopPreviewAudio, unlockPreviewAudio } from '@/audio/webPreviewPlayer';
 import { useTheme } from '@/theme/ThemeProvider';
+import {
+  contentTypeForVoiceSample,
+  voiceSampleDocumentPickerOptions,
+} from '@/utils/voiceSamplePicker';
 
 export interface VoiceEditSheetProps {
   visible: boolean;
@@ -103,27 +107,24 @@ export function VoiceEditSheet({
   };
 
   const handleAddSamples = async () => {
-    const result = await DocumentPicker.getDocumentAsync({
-      type: ['audio/*'],
-      copyToCacheDirectory: true,
-      multiple: true,
-    });
+    const result = await DocumentPicker.getDocumentAsync(voiceSampleDocumentPickerOptions());
     if (result.canceled || !result.assets?.length) return;
     setBusy(true);
     try {
       let latestVoice = voice;
       let latestSamples = samples;
       for (const asset of result.assets.slice(0, 50)) {
+        const contentType = contentTypeForVoiceSample(asset.name, asset.mimeType);
         const presign = await apiClient.presignVoiceUpload({
           voice_id: voice.id,
           filename: asset.name,
-          content_type: asset.mimeType ?? 'audio/wav',
+          content_type: contentType,
         });
         const fileResp = await fetch(asset.uri);
         const blob = await fileResp.blob();
         const putResp = await fetch(presign.upload_url, {
           method: 'PUT',
-          headers: { 'Content-Type': asset.mimeType ?? 'audio/wav' },
+          headers: { 'Content-Type': contentType },
           body: blob,
         });
         if (!putResp.ok) {
