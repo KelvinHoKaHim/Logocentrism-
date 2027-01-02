@@ -73,10 +73,14 @@ async function buildHeaders(extra?: Record<string, string>): Promise<Record<stri
   return headers;
 }
 
-async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function requestJson<T>(
+  path: string,
+  init: RequestInit = {},
+  timeoutMs = 45000,
+): Promise<T> {
   const headers = await buildHeaders(init.headers as Record<string, string> | undefined);
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 45000);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`${API_BASE_URL}${path}`, {
       ...init,
@@ -214,10 +218,14 @@ export const apiClient = {
   },
 
   async createBook(body: CreateBookRequest): Promise<BookResponse> {
-    const res = await requestJson<BookResponse>('/v1/books', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    });
+    const res = await requestJson<BookResponse>(
+      '/v1/books',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+      120000,
+    );
     return normalizeBook(res);
   },
 

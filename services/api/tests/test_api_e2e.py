@@ -25,6 +25,7 @@ from app.db.session import get_db_session
 from app.main import create_app
 from app.services.storage import LocalDiskStorageBackend
 from app.tasks.pipeline import get_storage_dep
+from tests.book_wait import wait_for_book_status
 
 
 def _build_wav_bytes(duration_s: float = 3.0) -> bytes:
@@ -178,8 +179,8 @@ def test_full_end_to_end_api_flow(tmp_path: Path) -> None:
                 },
             )
             assert create_b.status_code == 201
-            book = create_b.json()
-            book_id = book["id"]
+            book_id = create_b.json()["id"]
+            book = wait_for_book_status(client, book_id)
             assert book["status"] == "awaiting_cast_review"
             assert len(book["chapters"]) == 1
             chapter_id = book["chapters"][0]["id"]

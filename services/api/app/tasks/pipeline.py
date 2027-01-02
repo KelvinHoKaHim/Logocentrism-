@@ -410,7 +410,7 @@ async def run_book_direct_job(
     try:
         book.status = "parsing"
         book.progress_json = {"stage": "parsing", "chapters_done": 0, "chapters_total": 0}
-        await session.flush()
+        await _persist_progress(session)
 
         source_bytes = storage.get_bytes(book.source_r2_key)
         footnote_mode: Literal["skip", "inline"] = (
@@ -484,7 +484,7 @@ async def run_book_direct_job(
             "chapters_done": 0,
             "chapters_total": total_chapters,
         }
-        await session.flush()
+        await _persist_progress(session)
 
         char_rows_by_name: dict[str, Character] = {}
         co_seq_list: list[list[uuid.UUID]] = []

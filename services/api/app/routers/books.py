@@ -46,11 +46,10 @@ from app.services.guardrails import (
 from app.services.storage import StorageBackend, upload_source_key
 from app.services.tts import TTSProvider
 from app.tasks.arq_client import enqueue_arq_job
+from app.tasks.inline_jobs import schedule_inline_book_direct
 from app.tasks.pipeline import (
-    get_qwen_client_dep,
     get_storage_dep,
     get_tts_provider_dep,
-    run_book_direct_job,
     run_book_render_job,
 )
 
@@ -170,20 +169,24 @@ async def create_book(
     session.add_all([book, job])
     await session.flush()
 
+    # Commit before directing so a client timeout cannot roll back the uploaded book.
+    engine = session.bind
+    await session.commit()
     if settings.job_execution_mode == "arq":
-        await session.commit()
         await enqueue_arq_job(settings, "book_direct_task", str(book_id), str(job.id))
     else:
-        qwen_client = get_qwen_client_dep(settings)
-        await run_book_direct_job(
-            session,
+        if engine is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Database engine unavailable.",
+            )
+        schedule_inline_book_direct(
+            engine=engine,
             book_id=book_id,
-            storage=storage,
-            qwen_client=qwen_client,
-            settings=settings,
             job_id=job.id,
+            storage=storage,
+            settings=settings,
         )
-        await session.commit()
 
     refreshed = (
         await session.execute(
