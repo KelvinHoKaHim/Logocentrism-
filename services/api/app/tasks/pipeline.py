@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -11,7 +12,7 @@ from typing import Any, Literal
 
 from fastapi import Depends
 from sqlalchemy import delete, func, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from app.config import Settings, get_settings
@@ -26,7 +27,16 @@ from app.db.models import (
     VoiceEmotionClip,
 )
 from app.services.audio_master import ChapterSyncManifest, export_m4b, re_stitch_chapter
+from app.services.book_delete import delete_book_storage
 from app.services.book_metadata import enrich_book_metadata
+from app.services.book_processing import (
+    BookProcessingStopped,
+    book_still_exists,
+    ensure_book_active,
+    is_book_cancelled,
+    mark_book_cancelled,
+    register_cancel_event,
+)
 from app.services.director.casting import auto_cast_book, extract_co_occurring_pairs
 from app.services.director.fiction import direct_fiction_book
 from app.services.director.nonfiction import direct_nonfiction_chapter
@@ -36,6 +46,7 @@ from app.services.director.soundscape import (
 )
 from app.services.guardrails import estimate_book_cost
 from app.services.offload import run_blocking
+from app.services.parsers.control import ParseCancelled
 from app.services.parsers.epub_parser import parse_epub
 from app.services.parsers.pdf_parser import parse_pdf
 from app.services.qwen_client import QwenClient
@@ -241,12 +252,113 @@ async def publish_book_direct_progress(
         "lines_total",
         "book_lines_done",
         "book_lines_total",
+        "characters_done",
+        "characters_total",
+        "cast_done",
+        "cast_total",
     ):
         if key in update and update[key] is not None:
             payload[key] = update[key]
     book.progress_json = payload
     await _persist_progress(session)
     return payload
+
+
+async def publish_book_parse_progress(
+    session: AsyncSession,
+    book: Book,
+    update: dict[str, Any],
+) -> dict[str, Any]:
+    """Commit live parsing position so polling clients can see page/chapter work."""
+    payload: dict[str, Any] = {
+        **_progress_meta(book),
+        "stage": "parsing",
+        "phase": str(update.get("phase") or "reading_source"),
+        "chapters_done": int(update.get("chapters_done") or 0),
+        "chapters_total": int(update.get("chapters_total") or 0),
+    }
+    for key in (
+        "pages_done",
+        "pages_total",
+        "items_done",
+        "items_total",
+        "current_chapter_index",
+        "current_chapter_title",
+    ):
+        if key in update and update[key] is not None:
+            payload[key] = update[key]
+    if "stage_started_at" not in payload:
+        payload["stage_started_at"] = _utc_now_iso()
+    book.progress_json = payload
+    await _persist_progress(session)
+    return payload
+
+
+async def _stop_if_book_deleted(
+    session: AsyncSession,
+    book: Book,
+    storage: StorageBackend,
+) -> Book:
+    """Reload the book or clean leftover files after a mid-job delete."""
+    try:
+        return await ensure_book_active(session, book.id)
+    except BookProcessingStopped:
+        delete_book_storage(book, storage)
+        raise
+
+
+async def _run_parser_with_live_progress(
+    session: AsyncSession,
+    *,
+    book: Book,
+    storage: StorageBackend,
+    parse_fn: Any,
+    source_bytes: bytes,
+    footnote_mode: Literal["skip", "inline"],
+) -> Any:
+    """Parse off the event loop while publishing real page/item progress."""
+    loop = asyncio.get_running_loop()
+    cancel_event = threading.Event()
+    bind = session.bind
+    if bind is None:
+        raise RuntimeError("Database engine unavailable.")
+    factory = async_sessionmaker(bind, expire_on_commit=False)
+    book_id = book.id
+    register_cancel_event(book_id, cancel_event)
+
+    async def _publish_from_parser(update: dict[str, Any]) -> None:
+        async with factory() as progress_session:
+            if is_book_cancelled(book_id):
+                cancel_event.set()
+                return
+            live_book = await progress_session.get(Book, book_id)
+            if live_book is None:
+                mark_book_cancelled(book_id)
+                cancel_event.set()
+                return
+            await publish_book_parse_progress(progress_session, live_book, update)
+
+    def _on_progress(update: dict[str, Any]) -> None:
+        if cancel_event.is_set() or is_book_cancelled(book_id):
+            cancel_event.set()
+            raise ParseCancelled("Book parsing was cancelled.")
+        future = asyncio.run_coroutine_threadsafe(_publish_from_parser(update), loop)
+        future.result(timeout=15)
+        if cancel_event.is_set() or is_book_cancelled(book_id):
+            raise ParseCancelled("Book parsing was cancelled.")
+
+    try:
+        return await run_blocking(
+            parse_fn,
+            source_bytes,
+            footnote_mode=footnote_mode,
+            on_progress=_on_progress,
+            cancel_event=cancel_event,
+        )
+    except ParseCancelled as exc:
+        raise BookProcessingStopped(str(exc)) from exc
+    finally:
+        cancel_event.set()
 
 
 def _doubao_provider(settings: Settings) -> DoubaoTTSProvider:
@@ -769,31 +881,70 @@ async def run_book_direct_job(
 ) -> Book:
     book = await session.get(Book, book_id)
     if book is None:
-        raise ValueError(f"Book not found: {book_id}")
+        raise BookProcessingStopped(f"Book {book_id} was deleted.")
     job = await session.get(Job, job_id) if job_id else None
     if job is not None:
         job.status = "running"
 
     try:
+        book = await _stop_if_book_deleted(session, book, storage)
         book.status = "parsing"
-        book.progress_json = {"stage": "parsing", "chapters_done": 0, "chapters_total": 0}
+        book.progress_json = {
+            "stage": "parsing",
+            "phase": "reading_source",
+            "chapters_done": 0,
+            "chapters_total": 0,
+            "stage_started_at": _utc_now_iso(),
+        }
         await _persist_progress(session)
 
         source_bytes = await run_blocking(storage.get_bytes, book.source_r2_key)
         footnote_mode: Literal["skip", "inline"] = (
             "inline" if book.settings_json.get("footnote_mode") == "inline" else "skip"
         )
-        if book.source_format == "epub":
-            parsed = await run_blocking(parse_epub, source_bytes, footnote_mode=footnote_mode)
-        else:
-            parsed = await run_blocking(parse_pdf, source_bytes, footnote_mode=footnote_mode)
+        parse_fn = parse_epub if book.source_format == "epub" else parse_pdf
+        parsed = await _run_parser_with_live_progress(
+            session,
+            book=book,
+            storage=storage,
+            parse_fn=parse_fn,
+            source_bytes=source_bytes,
+            footnote_mode=footnote_mode,
+        )
+        book = await _stop_if_book_deleted(session, book, storage)
 
+        await publish_book_parse_progress(
+            session,
+            book,
+            {
+                "phase": "metadata",
+                "chapters_done": len(parsed.chapters),
+                "chapters_total": len(parsed.chapters),
+                **(
+                    {
+                        "pages_done": book.progress_json.get("pages_done"),
+                        "pages_total": book.progress_json.get("pages_total"),
+                    }
+                    if book.progress_json.get("pages_total")
+                    else {}
+                ),
+                **(
+                    {
+                        "items_done": book.progress_json.get("items_done"),
+                        "items_total": book.progress_json.get("items_total"),
+                    }
+                    if book.progress_json.get("items_total")
+                    else {}
+                ),
+            },
+        )
         await enrich_book_metadata(
             book,
             storage=storage,
             settings=settings,
             parsed=parsed,
         )
+        book = await _stop_if_book_deleted(session, book, storage)
 
         # Clear any prior directing output cleanly if re-run
         await session.execute(delete(Chapter).where(Chapter.book_id == book.id))
@@ -823,7 +974,36 @@ async def run_book_direct_job(
 
         chapters_by_idx: dict[int, Chapter] = {}
         presplit_by_idx: dict[int, list[PreSplitLine]] = {}
+        parse_chapters_total = len(parsed.chapters)
         for parsed_ch in parsed.chapters:
+            book = await _stop_if_book_deleted(session, book, storage)
+            await publish_book_parse_progress(
+                session,
+                book,
+                {
+                    "phase": "splitting_sentences",
+                    "chapters_done": parsed_ch.chapter_index,
+                    "chapters_total": parse_chapters_total,
+                    "current_chapter_index": parsed_ch.chapter_index,
+                    "current_chapter_title": parsed_ch.title,
+                    **(
+                        {
+                            "pages_done": (book.progress_json or {}).get("pages_done"),
+                            "pages_total": (book.progress_json or {}).get("pages_total"),
+                        }
+                        if (book.progress_json or {}).get("pages_total")
+                        else {}
+                    ),
+                    **(
+                        {
+                            "items_done": (book.progress_json or {}).get("items_done"),
+                            "items_total": (book.progress_json or {}).get("items_total"),
+                        }
+                        if (book.progress_json or {}).get("items_total")
+                        else {}
+                    ),
+                },
+            )
             ch = Chapter(
                 book_id=book.id,
                 chapter_index=parsed_ch.chapter_index,
@@ -839,6 +1019,34 @@ async def run_book_direct_job(
                 parsed_ch.paragraphs or parsed_ch.text,
                 primary_lang=primary_lang,
                 pronunciation_rules=rule_items,
+            )
+            book = await _stop_if_book_deleted(session, book, storage)
+            await publish_book_parse_progress(
+                session,
+                book,
+                {
+                    "phase": "splitting_sentences",
+                    "chapters_done": parsed_ch.chapter_index + 1,
+                    "chapters_total": parse_chapters_total,
+                    "current_chapter_index": parsed_ch.chapter_index,
+                    "current_chapter_title": parsed_ch.title,
+                    **(
+                        {
+                            "pages_done": (book.progress_json or {}).get("pages_done"),
+                            "pages_total": (book.progress_json or {}).get("pages_total"),
+                        }
+                        if (book.progress_json or {}).get("pages_total")
+                        else {}
+                    ),
+                    **(
+                        {
+                            "items_done": (book.progress_json or {}).get("items_done"),
+                            "items_total": (book.progress_json or {}).get("items_total"),
+                        }
+                        if (book.progress_json or {}).get("items_total")
+                        else {}
+                    ),
+                },
             )
 
         total_chapters = len(chapters_by_idx)
@@ -871,10 +1079,24 @@ async def run_book_direct_job(
             session.add(narrator)
             await session.flush()
             char_rows_by_name["Narrator"] = narrator
+            await publish_book_direct_progress(
+                session,
+                book,
+                {
+                    "chapters_done": 0,
+                    "chapters_total": total_chapters,
+                    "book_lines_done": 0,
+                    "book_lines_total": total_direct_lines,
+                    "phase": "directing",
+                    "characters_done": 1,
+                    "characters_total": 1,
+                },
+            )
 
             total_lines = 0
             directed_lines_done = 0
             for idx, ch in sorted(chapters_by_idx.items()):
+                book = await _stop_if_book_deleted(session, book, storage)
                 lines = presplit_by_idx[idx]
                 await publish_book_direct_progress(
                     session,
@@ -891,13 +1113,44 @@ async def run_book_direct_job(
                         "phase": "directing",
                     },
                 )
+
+                async def _on_nonfiction_progress(
+                    update: dict[str, Any],
+                    *,
+                    chapter_index: int = idx,
+                    chapter_title: str = ch.title,
+                    chapter_line_count: int = len(lines),
+                    lines_already_done: int = directed_lines_done,
+                    live_book: Book = book,
+                ) -> None:
+                    live_book = await _stop_if_book_deleted(session, live_book, storage)
+                    await publish_book_direct_progress(
+                        session,
+                        live_book,
+                        {
+                            "chapters_done": chapter_index,
+                            "chapters_total": total_chapters,
+                            "current_chapter_index": chapter_index,
+                            "current_chapter_title": chapter_title,
+                            "lines_done": int(update.get("lines_done") or 0),
+                            "lines_total": chapter_line_count,
+                            "current_line_index": update.get("current_line_index"),
+                            "book_lines_done": lines_already_done
+                            + int(update.get("lines_done") or 0),
+                            "book_lines_total": total_direct_lines,
+                            "phase": "directing",
+                        },
+                    )
+
                 directed = await direct_nonfiction_chapter(
                     lines,
                     heading_breadcrumb=ch.heading_path or ch.title,
                     footnote_mode=footnote_mode,
                     qwen_client=qwen_client,
                     llm_mode=settings.llm_mode,
+                    on_progress=_on_nonfiction_progress,
                 )
+                book = await _stop_if_book_deleted(session, book, storage)
                 line_by_idx = {ln.line_index: ln for ln in lines}
                 kept_index = 0
                 for d in directed:
@@ -946,6 +1199,19 @@ async def run_book_direct_job(
                     },
                 )
             narrator.line_count = total_lines
+            await publish_book_direct_progress(
+                session,
+                book,
+                {
+                    "chapters_done": total_chapters,
+                    "chapters_total": total_chapters,
+                    "book_lines_done": total_direct_lines,
+                    "book_lines_total": total_direct_lines,
+                    "phase": "bios",
+                    "characters_done": 1,
+                    "characters_total": 1,
+                },
+            )
         else:
             chapter_inputs = [
                 (idx, chapters_by_idx[idx].title, presplit_by_idx[idx])
@@ -954,6 +1220,7 @@ async def run_book_direct_job(
             live_ambience = await run_blocking(available_ambience_tags, storage)
 
             async def _on_fiction_progress(update: dict[str, Any]) -> None:
+                await _stop_if_book_deleted(session, book, storage)
                 await publish_book_direct_progress(session, book, update)
 
             fic_result = await direct_fiction_book(
@@ -966,7 +1233,9 @@ async def run_book_direct_job(
                 on_progress=_on_fiction_progress,
             )
 
-            for spec in fic_result.characters:
+            bios_total = len(fic_result.characters)
+            for bio_index, spec in enumerate(fic_result.characters):
+                book = await _stop_if_book_deleted(session, book, storage)
                 char_row = Character(
                     book_id=book.id,
                     canonical_name=spec.canonical_name,
@@ -980,6 +1249,19 @@ async def run_book_direct_job(
                 session.add(char_row)
                 await session.flush()
                 char_rows_by_name[spec.canonical_name] = char_row
+                await publish_book_direct_progress(
+                    session,
+                    book,
+                    {
+                        "chapters_done": total_chapters,
+                        "chapters_total": total_chapters,
+                        "book_lines_done": total_direct_lines,
+                        "book_lines_total": total_direct_lines,
+                        "phase": "bios",
+                        "characters_done": bio_index + 1,
+                        "characters_total": bios_total,
+                    },
+                )
 
             for idx, ch in sorted(chapters_by_idx.items()):
                 ch.rolling_summary = fic_result.chapter_summaries.get(idx)
@@ -1029,6 +1311,7 @@ async def run_book_direct_job(
             or_(Voice.is_starter.is_(True), Voice.user_id == book.user_id),
         )
         available_voices = list((await session.execute(voice_stmt)).scalars())
+        cast_total = len(char_rows_by_name)
         if available_voices and char_rows_by_name:
             pairs = extract_co_occurring_pairs(co_seq_list) if co_seq_list else set()
             assignments = auto_cast_book(
@@ -1038,12 +1321,43 @@ async def run_book_direct_job(
                 co_occurring_pairs=pairs,
             )
             char_by_id = {c.id: c for c in char_rows_by_name.values()}
-            for a in assignments:
-                char_obj = char_by_id[a.character_id]
-                char_obj.assigned_voice_id = a.assigned_voice_id
-                char_obj.match_reason = a.match_reason
-                if a.voice_design_prompt:
-                    char_obj.voice_design_prompt = a.voice_design_prompt
+            await publish_book_direct_progress(
+                session,
+                book,
+                {
+                    "chapters_done": total_chapters,
+                    "chapters_total": total_chapters,
+                    "book_lines_done": total_direct_lines,
+                    "book_lines_total": total_direct_lines,
+                    "phase": "casting",
+                    "characters_done": cast_total,
+                    "characters_total": cast_total,
+                    "cast_done": 0,
+                    "cast_total": cast_total,
+                },
+            )
+            for cast_index, assignment in enumerate(assignments):
+                book = await _stop_if_book_deleted(session, book, storage)
+                char_obj = char_by_id[assignment.character_id]
+                char_obj.assigned_voice_id = assignment.assigned_voice_id
+                char_obj.match_reason = assignment.match_reason
+                if assignment.voice_design_prompt:
+                    char_obj.voice_design_prompt = assignment.voice_design_prompt
+                await publish_book_direct_progress(
+                    session,
+                    book,
+                    {
+                        "chapters_done": total_chapters,
+                        "chapters_total": total_chapters,
+                        "book_lines_done": total_direct_lines,
+                        "book_lines_total": total_direct_lines,
+                        "phase": "casting",
+                        "characters_done": cast_total,
+                        "characters_total": cast_total,
+                        "cast_done": cast_index + 1,
+                        "cast_total": max(cast_total, len(assignments)),
+                    },
+                )
 
         total_chars = sum(
             len(ln.display_text) for lines in presplit_by_idx.values() for ln in lines
@@ -1075,7 +1389,21 @@ async def run_book_direct_job(
             job.status = "succeeded"
         await session.flush()
         return book
+    except BookProcessingStopped:
+        await session.rollback()
+        raise
+    except ParseCancelled:
+        await session.rollback()
+        raise BookProcessingStopped(f"Book {book_id} was deleted.") from None
     except Exception as exc:
+        still_there = False
+        try:
+            still_there = await book_still_exists(session, book_id)
+        except Exception:
+            still_there = False
+        if is_book_cancelled(book_id) or not still_there:
+            await session.rollback()
+            raise BookProcessingStopped(f"Book {book_id} was deleted.") from exc
         book.status = "failed"
         book.progress_json = {"stage": "failed", "error": str(exc)}
         if job is not None:
@@ -1095,10 +1423,12 @@ async def run_chapter_render_job(
 ) -> ChapterSyncManifest:
     chapter = await session.get(Chapter, chapter_id)
     if chapter is None:
-        raise ValueError(f"Chapter not found: {chapter_id}")
+        raise BookProcessingStopped(f"Chapter {chapter_id} is no longer available.")
     chapter.status = "rendering"
     await _persist_progress(session)
     book = await session.get(Book, chapter.book_id)
+    if book is None:
+        raise BookProcessingStopped(f"Book for chapter {chapter_id} was deleted.")
     tts_provider = provider_for_book(
         settings,
         book.tts_engine if book is not None else None,
@@ -1171,6 +1501,8 @@ async def run_chapter_render_job(
         clip_r2_key: str | None = None,
     ) -> None:
         nonlocal lines_done
+        if book is not None:
+            await _stop_if_book_deleted(session, book, storage)
         sl = lines_by_id[prepared.line_id]
         if clip_hash is not None:
             sl.clip_hash = clip_hash
@@ -1231,6 +1563,8 @@ async def run_chapter_render_job(
             phase="mixing",
         )
 
+    if book is not None:
+        await _stop_if_book_deleted(session, book, storage)
     manifest = await re_stitch_chapter(session, chapter_id, storage)
     if book is not None:
         await publish_book_render_progress(
@@ -1256,7 +1590,7 @@ async def run_book_render_job(
 ) -> Book:
     book = await session.get(Book, book_id)
     if book is None:
-        raise ValueError(f"Book not found: {book_id}")
+        raise BookProcessingStopped(f"Book {book_id} was deleted.")
     job = await session.get(Job, job_id) if job_id else None
     if job is not None:
         job.status = "running"
@@ -1264,6 +1598,7 @@ async def run_book_render_job(
     prior_meta = _progress_meta(book)
 
     try:
+        book = await _stop_if_book_deleted(session, book, storage)
         tts_provider = provider_for_book(settings, book.tts_engine, tts_provider)
         book.status = "rendering"
         chapters = list(
@@ -1294,6 +1629,7 @@ async def run_book_render_job(
 
         total_duration_ms = 0
         for idx, ch in enumerate(chapters):
+            book = await _stop_if_book_deleted(session, book, storage)
             manifest = await run_chapter_render_job(
                 session,
                 chapter_id=ch.id,
@@ -1325,7 +1661,18 @@ async def run_book_render_job(
             job.status = "succeeded"
         await session.flush()
         return book
+    except BookProcessingStopped:
+        await session.rollback()
+        raise
     except Exception as exc:
+        still_there = False
+        try:
+            still_there = await book_still_exists(session, book_id)
+        except Exception:
+            still_there = False
+        if is_book_cancelled(book_id) or not still_there:
+            await session.rollback()
+            raise BookProcessingStopped(f"Book {book_id} was deleted.") from exc
         book.status = "failed"
         book.progress_json = {"stage": "failed", "error": str(exc)}
         if job is not None:

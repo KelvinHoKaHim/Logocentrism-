@@ -432,6 +432,8 @@ async def direct_fiction_book(
             "book_lines_done": book_lines_done,
             "book_lines_total": book_lines_total,
             "phase": phase,
+            "characters_done": 0,
+            "characters_total": len(known_characters),
         }
         if chapter_index is not None:
             payload["current_chapter_index"] = chapter_index
