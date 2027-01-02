@@ -17,7 +17,12 @@ from app.config import Settings
 from app.db import Base, create_db_engine, seed_starter_voices
 from app.db.models import Book, Job
 from app.services.parsers.models import ParsedBook, ParsedChapter
-from app.services.parsers.pdf_parser import LowTextPDFError, parse_pdf
+from app.services.parsers.pdf_parser import (
+    LowTextPDFError,
+    configure_onnx_cpu_runtime,
+    detect_effective_cpu_limit,
+    parse_pdf,
+)
 from app.services.parsers.runpod_pdf_client import (
     RunPodPDFParserClient,
     deploy_pdf_parser_endpoint,
@@ -76,6 +81,70 @@ def test_parse_pdf_batched_matches_unbatched_and_reports_progress() -> None:
     )
     assert batched == unbatched
     assert progress == [(2, 4), (4, 4)]
+
+
+def test_detect_effective_cpu_limit_cgroup_v2(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PDF_LAYOUT_THREADS", raising=False)
+    cg_dir = tmp_path / "cgroup"
+    cg_dir.mkdir()
+    (cg_dir / "cpu.max").write_text("400000 100000\n", encoding="utf-8")
+    count, source = detect_effective_cpu_limit(max_threads=8, cgroup_root=cg_dir)
+    assert count == 4
+    assert source == "cgroup_v2:cpu.max"
+
+    (cg_dir / "cpu.max").write_text("max 100000\n", encoding="utf-8")
+    fallback_count, fallback_source = detect_effective_cpu_limit(max_threads=8, cgroup_root=cg_dir)
+    assert 1 <= fallback_count <= 8
+    assert fallback_source != "cgroup_v2:cpu.max"
+
+    monkeypatch.setenv("PDF_LAYOUT_THREADS", "3")
+    env_count, env_source = detect_effective_cpu_limit(max_threads=8, cgroup_root=cg_dir)
+    assert env_count == 3
+    assert env_source == "env:PDF_LAYOUT_THREADS"
+
+
+def test_configure_onnx_cpu_runtime_preserves_explicit_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import onnxruntime as ort
+
+    recorded: list[tuple[int, int, str | None]] = []
+
+    class _FakeSession:
+        def __init__(
+            self,
+            path_or_bytes: Any,
+            sess_options: Any = None,
+            providers: Any = None,
+            provider_options: Any = None,
+            **kwargs: Any,
+        ) -> None:
+            del path_or_bytes, providers, provider_options, kwargs
+            assert sess_options is not None
+            recorded.append(
+                (
+                    sess_options.intra_op_num_threads,
+                    sess_options.inter_op_num_threads,
+                    sess_options.execution_mode.name,
+                )
+            )
+
+    monkeypatch.setenv("PDF_LAYOUT_THREADS", "3")
+    monkeypatch.setattr(ort, "InferenceSession", _FakeSession)
+    info = configure_onnx_cpu_runtime(max_threads=8)
+    assert info["effective_cpus"] == 3
+
+    ort.InferenceSession("default.onnx")
+    explicit = ort.SessionOptions()
+    explicit.intra_op_num_threads = 1
+    explicit.inter_op_num_threads = 1
+    ort.InferenceSession("explicit.onnx", sess_options=explicit)
+
+    assert recorded[0] == (3, 1, "ORT_SEQUENTIAL")
+    assert recorded[1] == (1, 1, "ORT_SEQUENTIAL")
 
 
 def test_serialize_roundtrip_parsed_book_gz() -> None:

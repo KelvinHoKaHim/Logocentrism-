@@ -27,9 +27,14 @@ elif (_API_ROOT / "app" / "services" / "parsers").is_dir() and str(_API_ROOT) no
     sys.path.insert(0, str(_API_ROOT))
 
 from app.services.parsers.models import ParsedBook
-from app.services.parsers.pdf_parser import LowTextPDFError, parse_pdf
+from app.services.parsers.pdf_parser import (
+    LowTextPDFError,
+    configure_onnx_cpu_runtime,
+    parse_pdf,
+)
 
 _WARMED_UP = False
+_RUNTIME_INFO: dict[str, Any] = {}
 _DEFAULT_PAGE_BATCH_SIZE = 25
 
 
@@ -103,9 +108,29 @@ def _peak_rss_mb() -> float:
     return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 2)
 
 
+def _cgroup_cpu_max() -> str:
+    path = Path("/sys/fs/cgroup/cpu.max")
+    if path.is_file():
+        return path.read_text(encoding="utf-8", errors="ignore").strip()
+    return "unavailable"
+
+
+def _runtime_telemetry() -> dict[str, Any]:
+    global _RUNTIME_INFO
+    if not _RUNTIME_INFO:
+        _RUNTIME_INFO = configure_onnx_cpu_runtime()
+    return {
+        "effective_cpus": _RUNTIME_INFO.get("effective_cpus"),
+        "cpu_limit_source": _RUNTIME_INFO.get("cpu_limit_source"),
+        "os_cpu_count": _RUNTIME_INFO.get("os_cpu_count"),
+        "cgroup_cpu_max": _cgroup_cpu_max(),
+    }
+
+
 def warmup_layout_models() -> float:
     """Initialize PyMuPDF4LLM + BoxRFDGNN ONNX sessions on a tiny synthetic PDF."""
-    global _WARMED_UP
+    global _WARMED_UP, _RUNTIME_INFO
+    _RUNTIME_INFO = configure_onnx_cpu_runtime()
     t0 = time.perf_counter()
     doc = pymupdf.open()
     try:
@@ -252,6 +277,7 @@ def _parse_event(
         "source_bytes": len(pdf_bytes),
         "peak_rss_mb": _peak_rss_mb(),
         "cpu_count": os.cpu_count(),
+        **_runtime_telemetry(),
         "layout_loaded": "pymupdf.layout" in sys.modules,
         "timings": {
             "download_seconds": round(download_s, 3),
@@ -360,6 +386,7 @@ def _benchmark_event(
         "peak_rss_mb": _peak_rss_mb(),
         "cpu_count": os.cpu_count(),
         "cpu_model": _cpu_model(),
+        **_runtime_telemetry(),
         "pymupdf4llm_version": _pymupdf4llm_version(),
         "layout_loaded": "pymupdf.layout" in sys.modules,
     }
@@ -381,6 +408,7 @@ def handler(
             "action": action,
             "cpu_count": os.cpu_count(),
             "cpu_model": _cpu_model(),
+            **_runtime_telemetry(),
             "pymupdf4llm_version": _pymupdf4llm_version(),
             "layout_loaded": "pymupdf.layout" in sys.modules,
             "warmup_seconds": warmup_s,
@@ -401,5 +429,5 @@ if __name__ == "__main__":
     import runpod  # type: ignore[import-untyped]
 
     warmup_s = warmup_layout_models()
-    print(f"PDF layout worker warmed up in {warmup_s:.3f}s", flush=True)
+    print(f"PDF layout worker warmed up in {warmup_s:.3f}s {_runtime_telemetry()}", flush=True)
     runpod.serverless.start({"handler": handler})

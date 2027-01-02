@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -113,12 +114,18 @@ async def run_benchmark(
         t_local = time.perf_counter()
         local_parsed = parse_pdf(source_bytes)
         local_parse_s = round(time.perf_counter() - t_local, 3)
+        print(
+            f"[bench] local_source_parse={local_parse_s:.3f}s bytes={len(source_bytes)}",
+            file=sys.stderr,
+            flush=True,
+        )
 
         cpu_specs = await _fetch_endpoint_cpu_specs(settings.runpod_api_key, endpoint_id)
 
         # Phase 1: Cold-start + parse with full parity check against local parse_pdf.
         cold_result_key = f"benchmarks/pdf-parser/{uuid.uuid4()}_cold.json.gz"
         result_keys.append(cold_result_key)
+        print("[bench] phase 1: cold parse submitting...", file=sys.stderr, flush=True)
         t_cold = time.perf_counter()
         cold_job = await client.submit_job(
             {
@@ -143,10 +150,23 @@ async def run_benchmark(
         text_equal = [c.text for c in remote_parsed.chapters] == [
             c.text for c in local_parsed.chapters
         ]
+        print(
+            f"[bench] phase 1 done: wall={cold_wall_s:.2f}s "
+            f"delay_ms={cold_status.get('delayTime')} "
+            f"exec_ms={cold_status.get('executionTime')} "
+            f"parse_s={cold_out.get('timings', {}).get('parse_seconds')} "
+            f"effective_cpus={cold_out.get('effective_cpus')} "
+            f"os_cpu_count={cold_out.get('os_cpu_count')} "
+            f"cgroup={cold_out.get('cgroup_cpu_max')} "
+            f"exact_equal={exact_parity}",
+            file=sys.stderr,
+            flush=True,
+        )
 
         # Phase 2: Warm parse on same source PDF.
         warm_result_key = f"benchmarks/pdf-parser/{uuid.uuid4()}_warm.json.gz"
         result_keys.append(warm_result_key)
+        print("[bench] phase 2: warm parse submitting...", file=sys.stderr, flush=True)
         t_warm = time.perf_counter()
         warm_job = await client.submit_job(
             {
@@ -163,12 +183,33 @@ async def run_benchmark(
         warm_out = warm_status.get("output") or {}
         if not warm_out.get("ok"):
             raise RuntimeError(f"Warm parse failed: {warm_out}")
+        print(
+            f"[bench] phase 2 done: wall={warm_wall_s:.2f}s "
+            f"delay_ms={warm_status.get('delayTime')} "
+            f"exec_ms={warm_status.get('executionTime')} "
+            f"parse_s={warm_out.get('timings', {}).get('parse_seconds')}",
+            file=sys.stderr,
+            flush=True,
+        )
 
         # Phase 3: Full-length benchmark (repeat_pages_to=1710 when using a shorter slice).
         bench_out: dict[str, Any] | None = None
         bench_wall_s: float | None = None
         bench_costs: list[dict[str, Any]] = []
         if repeat_pages_to >= 0:
+            print(
+                f"[bench] phase 3: full benchmark (repeat_pages_to={repeat_pages_to})...",
+                file=sys.stderr,
+                flush=True,
+            )
+
+            def _log_progress(done: int, total: int) -> None:
+                print(
+                    f"[bench] phase 3 progress: {done}/{total} pages",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
             t_bench = time.perf_counter()
             bench_job = await client.submit_job(
                 {
@@ -179,12 +220,20 @@ async def run_benchmark(
                     "page_batch_size": page_batch_size,
                 }
             )
-            bench_status = await client.poll_job(bench_job)
+            bench_status = await client.poll_job(bench_job, on_progress=_log_progress)
             bench_wall_s = round(time.perf_counter() - t_bench, 3)
             bench_out = bench_status.get("output") or {}
             if not bench_out.get("ok"):
                 raise RuntimeError(f"Full benchmark failed: {bench_out}")
             bench_costs = _estimate_cpu_costs(float(bench_out["parse_seconds"]), cpu_specs)
+            print(
+                f"[bench] phase 3 done: wall={bench_wall_s:.2f}s "
+                f"parse_s={bench_out.get('parse_seconds')} "
+                f"s_per_page={bench_out.get('seconds_per_page')} "
+                f"rss_mb={bench_out.get('peak_rss_mb')}",
+                file=sys.stderr,
+                flush=True,
+            )
 
         return {
             "endpoint_id": endpoint_id,
