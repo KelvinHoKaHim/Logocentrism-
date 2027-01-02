@@ -25,6 +25,10 @@ import { apiClient } from '@/api/client';
 import type { VoiceResponse, VoiceSampleResponse } from '@/api/generated';
 import { playPreviewUrl, stopPreviewAudio, unlockPreviewAudio } from '@/audio/webPreviewPlayer';
 import { useTheme } from '@/theme/ThemeProvider';
+import {
+  contentTypeForVoiceSample,
+  voiceSampleDocumentPickerOptions,
+} from '@/utils/voiceSamplePicker';
 
 type LangCode = 'yue' | 'en' | 'zh';
 type CaptureMode = 'library' | 'record';
@@ -221,17 +225,13 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
   };
 
   const handleUploadFile = async () => {
-    const result = await DocumentPicker.getDocumentAsync({
-      type: ['audio/*'],
-      copyToCacheDirectory: true,
-      multiple: true,
-    });
+    const result = await DocumentPicker.getDocumentAsync(voiceSampleDocumentPickerOptions());
     if (result.canceled || !result.assets?.[0]) return;
     const [first, ...rest] = result.assets.slice(0, 50);
     const created = await uploadAndTagAudio(
       first.uri,
       first.name,
-      first.mimeType ?? 'audio/wav',
+      contentTypeForVoiceSample(first.name, first.mimeType),
     );
     if (!created || rest.length === 0) return;
     setBusy(true);
@@ -239,16 +239,17 @@ export function NewVoiceSheet({ visible, onClose, onVoiceCreated }: NewVoiceShee
       let latestCount = created.dataset_clip_count ?? 1;
       for (const asset of rest) {
         if (latestCount >= 50) break;
+        const contentType = contentTypeForVoiceSample(asset.name, asset.mimeType);
         const presign = await apiClient.presignVoiceUpload({
           voice_id: created.id,
           filename: asset.name,
-          content_type: asset.mimeType ?? 'audio/wav',
+          content_type: contentType,
         });
         const fileResp = await fetch(asset.uri);
         const blob = await fileResp.blob();
         const putResp = await fetch(presign.upload_url, {
           method: 'PUT',
-          headers: { 'Content-Type': asset.mimeType ?? 'audio/wav' },
+          headers: { 'Content-Type': contentType },
           body: blob,
         });
         if (!putResp.ok) {
