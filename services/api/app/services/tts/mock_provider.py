@@ -9,6 +9,7 @@ import re
 import numpy as np
 import soundfile as sf
 
+from app.services.offload import run_blocking
 from app.services.tts.base import TTSProvider, VoiceConfig
 
 MOCK_SAMPLE_RATE = 32_000
@@ -49,6 +50,19 @@ class MockTTSProvider(TTSProvider):
     ) -> bytes:
         del lang, emotion_slot, speed_factor
         self.call_count += 1
+        return await run_blocking(
+            self._synthesize_line_sync,
+            text,
+            voice_config,
+            style_prompt,
+        )
+
+    def _synthesize_line_sync(
+        self,
+        text: str,
+        voice_config: VoiceConfig,
+        style_prompt: str,
+    ) -> bytes:
         duration_s = estimate_mock_duration_seconds(text, style_prompt)
         num_samples = max(1, round(duration_s * self.sample_rate))
 

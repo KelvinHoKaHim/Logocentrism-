@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -47,6 +50,7 @@ from app.services.storage import (
     voice_ref_wav_key,
 )
 from app.services.tts import (
+    CachedClipResult,
     DoubaoTTSProvider,
     EdgeTTSProvider,
     EmotionClipConfig,
@@ -72,6 +76,39 @@ from app.services.voice_tagger import categorize_voice_sample
 def get_storage_dep() -> StorageBackend:
     """Dependency returning configured StorageBackend."""
     return get_storage_backend()
+
+
+DEFAULT_RENDER_LINE_CONCURRENCY = 3
+MAX_RENDER_LINE_CONCURRENCY = 8
+
+
+def render_line_concurrency_limit(settings: Settings) -> int:
+    """Return a small bounded in-flight synthesis limit for chapter rendering."""
+    try:
+        value = int(settings.render_line_concurrency)
+    except (TypeError, ValueError):
+        value = DEFAULT_RENDER_LINE_CONCURRENCY
+    if value < 1:
+        return 1
+    return min(value, MAX_RENDER_LINE_CONCURRENCY)
+
+
+@dataclass(frozen=True)
+class _PreparedLineSynth:
+    """Immutable TTS inputs for one script line, captured before concurrent synthesis."""
+
+    line_id: uuid.UUID
+    line_index: int
+    text_to_speak: str
+    lang_for_tts: str
+    voice_cfg: VoiceConfig
+    style_for_tts: str
+    emotion_slot: str | None
+    speed_factor: float
+    skip_hashes: frozenset[str]
+    existing_clip_hash: str | None
+    existing_clip_r2_key: str | None
+    expected_hash: str
 
 
 _PROGRESS_META_KEYS = (
@@ -291,6 +328,204 @@ def get_tts_provider_dep(
 ) -> TTSProvider:
     """Dependency returning configured TTSProvider (mock by default)."""
     return resolve_tts_provider(settings)
+
+
+def _prepare_line_synth(
+    sl: ScriptLine,
+    *,
+    book: Book | None,
+    fallback_voice: Voice,
+    settings: Settings,
+) -> _PreparedLineSynth:
+    """Resolve spoken text, voice, style, language, emotion, and speed for one line."""
+    voice = (
+        sl.character.assigned_voice
+        if sl.character is not None and sl.character.assigned_voice is not None
+        else fallback_voice
+    )
+    voice_cfg = build_voice_config(voice, settings)
+    raw_spoken = (sl.pronunciation_override or sl.spoken_text).strip()
+    primary_lang = book.primary_lang if book is not None else "en"
+    cantonese_register = book.cantonese_register if book is not None else None
+    book_mode = book.mode if book is not None else None
+    directed_style, emotion_slot, speed_factor = delivery_for_book_mode(
+        book_mode=book_mode,
+        style_prompt=sl.style_prompt,
+        emotion_slot=sl.emotion_slot,
+        speed_factor=sl.speed_factor,
+        source_text=raw_spoken,
+    )
+    text_to_speak, lang_for_tts, style_for_tts = prepare_line_for_tts(
+        spoken_text=raw_spoken,
+        style_prompt=directed_style,
+        lang_hint=sl.lang_hint,
+        primary_lang=primary_lang,
+        cantonese_register=cantonese_register,
+        book_mode=book_mode,
+    )
+    assigned = sl.character.assigned_voice if sl.character is not None else None
+    needs_yue_design = (
+        primary_lang == "yue"
+        and lang_for_tts == "yue"
+        and (
+            sl.character is not None
+            and (
+                sl.character.assigned_voice_id is None
+                or (assigned is not None and not voice_supports_yue(assigned.profile_json))
+            )
+        )
+    )
+    if sl.character is not None and (sl.character.assigned_voice_id is None or needs_yue_design):
+        traits = sl.character.vocal_traits_json or {}
+        design = sl.character.voice_design_prompt
+        if primary_lang == "yue":
+            design = cantonese_voice_design_prompt(
+                existing=design,
+                gender=str(traits.get("gender") or "") or None,
+                age_group=str(traits.get("age_group") or "") or None,
+            )
+        voice_cfg = voice_cfg.model_copy(
+            update={
+                "model_type": "voice_design",
+                "voice_design_prompt": design,
+                "ref_wav_r2_key": None,
+                "lora_r2_key": None,
+                "lora_version": 0,
+            }
+        )
+    expected_hash = compute_clip_hash(
+        spoken_text=text_to_speak,
+        voice_id=voice_cfg.voice_id,
+        lora_version=voice_cfg.lora_version,
+        style_prompt=style_for_tts,
+        model_version=voice_cfg.model_version,
+    )
+    skip_hashes = {expected_hash}
+    if lang_for_tts == "yue":
+        # Keep already-rendered clips whose hash was computed before
+        # Cantonese synthesis text was converted to traditional characters.
+        legacy_text = speak_latin_runs_as_words(raw_spoken.strip())
+        skip_hashes.add(
+            compute_clip_hash(
+                spoken_text=legacy_text,
+                voice_id=voice_cfg.voice_id,
+                lora_version=voice_cfg.lora_version,
+                style_prompt=style_for_tts,
+                model_version=voice_cfg.model_version,
+            )
+        )
+    return _PreparedLineSynth(
+        line_id=sl.id,
+        line_index=sl.line_index,
+        text_to_speak=text_to_speak,
+        lang_for_tts=lang_for_tts,
+        voice_cfg=voice_cfg,
+        style_for_tts=style_for_tts,
+        emotion_slot=emotion_slot,
+        speed_factor=speed_factor,
+        skip_hashes=frozenset(skip_hashes),
+        existing_clip_hash=sl.clip_hash,
+        existing_clip_r2_key=sl.clip_r2_key,
+        expected_hash=expected_hash,
+    )
+
+
+async def _existing_line_clip_reusable(
+    prepared: _PreparedLineSynth,
+    storage: StorageBackend,
+) -> bool:
+    if not prepared.existing_clip_r2_key or prepared.existing_clip_hash not in prepared.skip_hashes:
+        return False
+    return bool(await run_blocking(storage.object_exists, prepared.existing_clip_r2_key))
+
+
+def _clip_result_without_wav(result: CachedClipResult) -> CachedClipResult:
+    """Keep clip identity for DB writes and drop WAV bytes before mixing reloads them."""
+    return CachedClipResult(
+        clip_hash=result.clip_hash,
+        r2_key=result.r2_key,
+        wav_bytes=b"",
+        cache_hit=result.cache_hit,
+    )
+
+
+async def _synthesize_prepared_lines(
+    *,
+    prepared_lines: list[_PreparedLineSynth],
+    tts_provider: TTSProvider,
+    storage: StorageBackend,
+    concurrency: int,
+) -> AsyncIterator[tuple[list[_PreparedLineSynth], CachedClipResult]]:
+    """Yield finished line groups as bounded concurrent synthesis completes.
+
+    Identical clip hashes share one in-flight synthesis so cache semantics stay
+    the same as the sequential path. Mixing later still walks original line_index
+    order. The caller writes clip records on the request session; synthesis tasks
+    never touch that session.
+    """
+    if not prepared_lines:
+        return
+
+    semaphore = asyncio.Semaphore(concurrency)
+    lines_by_hash: dict[str, list[_PreparedLineSynth]] = {}
+    for prepared in prepared_lines:
+        lines_by_hash.setdefault(prepared.expected_hash, []).append(prepared)
+
+    async def _synthesize_one(prepared: _PreparedLineSynth) -> CachedClipResult:
+        async with semaphore:
+            return await tts_provider.synthesize_cached(
+                text=prepared.text_to_speak,
+                lang=prepared.lang_for_tts,
+                voice_config=prepared.voice_cfg,
+                style_prompt=prepared.style_for_tts,
+                storage=storage,
+                emotion_slot=prepared.emotion_slot,
+                speed_factor=prepared.speed_factor,
+            )
+
+    hash_tasks: dict[str, asyncio.Task[CachedClipResult]] = {
+        clip_hash: asyncio.create_task(
+            _synthesize_one(group[0]),
+            name=f"synth-line-{group[0].line_index}",
+        )
+        for clip_hash, group in lines_by_hash.items()
+    }
+    pending = set(hash_tasks.values())
+    task_hash = {task: clip_hash for clip_hash, task in hash_tasks.items()}
+    try:
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            failure: BaseException | None = None
+            finished_ok: list[asyncio.Task[CachedClipResult]] = []
+            for task in done:
+                if task.cancelled():
+                    failure = failure or RuntimeError("Line synthesis was cancelled.")
+                    continue
+                exc = task.exception()
+                if exc is not None:
+                    failure = failure or exc
+                    continue
+                finished_ok.append(task)
+            for task in finished_ok:
+                clip_hash = task_hash[task]
+                yield lines_by_hash[clip_hash], _clip_result_without_wav(task.result())
+            if failure is not None:
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
+                    for task in pending:
+                        if task.cancelled() or task.exception() is not None:
+                            continue
+                        clip_hash = task_hash[task]
+                        yield lines_by_hash[clip_hash], _clip_result_without_wav(task.result())
+                raise failure
+    finally:
+        leftover = [task for task in hash_tasks.values() if not task.done()]
+        for task in leftover:
+            task.cancel()
+        if leftover:
+            await asyncio.gather(*leftover, return_exceptions=True)
 
 
 def provider_for_book(
@@ -908,120 +1143,30 @@ async def run_chapter_render_job(
             phase="synthesizing",
         )
 
-    for sl in script_lines:
-        if book is not None:
-            await publish_book_render_progress(
-                session,
-                book,
-                chapter=chapter,
-                current_line_index=sl.line_index,
-                lines_done=lines_done,
-                lines_total=lines_total,
-                phase="synthesizing",
-            )
-        voice = (
-            sl.character.assigned_voice
-            if sl.character is not None and sl.character.assigned_voice is not None
-            else fallback_voice
+    prepared_lines = [
+        _prepare_line_synth(
+            sl,
+            book=book,
+            fallback_voice=fallback_voice,
+            settings=settings,
         )
-        voice_cfg = build_voice_config(voice, settings)
-        raw_spoken = (sl.pronunciation_override or sl.spoken_text).strip()
-        primary_lang = book.primary_lang if book is not None else "en"
-        cantonese_register = book.cantonese_register if book is not None else None
-        book_mode = book.mode if book is not None else None
-        directed_style, emotion_slot, speed_factor = delivery_for_book_mode(
-            book_mode=book_mode,
-            style_prompt=sl.style_prompt,
-            emotion_slot=sl.emotion_slot,
-            speed_factor=sl.speed_factor,
-            source_text=raw_spoken,
-        )
-        text_to_speak, lang_for_tts, style_for_tts = prepare_line_for_tts(
-            spoken_text=raw_spoken,
-            style_prompt=directed_style,
-            lang_hint=sl.lang_hint,
-            primary_lang=primary_lang,
-            cantonese_register=cantonese_register,
-            book_mode=book_mode,
-        )
-        assigned = sl.character.assigned_voice if sl.character is not None else None
-        needs_yue_design = (
-            primary_lang == "yue"
-            and lang_for_tts == "yue"
-            and (
-                sl.character is not None
-                and (
-                    sl.character.assigned_voice_id is None
-                    or (assigned is not None and not voice_supports_yue(assigned.profile_json))
-                )
-            )
-        )
-        if sl.character is not None and (
-            sl.character.assigned_voice_id is None or needs_yue_design
-        ):
-            traits = sl.character.vocal_traits_json or {}
-            design = sl.character.voice_design_prompt
-            if primary_lang == "yue":
-                design = cantonese_voice_design_prompt(
-                    existing=design,
-                    gender=str(traits.get("gender") or "") or None,
-                    age_group=str(traits.get("age_group") or "") or None,
-                )
-            voice_cfg = voice_cfg.model_copy(
-                update={
-                    "model_type": "voice_design",
-                    "voice_design_prompt": design,
-                    "ref_wav_r2_key": None,
-                    "lora_r2_key": None,
-                    "lora_version": 0,
-                }
-            )
-        expected_hash = compute_clip_hash(
-            spoken_text=text_to_speak,
-            voice_id=voice_cfg.voice_id,
-            lora_version=voice_cfg.lora_version,
-            style_prompt=style_for_tts,
-            model_version=voice_cfg.model_version,
-        )
-        skip_hashes = {expected_hash}
-        if lang_for_tts == "yue":
-            # Keep already-rendered clips whose hash was computed before
-            # Cantonese synthesis text was converted to traditional characters.
-            legacy_text = speak_latin_runs_as_words(raw_spoken.strip())
-            skip_hashes.add(
-                compute_clip_hash(
-                    spoken_text=legacy_text,
-                    voice_id=voice_cfg.voice_id,
-                    lora_version=voice_cfg.lora_version,
-                    style_prompt=style_for_tts,
-                    model_version=voice_cfg.model_version,
-                )
-            )
-        if sl.clip_r2_key and sl.clip_hash in skip_hashes and storage.object_exists(sl.clip_r2_key):
-            lines_done += 1
-            if book is not None:
-                await publish_book_render_progress(
-                    session,
-                    book,
-                    chapter=chapter,
-                    current_line_index=sl.line_index,
-                    lines_done=lines_done,
-                    lines_total=lines_total,
-                    phase="synthesizing",
-                )
-            continue
+        for sl in script_lines
+    ]
+    lines_by_id = {sl.id: sl for sl in script_lines}
+    pending_synth: list[_PreparedLineSynth] = []
 
-        result = await tts_provider.synthesize_cached(
-            text=text_to_speak,
-            lang=lang_for_tts,
-            voice_config=voice_cfg,
-            style_prompt=style_for_tts,
-            storage=storage,
-            emotion_slot=emotion_slot,
-            speed_factor=speed_factor,
-        )
-        sl.clip_hash = result.clip_hash
-        sl.clip_r2_key = result.r2_key
+    async def _record_finished_clip(
+        prepared: _PreparedLineSynth,
+        *,
+        clip_hash: str | None = None,
+        clip_r2_key: str | None = None,
+    ) -> None:
+        nonlocal lines_done
+        sl = lines_by_id[prepared.line_id]
+        if clip_hash is not None:
+            sl.clip_hash = clip_hash
+        if clip_r2_key is not None:
+            sl.clip_r2_key = clip_r2_key
         lines_done += 1
         # Persist each finished clip so an OOM kill during later mixing does not
         # roll back every synthesized line. Also publish line position so Studio
@@ -1031,13 +1176,49 @@ async def run_chapter_render_job(
                 session,
                 book,
                 chapter=chapter,
-                current_line_index=sl.line_index,
+                current_line_index=prepared.line_index,
                 lines_done=lines_done,
                 lines_total=lines_total,
                 phase="synthesizing",
             )
         else:
             await _persist_progress(session)
+
+    for prepared in prepared_lines:
+        if book is not None:
+            await publish_book_render_progress(
+                session,
+                book,
+                chapter=chapter,
+                current_line_index=prepared.line_index,
+                lines_done=lines_done,
+                lines_total=lines_total,
+                phase="synthesizing",
+            )
+        if await _existing_line_clip_reusable(prepared, storage):
+            await _record_finished_clip(prepared)
+            continue
+        pending_synth.append(prepared)
+
+    if pending_synth:
+        async for group, result in _synthesize_prepared_lines(
+            prepared_lines=pending_synth,
+            tts_provider=tts_provider,
+            storage=storage,
+            concurrency=render_line_concurrency_limit(settings),
+        ):
+            for prepared in group:
+                await _record_finished_clip(
+                    prepared,
+                    clip_hash=result.clip_hash,
+                    clip_r2_key=result.r2_key,
+                )
+
+    missing_indexes = [sl.line_index for sl in script_lines if not sl.clip_r2_key]
+    if missing_indexes:
+        raise RuntimeError(
+            f"Chapter {chapter_id} is missing synthesized clips for lines {missing_indexes}."
+        )
 
     if book is not None:
         last_line_index = script_lines[-1].line_index if script_lines else None
