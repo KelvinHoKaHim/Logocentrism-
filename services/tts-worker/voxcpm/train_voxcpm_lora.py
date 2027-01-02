@@ -1,7 +1,8 @@
-"""On-Demand VoxCPM 2 LoRA trainer that uploads adapter.safetensors to R2 then exits.
+"""VoxCPM 2 LoRA trainer that uploads adapter.safetensors to R2 then exits.
 
-This script is invoked inside a RunPod GPU pod built from Dockerfile.voxcpm.
-It never stores adapters only on the pod. It does not write placeholder bytes.
+The dedicated training Serverless endpoint calls `run_training_job`. The same
+entrypoint still runs inside an on-demand GPU pod built from Dockerfile.voxcpm.
+It never stores adapters only on the worker. It does not write placeholder bytes.
 """
 
 from __future__ import annotations

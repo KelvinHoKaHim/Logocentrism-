@@ -62,7 +62,7 @@ audiobook-studio/
 | **LLM Director & Casting** | **Qwen 4 Max** (Global / HK / SG endpoint) | Alibaba Cloud Model Studio | Whole-book directing, Character Bios, auto-casting, Cantonese phrasing adaptation, BGM/SFX cueing |
 | **Voice Auto-Categorizer** | **Qwen3.8-Omni-Flash** (native audio input) | Alibaba Cloud Model Studio | Auto-tagging gender, age, languages, accent, timbre, delivery style |
 | **Primary TTS Inference** | **VoxCPM 2 (2B, Apache 2.0)** via **`Nano-vLLM-VoxCPM`** | RunPod Serverless (24 GB L4/A5000/4090, scale-to-zero) | Unified 48 kHz EN/ZH/YUE Controllable Cloning, Voice Design, and hot-swapped LoRA inference |
-| **Custom Voice Training** | **VoxCPM 2 LoRA** (`r=32`, 5–50 clips) | RunPod On-Demand 24 GB GPU Pod (auto-terminated on upload) | ~10 min LoRA fine-tuning producing tiny hot-swappable adapters |
+| **Custom Voice Training** | **VoxCPM 2 LoRA** (`r=32`, 5–50 clips) | Dedicated RunPod Serverless training endpoint (same `:voxcpm` image, `VOXCPM_WORKER_ROLE=train`) | ~10 min LoRA fine-tuning producing tiny hot-swappable adapters |
 | **Optional Cloud Pro TTS** | **Doubao Seed-TTS 3.0** (`DoubaoTTSProvider` plug-in) | Volcengine / OpenRouter API | Optional premium Mandarin drama cast toggle & quality benchmark |
 | **Generative SFX Fallback** | **ElevenLabs SFX API** or **Stable Audio 3.0 / ACE-Step 1.5** | API / On-demand | Generates rare missing SFX/BGM cues once and caches them permanently in R2 |
 
@@ -252,7 +252,7 @@ books/{book_id}/export/book.m4b
   - `POST /v1/voices/{voice_id}/samples` → add an uploaded sample; long audio is split into several transcribed clips when the audio allows it
   - `DELETE /v1/voices/{voice_id}/samples/{clip_idx}` → remove one dataset sample and compact the remaining clip indexes
   - Voice responses include `ref_text` from the stored neutral emotion clip so the review sheet can show the auto-transcribed reference text.
-  - `POST /v1/voices/{voice_id}/train-lora` → launches RunPod On-Demand VoxCPM 2 LoRA training job (requires 5–50 dataset clips; long leftover uploads are split into samples first). After samples are added or removed, the owner can retrain that voice.
+  - `POST /v1/voices/{voice_id}/train-lora` → queues a VoxCPM 2 LoRA training job on the dedicated RunPod Serverless training endpoint `RUNPOD_VOXCPM_TRAINING_ENDPOINT_ID` (requires 5–50 dataset clips; long leftover uploads are split into samples first). After samples are added or removed, the owner can retrain that voice. The training worker uploads `voices/{voice_id}/lora/v{version}/adapter.safetensors` to R2 and posts the existing HMAC webhook so `training_status` becomes `ready` or `failed`. If the training endpoint is unset, the API returns 503 unless `RUNPOD_LORA_TRAINING_BACKEND=ondemand` is set as an explicit GPU-pod fallback.
   - `POST /v1/voices/{voice_id}/preview` → synthesizes 1 test sentence with custom `style_prompt`
 - **Books & Studio:**
   - `POST /v1/books/presign-upload` → R2 presigned PUT URL for PDF/EPUB

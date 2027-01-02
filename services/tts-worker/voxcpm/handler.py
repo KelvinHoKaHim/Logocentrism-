@@ -278,9 +278,98 @@ def process_lines(job: dict[str, Any], *, s3_client: Any | None = None) -> dict[
     return output
 
 
+_TRAINING_TASKS = frozenset({"train_lora", "voice_lora_train", "train"})
+
+
+def worker_role() -> str:
+    """Return infer (default synthesis) or train (dedicated LoRA endpoint)."""
+    role = os.environ.get("VOXCPM_WORKER_ROLE", "infer").strip().lower()
+    return role or "infer"
+
+
+def is_training_job(job: dict[str, Any]) -> bool:
+    task = str(job.get("task") or job.get("job_type") or "").strip().lower()
+    return task in _TRAINING_TASKS
+
+
+def _load_training_runtime() -> tuple[Any, Any, Any]:
+    try:
+        from voxcpm.train_voxcpm_lora import (
+            VoxCPMLoRATrainer,
+            _build_r2_client,
+            run_training_job,
+        )
+    except ImportError:  # /app/handler.py next to copied train_voxcpm_lora.py
+        from train_voxcpm_lora import (  # type: ignore[no-redef]
+            VoxCPMLoRATrainer,
+            _build_r2_client,
+            run_training_job,
+        )
+    return run_training_job, VoxCPMLoRATrainer, _build_r2_client
+
+
+def process_training_job(
+    job: dict[str, Any],
+    *,
+    s3_client: Any | None = None,
+    trainer: Any | None = None,
+) -> dict[str, Any]:
+    """Run VoxCPM LoRA training from a serverless job payload and upload the adapter."""
+    voice_id = str(job.get("voice_id") or "").strip()
+    job_id = str(job.get("job_id") or "").strip()
+    if not voice_id or not job_id:
+        return {
+            "job_id": job_id or None,
+            "voice_id": voice_id or None,
+            "status": "failed",
+            "error": "LoRA training jobs require voice_id and job_id.",
+        }
+    lora_version = int(job.get("lora_version") or 1)
+    dataset_prefix = str(job.get("dataset_prefix") or f"voices/{voice_id}/dataset/")
+    out_lora_key = str(
+        job.get("out_lora") or f"voices/{voice_id}/lora/v{lora_version}/adapter.safetensors"
+    )
+    run_training_job, trainer_cls, build_r2_client = _load_training_runtime()
+    return run_training_job(
+        voice_id=voice_id,
+        dataset_prefix=dataset_prefix,
+        out_lora_key=out_lora_key,
+        job_id=job_id,
+        webhook_url=str(job.get("webhook_url") or ""),
+        lora_rank=int(job.get("lora_rank") or 32),
+        lora_version=lora_version,
+        bucket_name=os.environ.get("R2_BUCKET_NAME", "audiobook-studio"),
+        s3_client=s3_client or build_r2_client(),
+        trainer=trainer or trainer_cls(),
+        webhook_secret=os.environ.get("RUNPOD_WEBHOOK_SECRET", ""),
+    )
+
+
 def handler(event: dict[str, Any]) -> dict[str, Any]:
-    """RunPod Serverless entrypoint."""
+    """RunPod Serverless entrypoint for synthesis or dedicated LoRA training."""
     job = event.get("input") or event
+    role = worker_role()
+    training_job = is_training_job(job)
+    if role in {"train", "training"}:
+        if not training_job:
+            return {
+                "status": "failed",
+                "error": (
+                    "This endpoint only runs LoRA training jobs. "
+                    "Send synthesis batches to RUNPOD_VOXCPM_ENDPOINT_ID."
+                ),
+            }
+        return process_training_job(job)
+    if training_job:
+        return {
+            "job_id": job.get("job_id"),
+            "voice_id": job.get("voice_id"),
+            "status": "failed",
+            "error": (
+                "LoRA training jobs must be sent to "
+                "RUNPOD_VOXCPM_TRAINING_ENDPOINT_ID."
+            ),
+        }
     return process_lines(job)
 
 
@@ -309,9 +398,12 @@ __all__ = [
     "get_engine",
     "handler",
     "has_running_event_loop",
+    "is_training_job",
     "prepare_lora_checkpoint_dir",
     "process_lines",
+    "process_training_job",
     "set_engine",
     "sign_webhook",
     "start_serverless",
+    "worker_role",
 ]

@@ -62,4 +62,6 @@ RUN python3 /app/download_voxcpm_weights.py \
         --url "${VOXCPM_WEIGHTS_URL}" \
         --hf-model "${VOXCPM_HF_MODEL}"
 
+# Default role is synthesis. A dedicated training endpoint uses the same image
+# with VOXCPM_WORKER_ROLE=train so handler.py runs train_voxcpm_lora instead.
 CMD ["python3", "-u", "/app/handler.py"]
