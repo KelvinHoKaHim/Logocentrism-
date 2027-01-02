@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from app.config import Settings, get_settings
+from app.services.offload import run_blocking
 from app.services.storage import (
     StorageBackend,
     voice_gpt_weights_key,
@@ -235,8 +236,12 @@ class RunPodGPTSoVITSProvider(TTSProvider):
             if first.get("audio_b64"):
                 return base64.b64decode(str(first["audio_b64"]))
             r2_key = str(first.get("clip_r2_key") or "")
-            if r2_key and self.storage is not None and self.storage.object_exists(r2_key):
-                return self.storage.get_bytes(r2_key)
+            if (
+                r2_key
+                and self.storage is not None
+                and await run_blocking(self.storage.object_exists, r2_key)
+            ):
+                return await run_blocking(self.storage.get_bytes, r2_key)
 
         expected_hash = compute_clip_hash(
             spoken_text=text,
@@ -246,8 +251,10 @@ class RunPodGPTSoVITSProvider(TTSProvider):
             model_version=voice_config.model_version or self.model_version,
         )
         fallback_key = f"clips/{expected_hash}.wav"
-        if self.storage is not None and self.storage.object_exists(fallback_key):
-            return self.storage.get_bytes(fallback_key)
+        if self.storage is not None and await run_blocking(
+            self.storage.object_exists, fallback_key
+        ):
+            return await run_blocking(self.storage.get_bytes, fallback_key)
 
         raise RunPodDispatchError("RunPod runsync succeeded but no synthesized WAV was returned.")
 

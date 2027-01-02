@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.models import Book, Chapter, Character, ScriptLine, SoundVaultAsset
+from app.services.offload import run_blocking
 from app.services.storage import (
     StorageBackend,
     book_m4b_key,
@@ -585,7 +586,7 @@ async def re_stitch_chapter(
                 next_idx += 1
             color_idx = accent_map[char.id]
 
-        wav_bytes = storage.get_bytes(sl.clip_r2_key)
+        wav_bytes = await run_blocking(storage.get_bytes, sl.clip_r2_key)
         stitch_inputs.append(
             StitchLineInput(
                 line_id=sl.id,
@@ -610,7 +611,7 @@ async def re_stitch_chapter(
         from app.db.seed import refresh_underscore_bgm_wavs
         from app.services.sound_vault import resolve_vault_asset
 
-        refresh_underscore_bgm_wavs(storage)
+        await run_blocking(refresh_underscore_bgm_wavs, storage)
 
         wav_by_key: dict[str, bytes] = {}
         asset_by_query: dict[tuple[str, str | None], SoundVaultAsset | None] = {}
@@ -623,10 +624,10 @@ async def re_stitch_chapter(
                 )
             return asset_by_query[cache_key]
 
-        def _cached_wav(r2_key: str) -> bytes:
+        async def _cached_wav(r2_key: str) -> bytes:
             cached = wav_by_key.get(r2_key)
             if cached is None:
-                cached = storage.get_bytes(r2_key)
+                cached = await run_blocking(storage.get_bytes, r2_key)
                 wav_by_key[r2_key] = cached
             return cached
 
@@ -638,13 +639,14 @@ async def re_stitch_chapter(
                 sfx_query = str(item.sfx_cue.get("sound"))
             sfx_asset = await _cached_asset("sfx", sfx_query)
             if bgm_asset is not None:
-                item.bgm_wav_bytes = _cached_wav(bgm_asset.r2_wav_key)
+                item.bgm_wav_bytes = await _cached_wav(bgm_asset.r2_wav_key)
             if amb_asset is not None:
-                item.ambience_wav_bytes = _cached_wav(amb_asset.r2_wav_key)
+                item.ambience_wav_bytes = await _cached_wav(amb_asset.r2_wav_key)
             if sfx_asset is not None:
-                item.sfx_wav_bytes = _cached_wav(sfx_asset.r2_wav_key)
+                item.sfx_wav_bytes = await _cached_wav(sfx_asset.r2_wav_key)
 
-    m4a_bytes, manifest, bgm_m4a = master_chapter_audio(
+    m4a_bytes, manifest, bgm_m4a = await run_blocking(
+        master_chapter_audio,
         chapter_id=chapter.id,
         chapter_index=chapter.chapter_index,
         lines=stitch_inputs,
@@ -653,15 +655,16 @@ async def re_stitch_chapter(
 
     audio_key = chapter_audio_key(chapter.book_id, chapter.chapter_index)
     sync_key = chapter_sync_key(chapter.book_id, chapter.chapter_index)
-    storage.put_bytes(audio_key, m4a_bytes, content_type="audio/mp4")
-    storage.put_bytes(
+    await run_blocking(storage.put_bytes, audio_key, m4a_bytes, content_type="audio/mp4")
+    await run_blocking(
+        storage.put_bytes,
         sync_key,
         manifest.model_dump_json(indent=2).encode("utf-8"),
         content_type="application/json",
     )
     if bgm_m4a is not None:
         bgm_key = chapter_bgm_key(chapter.book_id, chapter.chapter_index)
-        storage.put_bytes(bgm_key, bgm_m4a, content_type="audio/mp4")
+        await run_blocking(storage.put_bytes, bgm_key, bgm_m4a, content_type="audio/mp4")
         chapter.bgm_stem_r2_key = bgm_key
 
     by_line_id = {m.line_id: m for m in manifest.lines}

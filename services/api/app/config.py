@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     tts_model_version: str = "voxcpm2-1.0"
     auto_seed_demo: bool = True
     job_execution_mode: Literal["inline", "arq"] = "inline"
+    # In-flight line syntheses during chapter render. Keep small on the shared Fly VM.
+    render_line_concurrency: int = 3
     web_dist_path: str = ""
     catalog_lookup_enabled: bool = True
 

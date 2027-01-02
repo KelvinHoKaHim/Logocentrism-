@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 
 from pydantic import BaseModel, Field
 
+from app.services.offload import run_blocking
 from app.services.storage import StorageBackend, clip_cache_key
 
 
@@ -98,11 +99,11 @@ class TTSProvider(ABC):
             model_version=voice_config.model_version,
         )
         key = clip_cache_key(clip_hash)
-        if storage.object_exists(key):
+        if await run_blocking(storage.object_exists, key):
             return CachedClipResult(
                 clip_hash=clip_hash,
                 r2_key=key,
-                wav_bytes=storage.get_bytes(key),
+                wav_bytes=await run_blocking(storage.get_bytes, key),
                 cache_hit=True,
             )
 
@@ -114,7 +115,7 @@ class TTSProvider(ABC):
             emotion_slot=emotion_slot,
             speed_factor=speed_factor,
         )
-        storage.put_bytes(key, wav_bytes, content_type="audio/wav")
+        await run_blocking(storage.put_bytes, key, wav_bytes, content_type="audio/wav")
         return CachedClipResult(
             clip_hash=clip_hash,
             r2_key=key,

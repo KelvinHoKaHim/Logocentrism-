@@ -17,6 +17,7 @@ primary_region = 'hkg'
   DAILY_USER_TOKEN_LIMIT = '2000000'
   JOB_EXECUTION_MODE = 'inline'
   MAX_BOOK_ESTIMATED_COST_USD = '3.00'
+  RENDER_LINE_CONCURRENCY = '3'
   STORAGE_MODE = 'r2'
 
 [http_service]
