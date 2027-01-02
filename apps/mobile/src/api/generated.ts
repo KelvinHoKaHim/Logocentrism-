@@ -3,6 +3,10 @@
  * Do not edit manually; run `npm run generate:api` after backend schema changes.
  */
 
+export interface AddVoiceSampleRequest {
+  raw_r2_key: string;
+}
+
 export interface BookCastResponse {
   book_id: string;
   status: "uploaded" | "parsing" | "directing" | "awaiting_cast_review" | "rendering" | "ready" | "failed";
@@ -150,6 +154,11 @@ export interface DeleteBookResponse {
   deleted?: boolean;
 }
 
+export interface DeleteVoiceResponse {
+  id: string;
+  deleted: boolean;
+}
+
 export interface EmotionClipResponse {
   id: string;
   voice_id: string;
@@ -279,7 +288,7 @@ export interface SyncManifestLine {
   speaker_name: string;
   is_narrator: boolean;
   accent_color_idx: number;
-  style_prompt: string;
+  style_prompt?: string;
   display_text: string;
   start_ms: number;
   end_ms: number;
@@ -348,4 +357,16 @@ export interface VoiceResponse {
   dataset_clip_count?: number;
   ref_text?: string;
   created_at: string;
+}
+
+export interface VoiceSampleResponse {
+  clip_idx: number;
+  duration_ms: number;
+  ref_text?: string;
+  audio_url?: string | null;
+}
+
+export interface VoiceSamplesResponse {
+  voice: VoiceResponse;
+  samples?: Array<VoiceSampleResponse>;
 }

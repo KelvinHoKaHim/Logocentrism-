@@ -807,7 +807,9 @@ async def run_voice_tag_job(
         )
         voice.profile_json = profile.model_dump()
 
+        from app.services.lora_dataset import replace_voice_dataset_clips
         from app.services.voice_tagger import (
+            build_voice_dataset_clips,
             extract_clean_reference_clip,
             transcribe_reference_clip,
         )
@@ -817,10 +819,11 @@ async def run_voice_tag_job(
         )
         duration_ms = 5000
         extracted_wav: bytes | None = None
+        dataset_clips: list[tuple[bytes, int]] = []
         ref_key = voice_ref_wav_key(voice.id)
         clip_key = raw_r2_key
         try:
-            extracted_wav, duration_ms = extract_clean_reference_clip(audio_bytes)
+            extracted_wav, duration_ms, dataset_clips = build_voice_dataset_clips(audio_bytes)
             storage.put_bytes(ref_key, extracted_wav, content_type="audio/wav")
             voice.ref_wav_r2_key = ref_key
             clip_key = ref_key
@@ -828,8 +831,18 @@ async def run_voice_tag_job(
             storage.put_bytes(emotion_key, extracted_wav, content_type="audio/wav")
             clip_key = emotion_key
         except Exception:
-            voice.ref_wav_r2_key = voice.ref_wav_r2_key or raw_r2_key
-            clip_key = voice.ref_wav_r2_key or raw_r2_key
+            try:
+                extracted_wav, duration_ms = extract_clean_reference_clip(audio_bytes)
+                dataset_clips = [(extracted_wav, duration_ms)]
+                storage.put_bytes(ref_key, extracted_wav, content_type="audio/wav")
+                voice.ref_wav_r2_key = ref_key
+                clip_key = ref_key
+                emotion_key = voice_emotion_key(voice.id, "neutral")
+                storage.put_bytes(emotion_key, extracted_wav, content_type="audio/wav")
+                clip_key = emotion_key
+            except Exception:
+                voice.ref_wav_r2_key = voice.ref_wav_r2_key or raw_r2_key
+                clip_key = voice.ref_wav_r2_key or raw_r2_key
 
         if ref_text.strip():
             final_text = ref_text.strip()
@@ -872,13 +885,30 @@ async def run_voice_tag_job(
             existing_clip.ref_lang = final_lang
             existing_clip.duration_ms = duration_ms
 
-        clip0 = voice_dataset_clip_key(voice.id, 0)
-        if storage.object_exists(clip0) and final_text.strip():
-            storage.put_bytes(
-                voice_dataset_transcript_key(voice.id, 0),
-                final_text.strip().encode("utf-8"),
-                content_type="text/plain",
+        if dataset_clips:
+            transcripts = [final_text.strip()]
+            for sample_wav, _sample_ms in dataset_clips[1:]:
+                tx, _tx_lang = await transcribe_reference_clip(
+                    sample_wav,
+                    lang_hint=final_lang,
+                    qwen_client=qwen_client,
+                    llm_mode=settings.llm_mode,
+                )
+                transcripts.append(tx.strip() or "Training voice sample.")
+            replace_voice_dataset_clips(
+                storage,
+                voice.id,
+                [wav for wav, _ms in dataset_clips],
+                transcripts,
             )
+        else:
+            clip0 = voice_dataset_clip_key(voice.id, 0)
+            if storage.object_exists(clip0) and final_text.strip():
+                storage.put_bytes(
+                    voice_dataset_transcript_key(voice.id, 0),
+                    final_text.strip().encode("utf-8"),
+                    content_type="text/plain",
+                )
 
         if job is not None:
             job.status = "succeeded"
@@ -905,7 +935,10 @@ async def run_voice_train_job(
         raise ValueError(f"Voice not found: {voice_id}")
     job = await session.get(Job, job_id) if job_id else None
     backend = storage or get_storage_backend(settings)
-    from app.services.lora_dataset import ensure_dataset_clip_transcripts
+    from app.services.lora_dataset import (
+        ensure_dataset_clip_transcripts,
+        expand_long_dataset_clips,
+    )
     from app.services.voice_tagger import transcribe_reference_clip
 
     lang_hint: Literal["en", "zh", "yue"] = "en"
@@ -922,6 +955,9 @@ async def run_voice_train_job(
             qwen_client=qwen_client,
             llm_mode=settings.llm_mode,
         )
+
+    if not voice.is_starter:
+        expand_long_dataset_clips(backend, voice.id)
 
     await ensure_dataset_clip_transcripts(
         backend,
