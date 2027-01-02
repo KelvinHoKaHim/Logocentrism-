@@ -248,10 +248,14 @@ export const apiClient = {
     charId: string,
     body: UpdateCharacterVoiceRequest,
   ): Promise<CharacterCastItemResponse> {
-    return requestJson<CharacterCastItemResponse>(`/v1/books/${bookId}/characters/${charId}`, {
-      method: 'PATCH',
-      body: JSON.stringify(body),
-    });
+    return requestJson<CharacterCastItemResponse>(
+      `/v1/books/${bookId}/characters/${charId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      },
+      120000,
+    );
   },
 
   getChapterScript(bookId: string, chapterId: string): Promise<ChapterScriptResponse> {

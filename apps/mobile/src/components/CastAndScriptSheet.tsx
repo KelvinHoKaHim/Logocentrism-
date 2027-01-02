@@ -52,6 +52,8 @@ export function CastAndScriptSheet({
   const [minorExpanded, setMinorExpanded] = useState<boolean>(false);
   const [pickingChar, setPickingChar] = useState<CharacterCastItemResponse | null>(null);
   const [rendering, setRendering] = useState<boolean>(false);
+  const [recasting, setRecasting] = useState<boolean>(false);
+  const [recastError, setRecastError] = useState<string | null>(null);
   const [renderProgressBook, setRenderProgressBook] = useState<BookResponse | null>(null);
 
   useEffect(() => {
@@ -127,6 +129,11 @@ export function CastAndScriptSheet({
   const handleAssignVoice = async (char: CharacterCastItemResponse, voice: VoiceResponse) => {
     stopPreview();
     setPickingChar(null);
+    if (voice.id === char.assigned_voice_id) {
+      return;
+    }
+    setRecasting(true);
+    setRecastError(null);
     try {
       const updated = await apiClient.updateCharacterVoice(book.id, char.id, {
         assigned_voice_id: voice.id,
@@ -141,25 +148,10 @@ export function CastAndScriptSheet({
           characters: (prev.characters ?? []).map((c) => (c.id === updated.id ? updated : c)),
         };
       });
-    } catch {
-      const localUpdated: CharacterCastItemResponse = {
-        ...char,
-        assigned_voice_id: voice.id,
-        assigned_voice_name: voice.name,
-        match_reason: `Manually assigned to ${voice.name}.`,
-      };
-      setCast((prev) => {
-        if (!prev) return prev;
-        if (localUpdated.is_narrator) {
-          return { ...prev, narrator: localUpdated };
-        }
-        return {
-          ...prev,
-          characters: (prev.characters ?? []).map((c) =>
-            c.id === localUpdated.id ? localUpdated : c,
-          ),
-        };
-      });
+    } catch (err) {
+      setRecastError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRecasting(false);
     }
   };
 
@@ -245,7 +237,8 @@ export function CastAndScriptSheet({
           ) : null}
           <Pressable
             onPress={() => setPickingChar(char)}
-            style={[styles.changeBtn, { backgroundColor: colors.chipBg }]}
+            disabled={recasting}
+            style={[styles.changeBtn, { backgroundColor: colors.chipBg, opacity: recasting ? 0.5 : 1 }]}
           >
             <Text style={[styles.changeText, { color: colors.primaryInk }]}>Change</Text>
           </Pressable>
@@ -358,6 +351,14 @@ export function CastAndScriptSheet({
           </ScrollView>
 
           <View style={[styles.footer, { borderTopColor: colors.border }]}>
+            {recastError ? (
+              <Text style={[styles.renderProgress, { color: colors.danger }]}>{recastError}</Text>
+            ) : null}
+            {recasting ? (
+              <Text style={[styles.renderProgress, { color: colors.primaryInk }]}>
+                Recasting this voice and regenerating only that character…
+              </Text>
+            ) : null}
             {rendering ? (
               <>
                 <Text style={[styles.renderProgress, { color: colors.primaryInk }]}>
@@ -386,17 +387,31 @@ export function CastAndScriptSheet({
                 />
               </>
             ) : null}
-            <Pressable
-              onPress={() => void handleGenerate()}
-              disabled={rendering}
-              style={[styles.cta, { backgroundColor: colors.brandAccent }]}
-            >
-              {rendering ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <Text style={styles.ctaText}>Generate Audiobook (Ch. 1 Priority)</Text>
-              )}
-            </Pressable>
+            {book.status === 'ready' ? (
+              <Pressable
+                onPress={onClose}
+                disabled={recasting}
+                style={[styles.cta, { backgroundColor: colors.brandAccent, opacity: recasting ? 0.7 : 1 }]}
+              >
+                {recasting ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.ctaText}>Done</Text>
+                )}
+              </Pressable>
+            ) : (
+              <Pressable
+                onPress={() => void handleGenerate()}
+                disabled={rendering || recasting}
+                style={[styles.cta, { backgroundColor: colors.brandAccent }]}
+              >
+                {rendering ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.ctaText}>Generate Audiobook (Ch. 1 Priority)</Text>
+                )}
+              </Pressable>
+            )}
           </View>
 
           <VoicePickerSheet
