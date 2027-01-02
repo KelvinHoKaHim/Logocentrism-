@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import Depends
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -72,12 +73,142 @@ def get_storage_dep() -> StorageBackend:
     return get_storage_backend()
 
 
+_PROGRESS_META_KEYS = (
+    "tokens_used",
+    "estimated_cost_usd",
+    "estimated_gpu_seconds",
+    "estimated_audio_seconds",
+    "estimated_render_seconds",
+    "cost_alert",
+    "cost_alert_message",
+    "stage_started_at",
+)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
 async def _persist_progress(session: AsyncSession) -> None:
     """Flush render progress and commit it when the caller is not in session.begin()."""
     await session.flush()
     # session.begin() owns the transaction; committing here would close that block.
     if session.sync_session._trans_context_manager is None:
         await session.commit()
+
+
+def _progress_meta(book: Book) -> dict[str, Any]:
+    progress = book.progress_json or {}
+    return {k: progress[k] for k in _PROGRESS_META_KEYS if k in progress}
+
+
+async def _chapter_ready_counts(session: AsyncSession, book_id: uuid.UUID) -> tuple[int, int]:
+    chapters = list(
+        (await session.execute(select(Chapter).where(Chapter.book_id == book_id))).scalars()
+    )
+    total = len(chapters)
+    done = sum(1 for chapter in chapters if chapter.status == "ready")
+    return done, total
+
+
+async def publish_book_render_progress(
+    session: AsyncSession,
+    book: Book,
+    *,
+    chapter: Chapter | None = None,
+    current_line_index: int | None = None,
+    lines_done: int | None = None,
+    lines_total: int | None = None,
+    phase: str = "synthesizing",
+    chapters_done: int | None = None,
+    chapters_total: int | None = None,
+) -> dict[str, Any]:
+    """Write live chapter/line render position and commit it for polling clients."""
+    if chapters_done is None or chapters_total is None:
+        counted_done, counted_total = await _chapter_ready_counts(session, book.id)
+        if chapters_done is None:
+            chapters_done = counted_done
+        if chapters_total is None:
+            chapters_total = counted_total
+    payload: dict[str, Any] = {
+        **_progress_meta(book),
+        "stage": "rendering",
+        "chapters_done": chapters_done,
+        "chapters_total": chapters_total,
+        "phase": phase,
+    }
+    if chapter is not None:
+        payload["current_chapter_index"] = int(chapter.chapter_index)
+        payload["current_chapter_title"] = chapter.title or ""
+        payload["current_chapter_id"] = str(chapter.id)
+    if current_line_index is not None:
+        payload["current_line_index"] = int(current_line_index)
+    if lines_done is not None:
+        payload["lines_done"] = int(lines_done)
+    if lines_total is not None:
+        payload["lines_total"] = int(lines_total)
+    book_lines_done, book_lines_total = await _book_clip_counts(session, book.id)
+    payload["book_lines_done"] = book_lines_done
+    payload["book_lines_total"] = book_lines_total
+    book.progress_json = payload
+    await _persist_progress(session)
+    return payload
+
+
+async def _book_clip_counts(session: AsyncSession, book_id: uuid.UUID) -> tuple[int, int]:
+    total = int(
+        (
+            await session.execute(
+                select(func.count(ScriptLine.id))
+                .join(Chapter, ScriptLine.chapter_id == Chapter.id)
+                .where(Chapter.book_id == book_id)
+            )
+        ).scalar_one()
+        or 0
+    )
+    done = int(
+        (
+            await session.execute(
+                select(func.count(ScriptLine.id))
+                .join(Chapter, ScriptLine.chapter_id == Chapter.id)
+                .where(
+                    Chapter.book_id == book_id,
+                    ScriptLine.clip_r2_key.is_not(None),
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+    return done, total
+
+
+async def publish_book_direct_progress(
+    session: AsyncSession,
+    book: Book,
+    update: dict[str, Any],
+) -> dict[str, Any]:
+    """Commit live directing position so polling clients can see chunk/line progress."""
+    payload: dict[str, Any] = {
+        **_progress_meta(book),
+        "stage": "directing",
+        "chapters_done": int(update.get("chapters_done") or 0),
+        "chapters_total": int(update.get("chapters_total") or 0),
+        "phase": str(update.get("phase") or "directing"),
+    }
+    for key in (
+        "current_chapter_index",
+        "current_chapter_title",
+        "current_line_index",
+        "lines_done",
+        "lines_total",
+        "book_lines_done",
+        "book_lines_total",
+    ):
+        if key in update and update[key] is not None:
+            payload[key] = update[key]
+    book.progress_json = payload
+    await _persist_progress(session)
+    return payload
 
 
 def _doubao_provider(settings: Settings) -> DoubaoTTSProvider:
@@ -478,11 +609,16 @@ async def run_book_direct_job(
             )
 
         total_chapters = len(chapters_by_idx)
+        total_direct_lines = sum(len(lines) for lines in presplit_by_idx.values())
         book.status = "directing"
         book.progress_json = {
             "stage": "directing",
             "chapters_done": 0,
             "chapters_total": total_chapters,
+            "book_lines_done": 0,
+            "book_lines_total": total_direct_lines,
+            "phase": "directing",
+            "stage_started_at": _utc_now_iso(),
         }
         await _persist_progress(session)
 
@@ -504,8 +640,24 @@ async def run_book_direct_job(
             char_rows_by_name["Narrator"] = narrator
 
             total_lines = 0
+            directed_lines_done = 0
             for idx, ch in sorted(chapters_by_idx.items()):
                 lines = presplit_by_idx[idx]
+                await publish_book_direct_progress(
+                    session,
+                    book,
+                    {
+                        "chapters_done": idx,
+                        "chapters_total": total_chapters,
+                        "current_chapter_index": idx,
+                        "current_chapter_title": ch.title,
+                        "lines_done": 0,
+                        "lines_total": len(lines),
+                        "book_lines_done": directed_lines_done,
+                        "book_lines_total": total_direct_lines,
+                        "phase": "directing",
+                    },
+                )
                 directed = await direct_nonfiction_chapter(
                     lines,
                     heading_breadcrumb=ch.heading_path or ch.title,
@@ -541,11 +693,22 @@ async def run_book_direct_job(
                     kept_index += 1
                     total_lines += 1
                 ch.status = "directed"
-                book.progress_json = {
-                    "stage": "directing",
-                    "chapters_done": idx + 1,
-                    "chapters_total": total_chapters,
-                }
+                directed_lines_done += len(lines)
+                await publish_book_direct_progress(
+                    session,
+                    book,
+                    {
+                        "chapters_done": idx + 1,
+                        "chapters_total": total_chapters,
+                        "current_chapter_index": idx,
+                        "current_chapter_title": ch.title,
+                        "lines_done": len(lines),
+                        "lines_total": len(lines),
+                        "book_lines_done": directed_lines_done,
+                        "book_lines_total": total_direct_lines,
+                        "phase": "directing",
+                    },
+                )
             narrator.line_count = total_lines
         else:
             chapter_inputs = [
@@ -553,6 +716,10 @@ async def run_book_direct_job(
                 for idx in sorted(chapters_by_idx)
             ]
             live_ambience = available_ambience_tags(storage)
+
+            async def _on_fiction_progress(update: dict[str, Any]) -> None:
+                await publish_book_direct_progress(session, book, update)
+
             fic_result = await direct_fiction_book(
                 chapter_inputs,
                 primary_lang=primary_lang,
@@ -560,6 +727,7 @@ async def run_book_direct_job(
                 qwen_client=qwen_client,
                 llm_mode=settings.llm_mode,
                 available_ambience=live_ambience,
+                on_progress=_on_fiction_progress,
             )
 
             for spec in fic_result.characters:
@@ -617,12 +785,9 @@ async def run_book_direct_job(
         await session.flush()
 
         # Auto-cast against ready starter + user voices
-        voice_stmt = (
-            select(Voice)
-            .where(
-                Voice.training_status == "ready",
-                or_(Voice.is_starter.is_(True), Voice.user_id == book.user_id),
-            )
+        voice_stmt = select(Voice).where(
+            Voice.training_status == "ready",
+            or_(Voice.is_starter.is_(True), Voice.user_id == book.user_id),
         )
         available_voices = list((await session.execute(voice_stmt)).scalars())
         if available_voices and char_rows_by_name:
@@ -662,6 +827,8 @@ async def run_book_direct_job(
             "tokens_used": estimate.estimated_tokens,
             "estimated_cost_usd": estimate.estimated_total_cost_usd,
             "estimated_gpu_seconds": estimate.estimated_gpu_seconds,
+            "estimated_audio_seconds": estimate.estimated_audio_seconds,
+            "estimated_render_seconds": estimate.estimated_gpu_seconds,
             "cost_alert": estimate.cost_alert,
             "cost_alert_message": estimate.alert_message,
         }
@@ -722,7 +889,32 @@ async def run_chapter_render_job(
     if fallback_voice is None:
         raise ValueError("No ready voices available to synthesize audio.")
 
+    lines_total = len(script_lines)
+    lines_done = 0
+    if book is not None:
+        book.status = "rendering"
+        first_line_index = script_lines[0].line_index if script_lines else None
+        await publish_book_render_progress(
+            session,
+            book,
+            chapter=chapter,
+            current_line_index=first_line_index,
+            lines_done=0,
+            lines_total=lines_total,
+            phase="synthesizing",
+        )
+
     for sl in script_lines:
+        if book is not None:
+            await publish_book_render_progress(
+                session,
+                book,
+                chapter=chapter,
+                current_line_index=sl.line_index,
+                lines_done=lines_done,
+                lines_total=lines_total,
+                phase="synthesizing",
+            )
         voice = (
             sl.character.assigned_voice
             if sl.character is not None and sl.character.assigned_voice is not None
@@ -801,11 +993,18 @@ async def run_chapter_render_job(
                     model_version=voice_cfg.model_version,
                 )
             )
-        if (
-            sl.clip_r2_key
-            and sl.clip_hash in skip_hashes
-            and storage.object_exists(sl.clip_r2_key)
-        ):
+        if sl.clip_r2_key and sl.clip_hash in skip_hashes and storage.object_exists(sl.clip_r2_key):
+            lines_done += 1
+            if book is not None:
+                await publish_book_render_progress(
+                    session,
+                    book,
+                    chapter=chapter,
+                    current_line_index=sl.line_index,
+                    lines_done=lines_done,
+                    lines_total=lines_total,
+                    phase="synthesizing",
+                )
             continue
 
         result = await tts_provider.synthesize_cached(
@@ -819,11 +1018,47 @@ async def run_chapter_render_job(
         )
         sl.clip_hash = result.clip_hash
         sl.clip_r2_key = result.r2_key
+        lines_done += 1
         # Persist each finished clip so an OOM kill during later mixing does not
-        # roll back every synthesized line.
-        await _persist_progress(session)
+        # roll back every synthesized line. Also publish line position so Studio
+        # and Library can show where rendering is while the chapter is still open.
+        if book is not None:
+            await publish_book_render_progress(
+                session,
+                book,
+                chapter=chapter,
+                current_line_index=sl.line_index,
+                lines_done=lines_done,
+                lines_total=lines_total,
+                phase="synthesizing",
+            )
+        else:
+            await _persist_progress(session)
 
-    return await re_stitch_chapter(session, chapter_id, storage)
+    if book is not None:
+        last_line_index = script_lines[-1].line_index if script_lines else None
+        await publish_book_render_progress(
+            session,
+            book,
+            chapter=chapter,
+            current_line_index=last_line_index,
+            lines_done=lines_total,
+            lines_total=lines_total,
+            phase="mixing",
+        )
+
+    manifest = await re_stitch_chapter(session, chapter_id, storage)
+    if book is not None:
+        await publish_book_render_progress(
+            session,
+            book,
+            chapter=chapter,
+            current_line_index=script_lines[-1].line_index if script_lines else None,
+            lines_done=lines_total,
+            lines_total=lines_total,
+            phase="mixing",
+        )
+    return manifest
 
 
 async def run_book_render_job(
@@ -842,17 +1077,7 @@ async def run_book_render_job(
     if job is not None:
         job.status = "running"
 
-    prior_meta = {
-        k: book.progress_json[k]
-        for k in (
-            "tokens_used",
-            "estimated_cost_usd",
-            "estimated_gpu_seconds",
-            "cost_alert",
-            "cost_alert_message",
-        )
-        if k in (book.progress_json or {})
-    }
+    prior_meta = _progress_meta(book)
 
     try:
         tts_provider = provider_for_book(settings, book.tts_engine, tts_provider)
@@ -867,13 +1092,21 @@ async def run_book_render_job(
             ).scalars()
         )
         total = len(chapters)
-        book.progress_json = {
-            **prior_meta,
-            "stage": "rendering",
-            "chapters_done": 0,
-            "chapters_total": total,
-        }
-        await _persist_progress(session)
+        first_chapter = chapters[0] if chapters else None
+        render_meta = _progress_meta(book)
+        if "estimated_gpu_seconds" in render_meta and "estimated_render_seconds" not in render_meta:
+            render_meta["estimated_render_seconds"] = render_meta["estimated_gpu_seconds"]
+        render_meta["stage_started_at"] = _utc_now_iso()
+        book.progress_json = {**(book.progress_json or {}), **render_meta}
+        await publish_book_render_progress(
+            session,
+            book,
+            chapter=first_chapter,
+            chapters_done=0,
+            chapters_total=total,
+            lines_done=0,
+            phase="synthesizing",
+        )
 
         total_duration_ms = 0
         for idx, ch in enumerate(chapters):
@@ -885,13 +1118,15 @@ async def run_book_render_job(
                 settings=settings,
             )
             total_duration_ms += manifest.duration_ms
-            book.progress_json = {
-                **prior_meta,
-                "stage": "rendering",
-                "chapters_done": idx + 1,
-                "chapters_total": total,
-            }
-            await session.flush()
+            next_chapter = chapters[idx + 1] if idx + 1 < total else ch
+            await publish_book_render_progress(
+                session,
+                book,
+                chapter=next_chapter,
+                chapters_done=idx + 1,
+                chapters_total=total,
+                phase="synthesizing" if idx + 1 < total else "mixing",
+            )
 
         gpu_seconds_used = round(max(0.5, total_duration_ms / 1000.0 / 15.0), 3)
         book.status = "ready"

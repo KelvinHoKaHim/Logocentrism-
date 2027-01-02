@@ -18,10 +18,12 @@ import type { BookResponse } from '@/api/generated';
 import { useAuth } from '@/auth/AuthProvider';
 import { useAudioPlayer } from '@/audio/AudioPlayerContext';
 import { downloadM4bOffline, isBookAvailableOffline } from '@/audio/offlineManager';
+import { JobProgressMeter } from '@/components/JobProgressMeter';
 import { SignInButton } from '@/components/SignInButton';
 import { useRealtimeUpdates } from '@/hooks/useRealtimeUpdates';
 import { useTheme } from '@/theme/ThemeProvider';
 import { CHROME_TYPE } from '@/theme/typography';
+import { formatBookProgress } from '@/utils/bookProgress';
 import { formatTimeMs } from '@/utils/syncSearch';
 
 type ShelfFilter = 'all' | 'ready' | 'rendering' | 'offline';
@@ -230,6 +232,10 @@ export default function LibraryScreen() {
           {visibleBooks.map((book, idx) => {
             const offline = Boolean(offlineIds[book.id]);
             const isRendering = book.status === 'rendering' || book.status === 'directing';
+            const isInProgress = ['uploaded', 'parsing', 'directing', 'rendering'].includes(
+              book.status,
+            );
+            const display = isInProgress ? formatBookProgress(book) : null;
             const cardAccent = colors.characterAccents[idx % colors.characterAccents.length];
 
             return (
@@ -261,6 +267,17 @@ export default function LibraryScreen() {
                 <Text style={[styles.gridMeta, { color: colors.mutedInk }]} numberOfLines={1}>
                   {book.mode === 'fiction' ? 'Fiction' : 'Non-Fiction'} · {book.chapters?.length ?? 0} ch
                 </Text>
+                {display ? (
+                  <>
+                    <Text
+                      style={[styles.progressPosition, { color: colors.primaryInk }]}
+                      numberOfLines={3}
+                    >
+                      {display.positionText}
+                    </Text>
+                    <JobProgressMeter display={display} />
+                  </>
+                ) : null}
 
                 <View style={styles.gridFooter}>
                   <Text style={[styles.statusText, { color: colors.brandAccent }]}>
@@ -444,6 +461,12 @@ const styles = StyleSheet.create({
   gridMeta: {
     fontSize: 12,
     marginBottom: 8,
+  },
+  progressPosition: {
+    fontSize: 11,
+    lineHeight: 15,
+    fontWeight: '600',
+    marginBottom: 6,
   },
   gridFooter: {
     flexDirection: 'row',
