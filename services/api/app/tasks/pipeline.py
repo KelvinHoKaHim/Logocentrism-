@@ -53,6 +53,7 @@ from app.services.qwen_client import QwenClient
 from app.services.splitter import PreSplitLine, PronunciationRuleItem, split_chapter_into_lines
 from app.services.storage import (
     StorageBackend,
+    clip_cache_key,
     get_storage_backend,
     voice_dataset_clip_key,
     voice_dataset_transcript_key,
@@ -629,10 +630,25 @@ def _prepare_line_synth(
 async def _existing_line_clip_reusable(
     prepared: _PreparedLineSynth,
     storage: StorageBackend,
-) -> bool:
-    if not prepared.existing_clip_r2_key or prepared.existing_clip_hash not in prepared.skip_hashes:
-        return False
-    return bool(await run_blocking(storage.object_exists, prepared.existing_clip_r2_key))
+) -> tuple[str, str] | None:
+    """Return a reusable clip hash/key from the line record or deterministic storage cache."""
+    candidates: list[tuple[str, str]] = []
+    if (
+        prepared.existing_clip_r2_key
+        and prepared.existing_clip_hash
+        and prepared.existing_clip_hash in prepared.skip_hashes
+    ):
+        candidates.append((prepared.existing_clip_hash, prepared.existing_clip_r2_key))
+    for clip_hash in prepared.skip_hashes:
+        candidates.append((clip_hash, clip_cache_key(clip_hash)))
+    seen: set[str] = set()
+    for clip_hash, clip_r2_key in candidates:
+        if clip_r2_key in seen:
+            continue
+        seen.add(clip_r2_key)
+        if await run_blocking(storage.object_exists, clip_r2_key):
+            return clip_hash, clip_r2_key
+    return None
 
 
 def _clip_result_without_wav(result: CachedClipResult) -> CachedClipResult:
@@ -1655,8 +1671,14 @@ async def run_chapter_render_job(
             await _persist_progress(session)
 
     for prepared in prepared_lines:
-        if await _existing_line_clip_reusable(prepared, storage):
-            await _record_finished_clip(prepared)
+        recovered = await _existing_line_clip_reusable(prepared, storage)
+        if recovered is not None:
+            clip_hash, clip_r2_key = recovered
+            await _record_finished_clip(
+                prepared,
+                clip_hash=clip_hash,
+                clip_r2_key=clip_r2_key,
+            )
             continue
         pending_synth.append(prepared)
 
@@ -1793,6 +1815,10 @@ async def run_book_render_job(
     except BookProcessingStopped:
         await session.rollback()
         raise
+    except asyncio.CancelledError:
+        # Leave the book rendering so startup or a later retry can resume from cached clips.
+        await session.rollback()
+        raise
     except Exception as exc:
         still_there = False
         try:
@@ -1802,12 +1828,18 @@ async def run_book_render_job(
         if is_book_cancelled(book_id) or not still_there:
             await session.rollback()
             raise BookProcessingStopped(f"Book {book_id} was deleted.") from exc
-        book.status = "failed"
-        book.progress_json = {"stage": "failed", "error": str(exc)}
+        await session.rollback()
+        book = await session.get(Book, book_id)
+        job = await session.get(Job, job_id) if job_id else None
+        if book is not None:
+            book.status = "failed"
+            book.progress_json = {"stage": "failed", "error": str(exc)}
         if job is not None:
             job.status = "failed"
             job.error_message = str(exc)
-        await session.flush()
+        # Commit the failure now. Request-session teardown would otherwise roll the
+        # flush back and leave the book rendering with the job still marked running.
+        await session.commit()
         raise
 
 

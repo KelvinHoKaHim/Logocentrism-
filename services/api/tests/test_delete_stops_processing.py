@@ -235,9 +235,8 @@ async def test_delete_during_rendering_stops_work_and_does_not_restore_files(
             assert directed is not None
             assert directed["status"] == "awaiting_cast_review"
 
-            render_task = asyncio.create_task(
-                client.post(f"/v1/books/{book_id}/render", headers=headers)
-            )
+            render_resp = await client.post(f"/v1/books/{book_id}/render", headers=headers)
+            assert render_resp.status_code == 200
             deadline = time.monotonic() + 4.0
             while synth_calls < 1 and time.monotonic() < deadline:
                 await asyncio.sleep(0.05)
@@ -246,9 +245,6 @@ async def test_delete_during_rendering_stops_work_and_does_not_restore_files(
             deleted = await client.delete(f"/v1/books/{book_id}", headers=headers)
             assert deleted.status_code == 200, deleted.text
             calls_at_delete = synth_calls
-
-            render_resp = await render_task
-            assert render_resp.status_code in {200, 404}
             await asyncio.sleep(0.8)
             assert synth_calls <= calls_at_delete + 3
 

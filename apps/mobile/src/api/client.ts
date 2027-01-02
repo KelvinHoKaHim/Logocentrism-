@@ -313,9 +313,13 @@ export const apiClient = {
   },
 
   async renderBook(bookId: string): Promise<BookResponse> {
-    const res = await requestJson<BookResponse>(`/v1/books/${bookId}/render`, {
-      method: 'POST',
-    });
+    const res = await requestJson<BookResponse>(
+      `/v1/books/${bookId}/render`,
+      {
+        method: 'POST',
+      },
+      120000,
+    );
     return normalizeBook(res);
   },
 

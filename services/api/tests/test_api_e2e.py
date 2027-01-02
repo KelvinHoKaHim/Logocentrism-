@@ -208,7 +208,8 @@ def test_full_end_to_end_api_flow(tmp_path: Path) -> None:
             # 4. Render book (Chapter 1 priority) -> playback + sync manifest
             render_resp = client.post(f"/v1/books/{book_id}/render")
             assert render_resp.status_code == 200
-            assert render_resp.json()["status"] == "ready"
+            ready = wait_for_book_status(client, book_id, wanted={"ready", "failed"})
+            assert ready["status"] == "ready"
 
             pb_resp = client.get(f"/v1/books/{book_id}/chapters/{chapter_id}/playback")
             assert pb_resp.status_code == 200

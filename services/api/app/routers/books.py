@@ -39,7 +39,7 @@ from app.schemas.api import (
 )
 from app.services.book_delete import can_delete_book, delete_owned_book, is_protected_sample_book
 from app.services.book_metadata import enrich_book_metadata
-from app.services.book_processing import BookProcessingStopped
+from app.services.book_processing import BookProcessingStopped, book_has_running_task
 from app.services.guardrails import (
     enforce_daily_gpu_limit,
     enforce_daily_token_limit,
@@ -51,12 +51,11 @@ from app.services.offload import run_blocking
 from app.services.storage import StorageBackend, upload_source_key
 from app.services.tts import TTSProvider
 from app.tasks.arq_client import enqueue_arq_job
-from app.tasks.inline_jobs import schedule_inline_book_direct
+from app.tasks.inline_jobs import schedule_inline_book_direct, schedule_inline_book_render
 from app.tasks.pipeline import (
     character_has_rendered_audio,
     get_storage_dep,
     get_tts_provider_dep,
-    run_book_render_job,
     run_character_recast_job,
 )
 
@@ -588,6 +587,14 @@ async def render_book(
     if book.user_id != user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden.")
 
+    if book.status == "rendering" and book_has_running_task(book_id):
+        refreshed_running = (
+            await session.execute(
+                select(Book).where(Book.id == book_id).options(selectinload(Book.chapters))
+            )
+        ).scalar_one()
+        return _serialize_book(refreshed_running, storage, viewer_user_id=user_id)
+
     line_count = int(
         (
             await session.execute(
@@ -599,33 +606,45 @@ async def render_book(
         or 0
     )
     est_gpu_s = max(1.0, line_count * 3.5 / 15.0)
-    await enforce_daily_gpu_limit(session, user_id, settings, requested_gpu_seconds=est_gpu_s)
+    if book.status != "rendering":
+        await enforce_daily_gpu_limit(session, user_id, settings, requested_gpu_seconds=est_gpu_s)
 
-    job = Job(user_id=user_id, job_type="chapter_render", target_id=book_id, status="queued")
-    session.add(job)
-    await session.flush()
+    job = (
+        await session.execute(
+            select(Job)
+            .where(
+                Job.target_id == book_id,
+                Job.job_type == "chapter_render",
+                Job.status.in_(("queued", "running")),
+            )
+            .order_by(Job.created_at.desc())
+        )
+    ).scalars().first()
+    if job is None:
+        job = Job(user_id=user_id, job_type="chapter_render", target_id=book_id, status="queued")
+        session.add(job)
+        await session.flush()
 
+    # Commit before rendering so a client timeout cannot roll back the job or book.
+    engine = session.bind
+    book.status = "rendering"
+    await session.commit()
     if settings.job_execution_mode == "arq":
-        book.status = "rendering"
-        await session.commit()
         await enqueue_arq_job(settings, "book_render_task", str(book_id), str(job.id))
     else:
-        try:
-            await run_book_render_job(
-                session,
-                book_id=book_id,
-                storage=storage,
-                tts_provider=tts_provider,
-                settings=settings,
-                job_id=job.id,
-            )
-            await session.commit()
-        except BookProcessingStopped:
-            await session.rollback()
+        if engine is None:
             raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Book not found.",
-            ) from None
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Database engine unavailable.",
+            )
+        schedule_inline_book_render(
+            engine=engine,
+            book_id=book_id,
+            job_id=job.id,
+            storage=storage,
+            settings=settings,
+            tts_provider=tts_provider,
+        )
 
     refreshed = (
         await session.execute(

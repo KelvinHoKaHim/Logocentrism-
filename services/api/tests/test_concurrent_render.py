@@ -546,15 +546,16 @@ async def test_health_responds_during_concurrent_render(
     try:
         async with AsyncClient(transport=transport, base_url="http://testserver") as client:
             book_id, _chapter_id = await _prepare_directed_book(client, headers)
-            render_task = asyncio.create_task(
-                client.post(f"/v1/books/{book_id}/render", headers=headers)
-            )
+            render_resp = await client.post(f"/v1/books/{book_id}/render", headers=headers)
+            assert render_resp.status_code == 200
+            assert render_resp.json()["status"] == "rendering"
             saw_overlap = False
             for _ in range(80):
                 if slow_provider.max_in_flight >= 2:
                     saw_overlap = True
                     break
-                if render_task.done():
+                poll = await client.get(f"/v1/books/{book_id}", headers=headers)
+                if poll.json()["status"] in {"ready", "failed"}:
                     break
                 await asyncio.sleep(0.05)
             assert saw_overlap, "Render never synthesized overlapping lines."
@@ -566,9 +567,15 @@ async def test_health_responds_during_concurrent_render(
             assert health.json()["status"] == "ok"
             assert health_elapsed < 0.5
 
-            render_resp = await render_task
-            assert render_resp.status_code == 200
-            assert render_resp.json()["status"] == "ready"
+            finished = None
+            for _ in range(80):
+                poll = await client.get(f"/v1/books/{book_id}", headers=headers)
+                finished = poll.json()
+                if finished["status"] in {"ready", "failed"}:
+                    break
+                await asyncio.sleep(0.05)
+            assert finished is not None
+            assert finished["status"] == "ready"
             assert slow_provider.max_in_flight <= 3
     finally:
         await engine.dispose()
