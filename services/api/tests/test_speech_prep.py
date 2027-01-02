@@ -1,6 +1,7 @@
 """Tests for Cantonese locking and Latin-as-word TTS prep."""
 
 from app.services.tts.speech_prep import (
+    NONFICTION_EMPHASIS_STYLE,
     NONFICTION_NARRATOR_STYLE,
     delivery_for_book_mode,
     lock_cantonese_style,
@@ -138,6 +139,48 @@ def test_nonfiction_tts_style_stays_steady_across_varied_directions() -> None:
     assert nf_style == NONFICTION_NARRATOR_STYLE
     assert nf_slot == "neutral"
     assert nf_speed == 1.0
+
+
+def test_nonfiction_tts_keeps_restrained_emphasis_without_theatrical_drift() -> None:
+    _text, _lang, ordinary = prepare_line_for_tts(
+        spoken_text="Historians later compared two distinct tightening cycles.",
+        style_prompt="(calm, measured, natural)",
+        lang_hint="en",
+        primary_lang="en",
+        cantonese_register=None,
+        book_mode="nonfiction",
+    )
+    assert ordinary == NONFICTION_NARRATOR_STYLE
+
+    _text, _lang, sentence = prepare_line_for_tts(
+        spoken_text="Therefore, the core argument rests on institutional credibility.",
+        style_prompt="(calm, measured, slight emphasis)",
+        lang_hint="en",
+        primary_lang="en",
+        cantonese_register=None,
+        book_mode="nonfiction",
+    )
+    assert sentence == NONFICTION_EMPHASIS_STYLE
+
+    _text, _lang, word = prepare_line_for_tts(
+        spoken_text="Therefore, the core argument rests on institutional credibility.",
+        style_prompt="(calm, measured, slight stress on credibility)",
+        lang_hint="en",
+        primary_lang="en",
+        cantonese_register=None,
+        book_mode="nonfiction",
+    )
+    assert word == "(calm, measured, slight stress on credibility)"
+
+    _text, _lang, rejected = prepare_line_for_tts(
+        spoken_text="Therefore, the core argument rests on institutional credibility.",
+        style_prompt="(excited, slight stress on credibility)",
+        lang_hint="en",
+        primary_lang="en",
+        cantonese_register=None,
+        book_mode="nonfiction",
+    )
+    assert rejected == NONFICTION_NARRATOR_STYLE
 
 
 def test_fiction_tts_style_keeps_character_delivery() -> None:

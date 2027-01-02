@@ -522,6 +522,7 @@ async def run_book_direct_job(
                     nf_style, nf_slot, nf_speed = delivery_for_book_mode(
                         book_mode="nonfiction",
                         style_prompt=d.style_prompt,
+                        source_text=src.display_text,
                     )
                     session.add(
                         ScriptLine(
@@ -737,6 +738,7 @@ async def run_chapter_render_job(
             style_prompt=sl.style_prompt,
             emotion_slot=sl.emotion_slot,
             speed_factor=sl.speed_factor,
+            source_text=raw_spoken,
         )
         text_to_speak, lang_for_tts, style_for_tts = prepare_line_for_tts(
             spoken_text=raw_spoken,
@@ -967,6 +969,7 @@ async def run_line_regen_job(
         style_prompt=sl.style_prompt,
         emotion_slot=sl.emotion_slot,
         speed_factor=sl.speed_factor,
+        source_text=raw_spoken,
     )
     text_to_speak, lang_for_tts, style_for_tts = prepare_line_for_tts(
         spoken_text=raw_spoken,

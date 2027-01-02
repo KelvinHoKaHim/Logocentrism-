@@ -9,7 +9,12 @@ from typing import Literal
 from app.services.director.schemas import NonFictionChunkOutput, NonFictionDirectedLine
 from app.services.qwen_client import QwenClient
 from app.services.splitter import PreSplitLine
-from app.services.tts.speech_prep import NONFICTION_NARRATOR_STYLE, stabilize_nonfiction_style
+from app.services.tts.speech_prep import (
+    NONFICTION_EMPHASIS_STYLE,
+    NONFICTION_NARRATOR_STYLE,
+    limit_nonfiction_emphasis,
+    stabilize_nonfiction_style,
+)
 
 _NONFICTION_SYSTEM_PREFIX = (
     "You are an audiobook director specializing in structured non-fiction.\n"
@@ -18,9 +23,17 @@ Rules:
 1. NEVER echo or repeat source book text in your JSON output.
 2. spoken_text_override MAY be used only for adapted_yue Cantonese locking; otherwise null.
 3. Use speaker="Narrator" for every line.
-4. Keep style_prompt identical on every line: {NONFICTION_NARRATOR_STYLE}.
-   Do not vary tone, pitch, emotion, brightness, whisper, excitement, or speaker identity.
-   Express pacing only through pause_after_ms (200..1500): longer pauses after headings,
+4. Keep one narrator identity. Ordinary lines use {NONFICTION_NARRATOR_STYLE}.
+   You decide which sentences or words truly matter a lot: the central claim,
+   a definition the argument depends on, or a thesis the section turns on.
+   Mark only those rare lines with {NONFICTION_EMPHASIS_STYLE}, or
+   (calm, measured, slight stress on TERM) where TERM is copied from that line.
+   Most sentences stay unstressed. Do not emphasize supporting detail, anecdotes,
+   transitions, or examples. Do not emphasize every other sentence, and do not
+   follow a regular alternating pattern of stressed and unstressed lines.
+   Never use excited, whisper, tense, sad, bright, pitch, faster, theatrical, or
+   any direction that would change tone, pitch, or apparent speaker identity.
+   Express pacing through pause_after_ms (200..1500): longer pauses after headings,
    definitions, and core thesis claims; slightly shorter pauses on supporting detail.
 5. Set skip_footnote=true on standalone footnote/citation lines when footnote_mode is "skip".
 6. NEVER emit BGM mood, ambience, or sfx_cue. sfx_cue MUST always be null.
@@ -29,7 +42,7 @@ Rules:
 
 _FOOTNOTE_RE = re.compile(r"^\s*(?:\[\d+\]|\*\s|\b(?:See|Cf\.|Ibid\.|Note\s+\d+:))", re.IGNORECASE)
 _CORE_CLAIM_RE = re.compile(
-    r"\b(?:therefore|in conclusion|the central|core argument|crucially|must|principle|"
+    r"\b(?:therefore|in conclusion|the central|core argument|crucially|"
     r"key insight|fundamental)\b|關鍵|核心|因此|總結|結論",
     re.IGNORECASE,
 )
@@ -62,7 +75,7 @@ def _mock_direct_chunk(
             directed.append(
                 NonFictionDirectedLine(
                     line_index=line.line_index,
-                    style_prompt=NONFICTION_NARRATOR_STYLE,
+                    style_prompt=NONFICTION_EMPHASIS_STYLE,
                     pause_after_ms=700,
                     skip_footnote=is_fn,
                 )
@@ -153,13 +166,17 @@ async def direct_nonfiction_chapter(
         if missing:
             raise ValueError(f"Non-fiction director omitted line indices: {missing}")
 
+        source_by_index = {ln.line_index: ln.display_text for ln in chunk}
         for idx in expected_indices:
             directive = by_index[idx]
             all_directed.append(
                 directive.model_copy(
                     update={
                         "spoken_text_override": None,
-                        "style_prompt": stabilize_nonfiction_style(directive.style_prompt),
+                        "style_prompt": stabilize_nonfiction_style(
+                            directive.style_prompt,
+                            source_text=source_by_index.get(idx, ""),
+                        ),
                     }
                 )
             )
@@ -167,4 +184,8 @@ async def direct_nonfiction_chapter(
         section_thesis = chunk_output.section_thesis
         trailing_lines = list(chunk[-3:])
 
-    return all_directed
+    limited = limit_nonfiction_emphasis([item.style_prompt for item in all_directed])
+    return [
+        item.model_copy(update={"style_prompt": style})
+        for item, style in zip(all_directed, limited, strict=True)
+    ]
